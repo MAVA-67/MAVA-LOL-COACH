@@ -169,11 +169,16 @@ export async function getLiveClientSnapshot(catalog) {
 
         // Determine turn index of local player vs enemy laners to detect Blind Pick vs Counter Pick
         const myPickAction = flatActions.find(a => a.actorCellId === localCellId && a.type === 'pick');
+        const soloPractice = (session.myTeam || []).length === 1;
         const mapSlot = (player, idx, isAlly) => {
-          const champId = player.championId || (isAlly ? player.championPickIntent : 0) || 0;
-          const isHover = !player.championId && Boolean(player.championPickIntent);
+          const actionChampId = player.cellId === localCellId ? (myPickAction?.championId || 0) : 0;
+          const champId = player.championId || actionChampId || (isAlly ? player.championPickIntent : 0) || 0;
+          const isHover = !player.championId && Boolean(actionChampId || player.championPickIntent);
           const imgs = champId ? resolveChampImages(catalog, champId, null) : null;
-          const pos = normalizePosition(player.assignedPosition) || ['TOP', 'JGL', 'MID', 'ADC', 'SUP'][idx % 5];
+          const defaultRole = soloPractice && player.cellId === localCellId
+            ? 'MID'
+            : ['TOP', 'JGL', 'MID', 'ADC', 'SUP'][idx % 5];
+          const pos = normalizePosition(player.assignedPosition) || defaultRole;
           return {
             cellId: player.cellId,
             isLocalPlayer: player.cellId === localCellId,

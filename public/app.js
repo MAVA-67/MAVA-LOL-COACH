@@ -1546,7 +1546,10 @@ async function pollLiveLolClient() {
         state.liveDraft.position = cs.myPosition || 'MID';
         state.liveDraft.isBlindPick = cs.isBlindPick;
         state.liveDraft.allies = (cs.myTeam || []).filter(p => !p.isLocalPlayer).slice(0, 4);
-        state.liveDraft.enemies = cs.theirTeam || state.liveDraft.enemies;
+        const enemyByRole = new Map((cs.theirTeam || []).map(e => [String(e.role || '').toUpperCase(), e]));
+        state.liveDraft.enemies = ['TOP', 'JGL', 'MID', 'ADC', 'SUP'].map((r, idx) =>
+          enemyByRole.get(r) || (cs.theirTeam || [])[idx] || { role: r, name: '', ddKey: '', id: 0, icon: '' }
+        );
         state.liveDraft.bans = [
           ...(cs.bans || []).slice(0, 6),
           ...Array(Math.max(0, 6 - (cs.bans || []).length)).fill(null)
@@ -1572,14 +1575,40 @@ async function pollLiveLolClient() {
         }
         renderLiveDraftBoard();
         renderLiveEvaluationOutput();
+      } else if (data.evaluation?.liveInGameAdvice) {
+        const ig = data.evaluation.liveInGameAdvice;
+        if (document.getElementById('autoSyncLcuCheck')?.checked) {
+          const igDdKey = String(ig.championName || '').replace(/[^A-Za-z]/g, '');
+          const igHit = state.staticData?.allChampions.find(c => c.ddKey.toLowerCase() === igDdKey.toLowerCase());
+          state.liveDraft.myPick = {
+            championId: igHit?.id || 0,
+            name: igHit?.name || ig.championName || '',
+            ddKey: igHit?.ddKey || igDdKey,
+            icon: igHit?.icon || '',
+            isHovered: false,
+            isMyTurnNow: false,
+            myPickCompleted: true
+          };
+          const syncedPoolKey = data.evaluation?.context?.myCurrentPick?.poolKey || '';
+          if (syncedPoolKey && syncedPoolKey !== state.liveDraft.lastSyncedPickKey) {
+            state.liveDraft.selectedLoadoutKey = syncedPoolKey;
+          }
+          state.liveDraft.lastSyncedPickKey = syncedPoolKey;
+          state.liveDraft.evaluation = data.evaluation;
+          renderLiveDraftBoard();
+          renderLiveEvaluationOutput();
+        }
+        if (badge) {
+          badge.classList.add('live-active');
+          badge.textContent = `● EN PARTIDA · ${ig.championName} (${ig.gameTimeFormatted})`;
+        }
+        renderInGameBanner(ig);
       } else {
         if (badge) {
           badge.classList.remove('live-active');
           badge.textContent = 'SIMULADOR';
         }
-        if (data.evaluation?.liveInGameAdvice) {
-          renderInGameBanner(data.evaluation.liveInGameAdvice);
-        } else if (inGameEl) {
+        if (inGameEl) {
           inGameEl.hidden = true;
         }
       }
