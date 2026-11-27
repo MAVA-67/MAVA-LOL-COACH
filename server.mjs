@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getSummonerBundle, getMatchDetail, getChampionMeta, getDDragonCatalog } from './src/opggClient.mjs';
 import { ITEMS_DB, CHAMPIONS_MATH, TACTICAL_PLAYBOOK, ENEMY_ARCHETYPES } from './src/lolMathData.mjs';
 import { getCoachConfig, setCoachConfig, askGeminiCoach } from './src/geminiCoach.mjs';
-import { getLiveClientSnapshot, fetchLiveInGameData, importBuildToLolClient, importRunesToLolClient, applySummonerSpellsInChampSelect } from './src/lcuBridge.mjs';
+import { getLiveClientSnapshot, fetchLiveInGameData, readLolHudConfig, importBuildToLolClient, importRunesToLolClient, applySummonerSpellsInChampSelect } from './src/lcuBridge.mjs';
 import { evaluateLiveDraft } from './src/liveDraftEngine.mjs';
 import { computeDiamondCsBenchmark, computeSkillLevelUpPlan, computeTabGoldDiff, computeJungleWardAdvisor } from './src/overlayEngine.mjs';
 
@@ -317,6 +317,7 @@ const server = http.createServer(async (req, res) => {
           gameTimeSec,
           championName: me.championName || 'Yasuo',
           enemyLaner: effectiveEnemyLaner,
+          hudConfig: readLolHudConfig(),
           csBenchmark: computeDiamondCsBenchmark({
             championName: me.championName || 'Yasuo',
             position: normPos,
@@ -359,6 +360,7 @@ const server = http.createServer(async (req, res) => {
         gameTimeSec: Number(p.gameTimeSec || 0),
         championName: p.championName || 'Yasuo',
         enemyLaner: p.enemyLaner || 'Jax',
+        hudConfig: readLolHudConfig(),
         csBenchmark: computeDiamondCsBenchmark({
           championName: p.championName || 'Yasuo',
           position: p.position || 'MID',

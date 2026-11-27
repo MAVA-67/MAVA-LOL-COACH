@@ -25,12 +25,15 @@ let savedFullBounds = { width: 1160, height: 740 };
 let lastLolPhase = 'Offline';
 let saveTimer = null;
 let tabHeldState = false;
+let oToggleState = false;
 let tabWatcherProc = null;
 let lastOverlayPayload = null;
 let overlayEditMode = false;
+let lolWindowBounds = null;
 
 const DEFAULT_OVERLAY_CONFIG = {
   enabled: true,
+  autoHudSync: true,
   showTabGold: true,
   showCsBenchmark: true,
   showSkillHighlight: true,
@@ -42,10 +45,12 @@ const DEFAULT_OVERLAY_CONFIG = {
   wardY: 52,
   tabTopPx: 196,
   tabOffsetX: 0,
+  tabOffsetY: 0,
   tabFirstRowOffsetPx: 74,
   tabRowHeightPx: 56,
   skillBarBottomPx: 40,
   skillBarOffsetX: -12,
+  skillBarOffsetY: 0,
   skillBarScale: 0.78
 };
 let overlayConfig = { ...DEFAULT_OVERLAY_CONFIG };
@@ -300,7 +305,7 @@ function pushOverlayState() {
   overlayWindow.webContents.send('overlay:state', {
     state: lastOverlayPayload,
     config: overlayConfig,
-    tabHeld: tabHeldState,
+    tabHeld: Boolean(tabHeldState || oToggleState),
     editMode: overlayEditMode
   });
 }
@@ -311,19 +316,52 @@ function startTabKeyWatcher() {
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
-public static class KeyProbe {
-  [DllImport("user32.dll")]
-  public static extern short GetAsyncKeyState(int vKey);
+using System.Text;
+public static class LolHudProbe {
+  [StructLayout(LayoutKind.Sequential)]
+  public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+  [StructLayout(LayoutKind.Sequential)]
+  public struct POINT { public int X; public int Y; }
+  [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  public static string Poll(ref int oPrev, ref int escPrev, ref bool oState) {
+    bool tabDown = (GetAsyncKeyState(0x09) & 0x8000) != 0;
+    IntPtr lolHwnd = FindWindow(null, "League of Legends (TM) Client");
+    bool isFg = lolHwnd != IntPtr.Zero && GetForegroundWindow() == lolHwnd;
+    int oCur = (GetAsyncKeyState(0x4F) & 0x8000) != 0 ? 1 : 0;
+    int escCur = (GetAsyncKeyState(0x1B) & 0x8000) != 0 ? 1 : 0;
+    if (isFg && oCur == 1 && oPrev == 0) oState = !oState;
+    if (escCur == 1 && escPrev == 0) oState = false;
+    if (tabDown) oState = false;
+    oPrev = oCur;
+    escPrev = escCur;
+    string rectStr = "0,0,0,0";
+    if (lolHwnd != IntPtr.Zero && !IsIconic(lolHwnd)) {
+      RECT rc; POINT pt = new POINT { X = 0, Y = 0 };
+      if (GetClientRect(lolHwnd, out rc) && ClientToScreen(lolHwnd, ref pt)) {
+        int w = rc.Right - rc.Left;
+        int h = rc.Bottom - rc.Top;
+        if (w > 200 && h > 200) rectStr = pt.X + "," + pt.Y + "," + w + "," + h;
+      }
+    }
+    return (tabDown ? "1" : "0") + "|" + (oState ? "1" : "0") + "|" + rectStr;
+  }
 }
 "@
-$prev = -1
+$prevLine = ""
+$oPrev = 0
+$escPrev = 0
+$oState = $false
 while ($true) {
-  $down = (([KeyProbe]::GetAsyncKeyState(0x09) -band 0x8000) -ne 0)
-  $val = if ($down) { 1 } else { 0 }
-  if ($val -ne $prev) {
-    [Console]::Out.WriteLine($val)
+  $line = [LolHudProbe]::Poll([ref]$oPrev, [ref]$escPrev, [ref]$oState)
+  if ($line -ne $prevLine) {
+    [Console]::Out.WriteLine($line)
     [Console]::Out.Flush()
-    $prev = $val
+    $prevLine = $line
   }
   Start-Sleep -Milliseconds 55
 }
@@ -335,16 +373,38 @@ while ($true) {
     });
     tabWatcherProc.stdout.on('data', chunk => {
       const lines = String(chunk).trim().split(/\r?\n/);
-      const last = lines[lines.length - 1];
-      const next = last === '1';
-      if (next !== tabHeldState) {
-        tabHeldState = next;
-        pushOverlayState();
+      const last = lines[lines.length - 1] || '';
+      const [tStr, oStr, rectStr] = last.split('|');
+      const nextTab = tStr === '1';
+      const nextO = oStr === '1';
+      let changed = nextTab !== tabHeldState || nextO !== oToggleState;
+      tabHeldState = nextTab;
+      oToggleState = nextO;
+
+      if (rectStr) {
+        const [rx, ry, rw, rh] = rectStr.split(',').map(Number);
+        if (rw > 200 && rh > 200) {
+          const dip = (overlayWindow && !overlayWindow.isDestroyed())
+            ? screen.screenToDipRect(overlayWindow, { x: rx, y: ry, width: rw, height: rh })
+            : { x: rx, y: ry, width: rw, height: rh };
+          const same = lolWindowBounds &&
+            lolWindowBounds.x === dip.x && lolWindowBounds.y === dip.y &&
+            lolWindowBounds.width === dip.width && lolWindowBounds.height === dip.height;
+          if (!same) {
+            lolWindowBounds = dip;
+            if (overlayWindow && !overlayWindow.isDestroyed() && overlayWindow.isVisible() && lastOverlayPayload?.inGame) {
+              overlayWindow.setBounds(dip);
+            }
+            changed = true;
+          }
+        }
       }
+      if (changed) pushOverlayState();
     });
     tabWatcherProc.on('exit', () => {
       tabWatcherProc = null;
       tabHeldState = false;
+      oToggleState = false;
     });
   } catch {
     tabWatcherProc = null;
@@ -356,6 +416,7 @@ function stopTabKeyWatcher() {
     try { tabWatcherProc.kill(); } catch { /* ignore */ }
     tabWatcherProc = null;
     tabHeldState = false;
+    oToggleState = false;
   }
 }
 
@@ -404,12 +465,14 @@ function startOverlayPollLoop() {
       const shouldShow = Boolean(overlayConfig.enabled && (st.inGame || st.isPreview || overlayEditMode));
       if (overlayWindow && !overlayWindow.isDestroyed()) {
         if (shouldShow) {
+          const targetBounds = (st.inGame && lolWindowBounds) ? lolWindowBounds : screen.getPrimaryDisplay().bounds;
           if (!overlayWindow.isVisible()) {
-            const b = screen.getPrimaryDisplay().bounds;
-            overlayWindow.setBounds(b);
+            overlayWindow.setBounds(targetBounds);
             overlayWindow.setAlwaysOnTop(true, 'screen-saver');
             overlayWindow.setIgnoreMouseEvents(!overlayEditMode, overlayEditMode ? undefined : { forward: true });
             overlayWindow.showInactive();
+          } else if (st.inGame && lolWindowBounds) {
+            overlayWindow.setBounds(targetBounds);
           }
           startTabKeyWatcher();
           pushOverlayState();

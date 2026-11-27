@@ -490,7 +490,16 @@
           <div style="display: flex; flex-direction: column; gap: 8px;">
             <label class="ov-toggle-row">
               <div>
-                <div style="font-weight: 700; font-size: 0.82rem;">💰 Oro vs Rival al pulsar <code>TAB</code> (estilo Blitz)</div>
+                <div style="font-weight: 700; font-size: 0.82rem;">🧲 Auto-Sync con HUD del LoL (como Blitz)</div>
+                <div style="font-size: 0.72rem; color: var(--text-muted);">Lee en vivo tu <code>GlobalScale</code>, <code>MirroredScoreboard</code> y posición de la ventana del LoL para mover y escalar el oro TAB y Q/W/E/R con el HUD.</div>
+                <div id="ovHudSyncStatus" class="mono" style="font-size: 0.68rem; color: var(--cyan); margin-top: 2px;">Detectando configuración HUD del LoL...</div>
+              </div>
+              <input type="checkbox" id="ovAutoHudCheck" checked />
+            </label>
+
+            <label class="ov-toggle-row">
+              <div>
+                <div style="font-weight: 700; font-size: 0.82rem;">💰 Oro vs Rival al pulsar <code>TAB</code> / <code>O</code> (estilo Blitz)</div>
                 <div style="font-size: 0.72rem; color: var(--text-muted);">Flecha verde hacia ti (<code>◀ +620G</code>) si vas por delante o roja hacia el rival (<code>-480G ▶</code>) solo mientras mantienes <code>TAB</code>.</div>
               </div>
               <input type="checkbox" id="ovTabGoldCheck" checked />
@@ -565,6 +574,7 @@
             </div>
             <div style="display: flex; gap: 6px; flex-wrap: wrap;">
               <button id="ovEditModeBtn" class="btn btn-gold">✋ Mover Overlays</button>
+              <button id="ovResetPosBtn" class="btn" title="Centrar de nuevo con Auto-HUD">↺ Centrar</button>
               <button id="ovScreenPreviewBtn" class="btn btn-primary">👁 Proyectar: OFF</button>
             </div>
           </div>

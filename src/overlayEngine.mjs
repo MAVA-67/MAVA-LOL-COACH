@@ -227,8 +227,11 @@ export function computeSkillLevelUpPlan({
 
 // Estimate gold earned + visible inventory gold for Blitz-style TAB comparison
 function estimatePlayerGold(player, gameTimeSec, isActivePlayer = false, activeCurrentGold = 0) {
-  const items = player?.items || [];
-  const itemGold = items.reduce((acc, it) => acc + (Number(it.price || 0) * Math.max(1, Number(it.count || 1))), 0);
+  const rawItems = player?.items;
+  const items = Array.isArray(rawItems)
+    ? rawItems
+    : (rawItems && typeof rawItems === 'object' ? Object.values(rawItems) : []);
+  const itemGold = items.reduce((acc, it) => acc + (Number(it?.price || 0) * Math.max(1, Number(it?.count || 1))), 0);
   const cs = Number(player?.scores?.creepScore || 0);
   const kills = Number(player?.scores?.kills || 0);
   const assists = Number(player?.scores?.assists || 0);

@@ -26,6 +26,57 @@ export function findLolDirectory() {
   return null;
 }
 
+// Read live League of Legends HUD scale, scoreboard mirror, and resolution from Config/
+export function readLolHudConfig() {
+  const lolDir = findLolDirectory();
+  const out = {
+    globalScale: 0.5,
+    mirroredScoreboard: false,
+    width: 1920,
+    height: 1080,
+    windowMode: 2
+  };
+  if (!lolDir) return out;
+
+  try {
+    const cfgPath = path.join(lolDir, 'Config', 'game.cfg');
+    if (fs.existsSync(cfgPath)) {
+      const txt = fs.readFileSync(cfgPath, 'utf8');
+      const mScale = txt.match(/^\s*GlobalScale\s*=\s*([0-9.]+)/m);
+      const mW = txt.match(/^\s*Width\s*=\s*(\d+)/m);
+      const mH = txt.match(/^\s*Height\s*=\s*(\d+)/m);
+      const mWm = txt.match(/^\s*WindowMode\s*=\s*(\d+)/m);
+      if (mScale) out.globalScale = Math.max(0, Math.min(1, Number(mScale[1])));
+      if (mW) out.width = Number(mW[1]) || out.width;
+      if (mH) out.height = Number(mH[1]) || out.height;
+      if (mWm) out.windowMode = Number(mWm[1]);
+    }
+  } catch { /* ignore */ }
+
+  try {
+    const psPath = path.join(lolDir, 'Config', 'PersistedSettings.json');
+    if (fs.existsSync(psPath)) {
+      const json = JSON.parse(fs.readFileSync(psPath, 'utf8'));
+      for (const fileSec of (json?.files || [])) {
+        for (const sec of (fileSec?.sections || [])) {
+          if (sec.name === 'HUD') {
+            for (const s of (sec.settings || [])) {
+              if (s.name === 'GlobalScale') {
+                const v = Number(s.value);
+                if (!Number.isNaN(v)) out.globalScale = Math.max(0, Math.min(1, v));
+              } else if (s.name === 'MirroredScoreboard') {
+                out.mirroredScoreboard = String(s.value) === '1';
+              }
+            }
+          }
+        }
+      }
+    }
+  } catch { /* ignore */ }
+
+  return out;
+}
+
 export function readLockfile() {
   const lolDir = findLolDirectory();
   if (!lolDir) return null;
@@ -236,7 +287,8 @@ export async function getLiveClientSnapshot(catalog) {
     const liveData = await fetchLiveInGameData();
     if (liveData) {
       const ap = liveData.activePlayer || {};
-      const allPlayers = liveData.allPlayers || [];
+      const allPlayers = Array.isArray(liveData.allPlayers) ? liveData.allPlayers : [];
+      const toItems = raw => (Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? Object.values(raw) : []));
       const meRow = allPlayers.find(p => p.summonerName === ap.summonerName || p.riotId === ap.riotId) || allPlayers[0] || {};
       const myTeamTag = meRow.team || 'ORDER';
       const enemies = allPlayers.filter(p => p.team !== myTeamTag).map(e => ({
@@ -247,7 +299,7 @@ export async function getLiveClientSnapshot(catalog) {
         deaths: e.scores?.deaths || 0,
         assists: e.scores?.assists || 0,
         cs: e.scores?.creepScore || 0,
-        items: (e.items || []).map(it => ({ id: it.itemID, name: it.displayName, price: it.price }))
+        items: toItems(e.items).map(it => ({ id: it.itemID, name: it.displayName, price: it.price }))
       }));
 
       const gameTimeSec = liveData.gameData?.gameTime || 0;
@@ -275,7 +327,7 @@ export async function getLiveClientSnapshot(catalog) {
         cs: myCs,
         wardScore: Number(meRow.scores?.wardScore || 0),
         csPerMin: gameTimeSec > 60 ? Number((myCs / (gameTimeSec / 60)).toFixed(2)) : 0,
-        myItems: (meRow.items || []).map(it => ({ id: it.itemID, name: it.displayName, price: it.price, count: it.count || 1 })),
+        myItems: toItems(meRow.items).map(it => ({ id: it.itemID, name: it.displayName, price: it.price, count: it.count || 1 })),
         enemyLanerName: directEnemyRow?.championName || '',
         enemyJunglerName: enemyJunglerRow?.championName || '',
         rawActivePlayer: ap,

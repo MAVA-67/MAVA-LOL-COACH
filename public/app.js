@@ -2487,6 +2487,7 @@ function bindLiveDraftEvents() {
 const overlayUiState = {
   config: {
     enabled: true,
+    autoHudSync: true,
     showTabGold: true,
     showCsBenchmark: true,
     showSkillHighlight: true,
@@ -2498,10 +2499,12 @@ const overlayUiState = {
     wardY: 52,
     tabTopPx: 196,
     tabOffsetX: 0,
+    tabOffsetY: 0,
     tabFirstRowOffsetPx: 74,
     tabRowHeightPx: 56,
     skillBarBottomPx: 40,
     skillBarOffsetX: -12,
+    skillBarOffsetY: 0,
     skillBarScale: 0.78
   },
   screenPreview: false,
@@ -2515,6 +2518,7 @@ function syncOverlayControlsFromConfig() {
   const setTxt = (id, t) => { const el = document.getElementById(id); if (el) el.textContent = t; };
 
   setChk('ovEnabledCheck', cfg.enabled);
+  setChk('ovAutoHudCheck', cfg.autoHudSync !== false);
   setChk('ovTabGoldCheck', cfg.showTabGold);
   setChk('ovCsBenchCheck', cfg.showCsBenchmark);
   setChk('ovSkillCheck', cfg.showSkillHighlight);
@@ -2593,6 +2597,12 @@ async function refreshOverlaysPreview() {
       })
     });
     const st = await fetch('/api/overlays/state').then(r => r.json());
+    const hudEl = document.getElementById('ovHudSyncStatus');
+    if (hudEl && st?.hudConfig) {
+      const hc = st.hudConfig;
+      const wm = hc.windowMode === 2 ? 'Sin bordes' : hc.windowMode === 1 ? 'Ventana' : 'Pantalla completa';
+      hudEl.textContent = `HUD LoL: ${hc.width}×${hc.height} · GlobalScale ${Math.round((hc.globalScale ?? 0) * 100)}% · ${wm}${hc.mirroredScoreboard ? ' · Espejo ON' : ''}`;
+    }
     renderInlineOverlayStage(st, tabHeld);
   } catch { /* ignore */ }
 }
@@ -2703,6 +2713,7 @@ async function initOverlaysTab() {
   syncOverlayControlsFromConfig();
 
   document.getElementById('ovEnabledCheck')?.addEventListener('change', e => pushOverlayConfig({ enabled: e.target.checked }));
+  document.getElementById('ovAutoHudCheck')?.addEventListener('change', e => pushOverlayConfig({ autoHudSync: e.target.checked }));
   document.getElementById('ovTabGoldCheck')?.addEventListener('change', e => pushOverlayConfig({ showTabGold: e.target.checked }));
   document.getElementById('ovCsBenchCheck')?.addEventListener('change', e => pushOverlayConfig({ showCsBenchmark: e.target.checked }));
   document.getElementById('ovSkillCheck')?.addEventListener('change', e => pushOverlayConfig({ showSkillHighlight: e.target.checked }));
@@ -2734,6 +2745,24 @@ async function initOverlaysTab() {
       await window.mavaDesktop.setOverlayEditMode(next);
     }
     applyEditUi(next);
+  });
+
+  document.getElementById('ovResetPosBtn')?.addEventListener('click', () => {
+    pushOverlayConfig({
+      autoHudSync: true,
+      csX: 1470,
+      csY: 8,
+      wardX: null,
+      wardY: 52,
+      tabTopPx: 196,
+      tabOffsetX: 0,
+      tabOffsetY: 0,
+      tabRowHeightPx: 56,
+      skillBarBottomPx: 40,
+      skillBarOffsetX: -12,
+      skillBarOffsetY: 0,
+      skillBarScale: 0.78
+    });
   });
 
   ['ovSimChamp', 'ovSimEnemy', 'ovSimLevel', 'ovSimTime', 'ovSimGoldRange', 'ovSimCsRange', 'ovSimTabCheck'].forEach(id => {
