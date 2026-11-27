@@ -387,7 +387,7 @@ export function evaluateLiveDraft({
         : `Teleportar contra ${enemyLanerObj?.name || 'mago de rango'}: neutraliza el poke tras estrellar oleada 4 y da ventaja de flanqueo.`;
     }
 
-    const summonerSpells = [resolveSpell(4), resolveSpell(spell2Id)];
+    const summonerSpells = [resolveSpell(spell2Id), resolveSpell(4)]; // D = Ignite/Exhaust/TP, F = Flash
 
     // 2. Optimal Mathematical Build Route + Dynamic Situational Substitutions
     let selectedRouteIdx = 0;
@@ -758,7 +758,7 @@ export function evaluateLiveDraft({
       ...ITEMS_DB[k],
       note: laneNotes[idx] || ''
     }));
-    const laneSummoners = [resolveSpell(4), resolveSpell(laneSpell2Id)];
+    const laneSummoners = [resolveSpell(laneSpell2Id), resolveSpell(4)]; // D = Ignite/Exhaust, F = Flash
     const laneItemSetJson = buildItemSetJson({
       modeLabel: `DOMINAR LÍNEA VS ${(enemyLanerObj?.name || 'RIVAL').toUpperCase()}`,
       routeId: `${laneBaseRoute.id}-lane`,

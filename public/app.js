@@ -2075,7 +2075,7 @@ function renderLiveEvaluationOutput() {
         <button type="button" class="dual-build-card ${buildMode === 'lane' ? 'active-lane' : ''}" data-buildmode="lane">
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
             <strong style="font-size: 0.76rem; color: var(--gold);">⚔️ 2. DOMINAR LÍNEA ${ctx.enemyLaner ? `(VS ${esc(ctx.enemyLaner.toUpperCase())})` : '(EARLY)'}</strong>
-            <span class="badge badge-gold mono">${esc(laneB.summonerSpells[1].name)}</span>
+            <span class="badge badge-gold mono">${esc(laneB.summonerSpells.find(s => s.id !== 4)?.name || laneB.summonerSpells[0].name)}</span>
           </div>
           <div class="dual-build-mini-items">
             <img src="${esc(laneB.starterItem.icon)}" title="Inicio: ${esc(laneB.starterItem.name)} (${laneB.starterItem.gold}G)" alt="${esc(laneB.starterItem.name)}" />
@@ -2088,12 +2088,12 @@ function renderLiveEvaluationOutput() {
 
       <div class="loadout-subgrid">
         <div class="loadout-mini-box">
-          <div class="kpi-label">SUMMONERS</div>
+          <div class="kpi-label">SUMMONERS (D + F)</div>
           <div class="icon-row">
-            ${activeB.summonerSpells.map(sp => `
-              <img class="ico-30" src="${esc(sp.icon)}" title="${esc(sp.name)}: ${esc(activeB.spellReason)}" alt="${esc(sp.name)}" />
+            ${activeB.summonerSpells.map((sp, idx) => `
+              <img class="ico-30" src="${esc(sp.icon)}" title="${idx === 0 ? 'D' : 'F'}: ${esc(sp.name)} — ${esc(activeB.spellReason)}" alt="${esc(sp.name)}" />
             `).join('')}
-            <span style="font-size: 0.74rem; font-weight: 700;">${esc(activeB.summonerSpells.map(s => s.name).join(' + '))}</span>
+            <span style="font-size: 0.74rem; font-weight: 700;">D: ${esc(activeB.summonerSpells[0].name)} · F: ${esc(activeB.summonerSpells[1].name)}</span>
           </div>
         </div>
 
