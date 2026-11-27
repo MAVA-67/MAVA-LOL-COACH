@@ -26,15 +26,29 @@ function attachDrag(el, onCommit) {
     const rect = el.getBoundingClientRect();
     const origLeft = rect.left;
     const origTop = rect.top;
+    const baseTransform = el.style.transform || '';
+    const isCenteredX = baseTransform.includes('translateX(-50%)');
+    const origCssLeft = el.style.left;
+    const origCssTop = el.style.top;
+    const origCssBottom = el.style.bottom;
 
     const onMove = mv => {
       const dx = mv.clientX - startX;
       const dy = mv.clientY - startY;
-      el.style.left = `${Math.round(origLeft + dx)}px`;
-      el.style.top = `${Math.round(origTop + dy)}px`;
-      el.style.bottom = 'auto';
-      el.style.right = 'auto';
-      el.style.transform = 'none';
+      if (isCenteredX) {
+        el.style.left = `calc(${origCssLeft.replace(/^calc\(|\)$/g, '')} + ${Math.round(dx)}px)`;
+        if (origCssBottom && origCssBottom !== 'auto') {
+          el.style.bottom = `${Math.max(0, parseFloat(origCssBottom) - Math.round(dy))}px`;
+        } else {
+          el.style.top = `${Math.round(parseFloat(origCssTop) + dy)}px`;
+        }
+      } else {
+        el.style.left = `${Math.round(origLeft + dx)}px`;
+        el.style.top = `${Math.round(origTop + dy)}px`;
+        el.style.bottom = 'auto';
+        el.style.right = 'auto';
+        el.style.transform = 'none';
+      }
     };
 
     const onUp = async up => {
@@ -121,23 +135,30 @@ function renderOverlay(payload) {
     `);
   }
 
-  // 3. TAB Gold Diff (Exact Inventory Item Gold + Live Sliders & LoL GlobalScale/Mirror Sync)
+  // 3. TAB Gold Diff (Exact Inventory Item Gold + Center-Anchored HUD Scale & LoL Window Sync)
   const isTabActive = Boolean(tabHeld || state.previewTabHeld || editMode);
   const autoSync = config.autoHudSync !== false;
   const winH = window.innerHeight || state.hudConfig?.height || 1080;
   const gs = Number(state.hudConfig?.globalScale ?? 0);
   const resScale = winH / 1080;
-  const gsScale = 1 + 0.35 * gs;
+  // Scoreboard scales around its vertical center (~46% of screen height) as GlobalScale goes 0 -> 1
+  const gsScale = 1 + 0.28 * gs;
   const autoScale = autoSync ? Number((resScale * gsScale).toFixed(3)) : 1;
   const mirrored = Boolean(state.hudConfig?.mirroredScoreboard);
 
   if (config.showTabGold && isTabActive && state.tabGold) {
     const g = state.tabGold;
-    const baseTabTop = Math.round(Number(config.tabTopPx ?? 218) * resScale - (autoSync ? 36 * gs * resScale : 0));
-    const tabOffsetX = Number(config.tabOffsetX ?? 0);
     const tabScale = Number((Number(config.tabScaleFactor ?? 1.0) * autoScale).toFixed(3));
-    const firstRowOffset = Number(config.tabFirstRowOffsetPx ?? 92);
-    const rowGap = Number(config.tabRowHeightPx ?? 72);
+    const firstRowOffset = Number(config.tabFirstRowOffsetPx ?? 88);
+    const rowGap = Number(config.tabRowHeightPx ?? 62);
+    const unscaledHeight = firstRowOffset + 4 * rowGap;
+    const anchorCenterY = winH * 0.455;
+    const rawTop = Number(config.tabTopPx ?? 274) * resScale;
+    // Scale outward from scoreboard center when GlobalScale > 0
+    const baseTabTop = autoSync
+      ? Math.round(anchorCenterY - (anchorCenterY - rawTop) * gsScale)
+      : Math.round(rawTop);
+    const tabOffsetX = Number(config.tabOffsetX ?? 0);
     const teamEven = g.teamDirection === 'even' || (g.teamAbsDiff ?? g.absDiff) === 0;
     const teamAhead = g.teamDirection === 'me';
     // If MirroredScoreboard=1, allies are on the RIGHT side in LoL
@@ -192,9 +213,10 @@ function renderOverlay(payload) {
   // 4. Matchup-Aware Red Recolor Skill Level-Up Highlight
   if (config.showSkillHighlight && state.skillPlan && (state.skillPlan.hasPendingPoint || editMode)) {
     const sp = state.skillPlan;
-    const bottomPx = Math.round(Number(config.skillBarBottomPx ?? 40) * autoScale) + Number(config.skillBarOffsetY ?? 0);
-    const offsetX = Number(config.skillBarOffsetX ?? -68);
-    const scale = Number((Number(config.skillBarScale ?? 1.0) * autoScale).toFixed(2));
+    const hudBarScale = autoSync ? Number((resScale * (1 + 0.38 * gs)).toFixed(3)) : 1;
+    const bottomPx = Math.round(Number(config.skillBarBottomPx ?? 40) * hudBarScale) + Number(config.skillBarOffsetY ?? 0);
+    const offsetX = Math.round(Number(config.skillBarOffsetX ?? -68) * hudBarScale);
+    const scale = Number((Number(config.skillBarScale ?? 1.0) * hudBarScale).toFixed(2));
     const keys = ['Q', 'W', 'E', 'R'];
     parts.push(`
       <div id="ovSkillWidget" class="ov-skill-wrap ov-draggable" style="bottom: ${bottomPx}px; left: calc(50% + ${offsetX}px); transform: translateX(-50%) scale(${scale});">

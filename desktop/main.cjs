@@ -43,11 +43,11 @@ const DEFAULT_OVERLAY_CONFIG = {
   csY: 31,
   wardX: null,
   wardY: 52,
-  tabTopPx: 218,
+  tabTopPx: 274,
   tabOffsetX: 0,
   tabOffsetY: 0,
-  tabFirstRowOffsetPx: 92,
-  tabRowHeightPx: 72,
+  tabFirstRowOffsetPx: 88,
+  tabRowHeightPx: 62,
   tabScaleFactor: 1.0,
   skillBarBottomPx: 40,
   skillBarOffsetX: -68,
@@ -66,11 +66,12 @@ function loadOverlayConfig() {
     if (fs.existsSync(file)) {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
       overlayConfig = { ...DEFAULT_OVERLAY_CONFIG, ...parsed };
-      // Upgrade old misaligned TAB row defaults while keeping user's CS & Skill positions
-      if (parsed.tabTopPx === 196 && parsed.tabFirstRowOffsetPx === 74 && parsed.tabRowHeightPx === 56) {
-        overlayConfig.tabTopPx = 218;
-        overlayConfig.tabFirstRowOffsetPx = 92;
-        overlayConfig.tabRowHeightPx = 72;
+      // Upgrade old misaligned TAB defaults while keeping user's CS & Skill positions
+      if ((parsed.tabTopPx === 196 && parsed.tabFirstRowOffsetPx === 74 && parsed.tabRowHeightPx === 56) ||
+          (parsed.tabTopPx === 218 && parsed.tabFirstRowOffsetPx === 92 && parsed.tabRowHeightPx === 72)) {
+        overlayConfig.tabTopPx = 274;
+        overlayConfig.tabFirstRowOffsetPx = 88;
+        overlayConfig.tabRowHeightPx = 62;
       }
     }
   } catch { /* ignore */ }
@@ -439,8 +440,8 @@ async function createOverlayWindow() {
     skipTaskbar: true,
     focusable: false,
     hasShadow: false,
-    resizable: false,
-    movable: false,
+    resizable: true,
+    movable: true,
     fullscreenable: false,
     show: false,
     webPreferences: {
