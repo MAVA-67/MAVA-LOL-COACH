@@ -521,25 +521,38 @@
             </label>
           </div>
 
-          <div style="margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px;">
+          <div style="margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 10px;">
             <div>
-              <div class="kpi-label">Altura Barra Q/W/E/R (<span id="ovSkillBottomLbl" class="mono">118px</span>)</div>
-              <input id="ovSkillBottomRange" type="range" min="40" max="240" step="2" value="118" style="width: 100%; accent-color: #ef4444;" />
+              <div class="kpi-label">CS X (<span id="ovCsXLbl" class="mono">1470px</span>)</div>
+              <input id="ovCsXRange" type="range" min="10" max="1820" step="5" value="1470" style="width: 100%; accent-color: #34d399;" />
             </div>
             <div>
-              <div class="kpi-label">Escala Teclas (<span id="ovSkillScaleLbl" class="mono">1.00×</span>)</div>
-              <input id="ovSkillScaleRange" type="range" min="0.7" max="1.4" step="0.05" value="1.0" style="width: 100%; accent-color: #38bdf8;" />
+              <div class="kpi-label">CS Y (<span id="ovCsYLbl" class="mono">8px</span>)</div>
+              <input id="ovCsYRange" type="range" min="4" max="1020" step="4" value="8" style="width: 100%; accent-color: #34d399;" />
             </div>
             <div>
-              <div class="kpi-label">Opacidad (<span id="ovOpacityLbl" class="mono">94%</span>)</div>
-              <input id="ovOpacityRange" type="range" min="0.5" max="1.0" step="0.02" value="0.94" style="width: 100%; accent-color: #34d399;" />
+              <div class="kpi-label">TAB Oro Altura (<span id="ovTabTopLbl" class="mono">196px</span>)</div>
+              <input id="ovTabTopRange" type="range" min="60" max="420" step="2" value="196" style="width: 100%; accent-color: #38bdf8;" />
             </div>
             <div>
-              <div class="kpi-label">Posición CS/min</div>
-              <select id="ovCsAnchorSelect" class="select-dark" style="width: 100%;">
-                <option value="top-right">Arriba Derecha (junto a KDA/CS)</option>
-                <option value="top-left">Arriba Izquierda</option>
-              </select>
+              <div class="kpi-label">TAB Separación Filas (<span id="ovTabRowLbl" class="mono">56px</span>)</div>
+              <input id="ovTabRowRange" type="range" min="36" max="80" step="1" value="56" style="width: 100%; accent-color: #38bdf8;" />
+            </div>
+            <div>
+              <div class="kpi-label">Altura Q/W/E/R (<span id="ovSkillBottomLbl" class="mono">40px</span>)</div>
+              <input id="ovSkillBottomRange" type="range" min="12" max="220" step="2" value="40" style="width: 100%; accent-color: #ef4444;" />
+            </div>
+            <div>
+              <div class="kpi-label">Desplaz. X Q/W/E/R (<span id="ovSkillOffXLbl" class="mono">-12px</span>)</div>
+              <input id="ovSkillOffXRange" type="range" min="-160" max="160" step="2" value="-12" style="width: 100%; accent-color: #ef4444;" />
+            </div>
+            <div>
+              <div class="kpi-label">Escala Q/W/E/R (<span id="ovSkillScaleLbl" class="mono">0.78×</span>)</div>
+              <input id="ovSkillScaleRange" type="range" min="0.55" max="1.35" step="0.03" value="0.78" style="width: 100%; accent-color: #38bdf8;" />
+            </div>
+            <div>
+              <div class="kpi-label">Opacidad (<span id="ovOpacityLbl" class="mono">95%</span>)</div>
+              <input id="ovOpacityRange" type="range" min="0.5" max="1.0" step="0.02" value="0.95" style="width: 100%; accent-color: #34d399;" />
             </div>
           </div>
         </div>
@@ -547,10 +560,13 @@
         <div class="panel-card">
           <div class="section-head">
             <div>
-              <div class="section-title">Simulador & Prueba de Overlays en Pantalla</div>
-              <div class="section-sub">Prueba cada escenario sin entrar en partida y proyecta los overlays reales sobre tu monitor</div>
+              <div class="section-title">Simulador & Ajuste Visual sobre el LoL</div>
+              <div class="section-sub">Arrastra el contador de CS y cuadra las flechas del TAB directamente sobre tu partida abierta</div>
             </div>
-            <button id="ovScreenPreviewBtn" class="btn btn-primary">👁 Proyectar en Pantalla: OFF</button>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+              <button id="ovEditModeBtn" class="btn btn-gold">✋ Mover Overlays</button>
+              <button id="ovScreenPreviewBtn" class="btn btn-primary">👁 Proyectar: OFF</button>
+            </div>
           </div>
 
           <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 8px; margin-bottom: 10px;">

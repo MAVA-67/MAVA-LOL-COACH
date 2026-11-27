@@ -27,6 +27,7 @@ let saveTimer = null;
 let tabHeldState = false;
 let tabWatcherProc = null;
 let lastOverlayPayload = null;
+let overlayEditMode = false;
 
 const DEFAULT_OVERLAY_CONFIG = {
   enabled: true,
@@ -34,10 +35,18 @@ const DEFAULT_OVERLAY_CONFIG = {
   showCsBenchmark: true,
   showSkillHighlight: true,
   showJungleWard: true,
-  opacity: 0.94,
-  skillBarBottomPx: 118,
-  skillBarScale: 1.0,
-  csAnchor: 'top-right'
+  opacity: 0.95,
+  csX: 1470,
+  csY: 8,
+  wardX: null,
+  wardY: 52,
+  tabTopPx: 196,
+  tabOffsetX: 0,
+  tabFirstRowOffsetPx: 74,
+  tabRowHeightPx: 56,
+  skillBarBottomPx: 40,
+  skillBarOffsetX: -12,
+  skillBarScale: 0.78
 };
 let overlayConfig = { ...DEFAULT_OVERLAY_CONFIG };
 
@@ -220,6 +229,14 @@ function rebuildTrayMenu() {
       }
     },
     {
+      label: '✋ Mover Posición Overlays (Arrastrar)',
+      type: 'checkbox',
+      checked: overlayEditMode,
+      click: () => {
+        setOverlayEditMode(!overlayEditMode);
+      }
+    },
+    {
       label: 'Mantener activo en bandeja al cerrar ventana',
       type: 'checkbox',
       checked: minimizeToTray,
@@ -257,12 +274,34 @@ function setupTray() {
   rebuildTrayMenu();
 }
 
+function setOverlayEditMode(enable) {
+  overlayEditMode = Boolean(enable);
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    if (overlayEditMode) {
+      const b = screen.getPrimaryDisplay().bounds;
+      overlayWindow.setBounds(b);
+      overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+      overlayWindow.setIgnoreMouseEvents(false);
+      overlayWindow.showInactive();
+    } else {
+      overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+    }
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('overlay:edit-mode-changed', overlayEditMode);
+  }
+  pushOverlayState();
+  rebuildTrayMenu();
+  return overlayEditMode;
+}
+
 function pushOverlayState() {
   if (!overlayWindow || overlayWindow.isDestroyed() || !lastOverlayPayload) return;
   overlayWindow.webContents.send('overlay:state', {
     state: lastOverlayPayload,
     config: overlayConfig,
-    tabHeld: tabHeldState
+    tabHeld: tabHeldState,
+    editMode: overlayEditMode
   });
 }
 
@@ -362,14 +401,14 @@ function startOverlayPollLoop() {
       const st = await res.json();
       lastOverlayPayload = st;
 
-      const shouldShow = Boolean(overlayConfig.enabled && (st.inGame || st.isPreview));
+      const shouldShow = Boolean(overlayConfig.enabled && (st.inGame || st.isPreview || overlayEditMode));
       if (overlayWindow && !overlayWindow.isDestroyed()) {
         if (shouldShow) {
           if (!overlayWindow.isVisible()) {
             const b = screen.getPrimaryDisplay().bounds;
             overlayWindow.setBounds(b);
             overlayWindow.setAlwaysOnTop(true, 'screen-saver');
-            overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+            overlayWindow.setIgnoreMouseEvents(!overlayEditMode, overlayEditMode ? undefined : { forward: true });
             overlayWindow.showInactive();
           }
           startTabKeyWatcher();
@@ -497,6 +536,7 @@ ipcMain.handle('win:toggle-compact', () => {
 ipcMain.handle('win:get-state', () => getWinState());
 ipcMain.handle('overlay:get-config', () => loadOverlayConfig());
 ipcMain.handle('overlay:set-config', (_event, cfg) => saveOverlayConfig(cfg || {}));
+ipcMain.handle('overlay:set-edit-mode', (_event, enable) => setOverlayEditMode(enable));
 
 app.on('will-quit', () => {
   stopTabKeyWatcher();

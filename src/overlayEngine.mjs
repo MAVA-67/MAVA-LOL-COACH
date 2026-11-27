@@ -261,18 +261,73 @@ function estimatePlayerGold(player, gameTimeSec, isActivePlayer = false, activeC
   };
 }
 
+function normPosTag(pos = '') {
+  const p = String(pos || '').toUpperCase();
+  if (p === 'MIDDLE' || p === 'MID') return 'MID';
+  if (p === 'TOP') return 'TOP';
+  if (p === 'JUNGLE' || p === 'JGL') return 'JGL';
+  if (p === 'BOTTOM' || p === 'BOT' || p === 'ADC') return 'ADC';
+  if (p === 'UTILITY' || p === 'SUPPORT' || p === 'SUP') return 'SUP';
+  return '';
+}
+
 export function computeTabGoldDiff({ allPlayers = [], activePlayer = null, gameTimeSec = 0 }) {
   if (!allPlayers.length) return null;
   const apName = activePlayer?.summonerName || '';
   const apRiotId = activePlayer?.riotId || '';
   const me = allPlayers.find(p => (apRiotId && p.riotId === apRiotId) || (apName && p.summonerName === apName)) || allPlayers[0];
   const myTeam = me?.team || 'ORDER';
-  const myPos = String(me?.position || '').toUpperCase();
+  const myPos = normPosTag(me?.position);
 
   const allies = allPlayers.filter(p => p.team === myTeam);
   const enemies = allPlayers.filter(p => p.team !== myTeam);
+
+  const statsOf = p => estimatePlayerGold(p, gameTimeSec, p === me, p === me ? (activePlayer?.currentGold || 0) : 0);
+  const myTeamGold = Math.round(allies.reduce((s, p) => s + statsOf(p).totalGold, 0));
+  const enemyTeamGold = Math.round(enemies.reduce((s, p) => s + statsOf(p).totalGold, 0));
+  const teamGoldDiff = myTeamGold - enemyTeamGold;
+
+  // Build 5 TAB scoreboard rows sorted by standard LoL order: TOP, JGL, MID, ADC, SUP
+  const ROLE_ORDER = ['TOP', 'JGL', 'MID', 'ADC', 'SUP'];
+  const allyByRole = new Map();
+  const enemyByRole = new Map();
+  const extraAllies = [];
+  const extraEnemies = [];
+
+  for (const a of allies) {
+    const r = normPosTag(a.position);
+    if (r && !allyByRole.has(r)) allyByRole.set(r, a);
+    else extraAllies.push(a);
+  }
+  for (const e of enemies) {
+    const r = normPosTag(e.position);
+    if (r && !enemyByRole.has(r)) enemyByRole.set(r, e);
+    else extraEnemies.push(e);
+  }
+
+  const rows = ROLE_ORDER.map(role => {
+    const a = allyByRole.get(role) || extraAllies.shift() || null;
+    const e = enemyByRole.get(role) || extraEnemies.shift() || null;
+    if (!a && !e) return null;
+    const aGold = a ? Math.round(statsOf(a).totalGold) : 0;
+    const eGold = e ? Math.round(statsOf(e).totalGold) : 0;
+    const diff = aGold - eGold;
+    return {
+      role,
+      isMeRow: a === me,
+      allyChamp: a?.championName || '',
+      enemyChamp: e?.championName || '',
+      allyGold: aGold,
+      enemyGold: eGold,
+      diff,
+      absDiff: Math.abs(diff),
+      direction: diff >= 0 ? 'me' : 'enemy',
+      hasBoth: Boolean(a && e)
+    };
+  }).filter(Boolean);
+
   if (!enemies.length) {
-    const meStats = estimatePlayerGold(me, gameTimeSec, true, activePlayer?.currentGold || 0);
+    const meStats = statsOf(me);
     return {
       hasEnemy: false,
       myChampion: me.championName,
@@ -283,24 +338,22 @@ export function computeTabGoldDiff({ allPlayers = [], activePlayer = null, gameT
       absDiff: 0,
       direction: 'even',
       itemGoldDiff: meStats.itemGold,
-      teamGoldDiff: 0,
+      myTeamGold,
+      enemyTeamGold: 0,
+      teamGoldDiff: myTeamGold,
+      teamAbsDiff: myTeamGold,
+      teamDirection: 'me',
+      rows,
       myScoreLine: `${meStats.kills}/${meStats.deaths}/${meStats.assists} · ${meStats.cs} CS`,
       enemyScoreLine: 'Modo Práctica'
     };
   }
 
-  // Match direct lane opponent by role first, fallback to MID/first enemy
-  const enemyLaner = enemies.find(e => myPos && String(e.position || '').toUpperCase() === myPos) || enemies[0];
-
-  const myStats = estimatePlayerGold(me, gameTimeSec, true, activePlayer?.currentGold || 0);
-  const enemyStats = estimatePlayerGold(enemyLaner, gameTimeSec, false, 0);
-
-  const allyTotal = allies.reduce((s, p) => s + estimatePlayerGold(p, gameTimeSec, p === me, p === me ? (activePlayer?.currentGold || 0) : 0).totalGold, 0);
-  const enemyTotal = enemies.reduce((s, p) => s + estimatePlayerGold(p, gameTimeSec, false, 0).totalGold, 0);
-
+  const enemyLaner = (myPos && enemyByRole.get(myPos)) || enemies[0];
+  const myStats = statsOf(me);
+  const enemyStats = statsOf(enemyLaner);
   const goldDiff = Math.round(myStats.totalGold - enemyStats.totalGold);
   const itemGoldDiff = Math.round(myStats.itemGold - enemyStats.itemGold);
-  const teamGoldDiff = Math.round(allyTotal - enemyTotal);
 
   return {
     hasEnemy: true,
@@ -312,7 +365,12 @@ export function computeTabGoldDiff({ allPlayers = [], activePlayer = null, gameT
     absDiff: Math.abs(goldDiff),
     direction: goldDiff >= 0 ? 'me' : 'enemy',
     itemGoldDiff,
+    myTeamGold,
+    enemyTeamGold,
     teamGoldDiff,
+    teamAbsDiff: Math.abs(teamGoldDiff),
+    teamDirection: teamGoldDiff >= 0 ? 'me' : 'enemy',
+    rows,
     myScoreLine: `${myStats.kills}/${myStats.deaths}/${myStats.assists} · ${myStats.cs} CS`,
     enemyScoreLine: `${enemyStats.kills}/${enemyStats.deaths}/${enemyStats.assists} · ${enemyStats.cs} CS`
   };

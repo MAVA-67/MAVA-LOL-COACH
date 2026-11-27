@@ -375,7 +375,18 @@ const server = http.createServer(async (req, res) => {
           absDiff: Math.abs(simGoldDiff),
           direction: simGoldDiff >= 0 ? 'me' : 'enemy',
           itemGoldDiff: simGoldDiff,
+          myTeamGold: 8250 + Math.max(0, simGoldDiff * 2),
+          enemyTeamGold: 8250 + Math.max(0, -simGoldDiff * 2),
           teamGoldDiff: simGoldDiff * 2,
+          teamAbsDiff: Math.abs(simGoldDiff * 2),
+          teamDirection: simGoldDiff >= 0 ? 'me' : 'enemy',
+          rows: [
+            { role: 'TOP', isMeRow: false, allyChamp: 'Ornn', enemyChamp: 'Gnar', allyGold: 1500, enemyGold: 1850, diff: -350, absDiff: 350, direction: 'enemy', hasBoth: true },
+            { role: 'JGL', isMeRow: false, allyChamp: 'Viego', enemyChamp: 'LeeSin', allyGold: 1700, enemyGold: 1500, diff: 200, absDiff: 200, direction: 'me', hasBoth: true },
+            { role: 'MID', isMeRow: true, allyChamp: p.championName || 'Yasuo', enemyChamp: p.enemyLaner || 'Jax', allyGold: 1650 + Math.max(0, simGoldDiff), enemyGold: 1650 + Math.max(0, -simGoldDiff), diff: simGoldDiff, absDiff: Math.abs(simGoldDiff), direction: simGoldDiff >= 0 ? 'me' : 'enemy', hasBoth: true },
+            { role: 'ADC', isMeRow: false, allyChamp: 'Jinx', enemyChamp: 'Kaisa', allyGold: 1900, enemyGold: 1600, diff: 300, absDiff: 300, direction: 'me', hasBoth: true },
+            { role: 'SUP', isMeRow: false, allyChamp: 'Thresh', enemyChamp: 'Nami', allyGold: 1100, enemyGold: 1200, diff: -100, absDiff: 100, direction: 'enemy', hasBoth: true }
+          ],
           myScoreLine: `2/0/1 · ${p.cs || 0} CS`,
           enemyScoreLine: `0/2/0 · ${Math.max(0, (p.cs || 0) - 6)} CS`
         },

@@ -2491,38 +2491,52 @@ const overlayUiState = {
     showCsBenchmark: true,
     showSkillHighlight: true,
     showJungleWard: true,
-    opacity: 0.94,
-    skillBarBottomPx: 118,
-    skillBarScale: 1.0,
-    csAnchor: 'top-right'
+    opacity: 0.95,
+    csX: 1470,
+    csY: 8,
+    wardX: null,
+    wardY: 52,
+    tabTopPx: 196,
+    tabOffsetX: 0,
+    tabFirstRowOffsetPx: 74,
+    tabRowHeightPx: 56,
+    skillBarBottomPx: 40,
+    skillBarOffsetX: -12,
+    skillBarScale: 0.78
   },
-  screenPreview: false
+  screenPreview: false,
+  editMode: false
 };
 
 function syncOverlayControlsFromConfig() {
   const cfg = overlayUiState.config;
   const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+  const setTxt = (id, t) => { const el = document.getElementById(id); if (el) el.textContent = t; };
+
   setChk('ovEnabledCheck', cfg.enabled);
   setChk('ovTabGoldCheck', cfg.showTabGold);
   setChk('ovCsBenchCheck', cfg.showCsBenchmark);
   setChk('ovSkillCheck', cfg.showSkillHighlight);
   setChk('ovWardCheck', cfg.showJungleWard);
 
-  const bEl = document.getElementById('ovSkillBottomRange');
-  const sEl = document.getElementById('ovSkillScaleRange');
-  const oEl = document.getElementById('ovOpacityRange');
-  const aEl = document.getElementById('ovCsAnchorSelect');
-  if (bEl) bEl.value = cfg.skillBarBottomPx ?? 118;
-  if (sEl) sEl.value = cfg.skillBarScale ?? 1.0;
-  if (oEl) oEl.value = cfg.opacity ?? 0.94;
-  if (aEl) aEl.value = cfg.csAnchor || 'top-right';
+  setVal('ovCsXRange', cfg.csX ?? 1470);
+  setVal('ovCsYRange', cfg.csY ?? 8);
+  setVal('ovTabTopRange', cfg.tabTopPx ?? 196);
+  setVal('ovTabRowRange', cfg.tabRowHeightPx ?? 56);
+  setVal('ovSkillBottomRange', cfg.skillBarBottomPx ?? 40);
+  setVal('ovSkillOffXRange', cfg.skillBarOffsetX ?? -12);
+  setVal('ovSkillScaleRange', cfg.skillBarScale ?? 0.78);
+  setVal('ovOpacityRange', cfg.opacity ?? 0.95);
 
-  const bLbl = document.getElementById('ovSkillBottomLbl');
-  const sLbl = document.getElementById('ovSkillScaleLbl');
-  const oLbl = document.getElementById('ovOpacityLbl');
-  if (bLbl) bLbl.textContent = `${cfg.skillBarBottomPx ?? 118}px`;
-  if (sLbl) sLbl.textContent = `${Number(cfg.skillBarScale ?? 1.0).toFixed(2)}×`;
-  if (oLbl) oLbl.textContent = `${Math.round(Number(cfg.opacity ?? 0.94) * 100)}%`;
+  setTxt('ovCsXLbl', `${cfg.csX ?? 1470}px`);
+  setTxt('ovCsYLbl', `${cfg.csY ?? 8}px`);
+  setTxt('ovTabTopLbl', `${cfg.tabTopPx ?? 196}px`);
+  setTxt('ovTabRowLbl', `${cfg.tabRowHeightPx ?? 56}px`);
+  setTxt('ovSkillBottomLbl', `${cfg.skillBarBottomPx ?? 40}px`);
+  setTxt('ovSkillOffXLbl', `${cfg.skillBarOffsetX ?? -12}px`);
+  setTxt('ovSkillScaleLbl', `${Number(cfg.skillBarScale ?? 0.78).toFixed(2)}×`);
+  setTxt('ovOpacityLbl', `${Math.round(Number(cfg.opacity ?? 0.95) * 100)}%`);
 }
 
 async function pushOverlayConfig(patch) {
@@ -2615,12 +2629,25 @@ function renderInlineOverlayStage(st, tabHeld) {
     </div>
 
     ${cfg.showTabGold && (tabHeld || st.previewTabHeld) && g ? `
-      <div style="align-self: center; min-width: 280px; padding: 7px 12px; border-radius: 9px; background: rgba(6, 9, 18, 0.92); border: 1.5px solid ${ahead ? '#34d399' : '#ef4444'}; display: flex; align-items: center; justify-content: space-between; gap: 10px;">
-        <span style="font-size: 0.74rem; font-weight: 800; color: var(--cyan);">${esc(g.myChampion)}</span>
-        <span class="mono" style="font-size: 0.9rem; font-weight: 900; padding: 2px 10px; border-radius: 99px; background: ${ahead ? 'rgba(52,211,153,0.18)' : 'rgba(239,68,68,0.2)'}; color: ${ahead ? '#34d399' : '#fca5a5'};">
-          ${ahead ? `◀ +${g.absDiff}G` : `-${g.absDiff}G ▶`}
-        </span>
-        <span style="font-size: 0.74rem; font-weight: 800; color: var(--crimson);">${esc(g.enemyChampion)}</span>
+      <div style="align-self: center; display: flex; flex-direction: column; align-items: center; gap: 4px;">
+        <div style="display: inline-flex; align-items: center; gap: 10px; padding: 3px 12px; border-radius: 5px; background: rgba(10, 20, 32, 0.95); border: 1px solid rgba(196, 162, 92, 0.55); font-size: 0.78rem; font-weight: 800;" class="mono">
+          <span style="color: ${g.teamDirection === 'me' ? '#34d399' : '#f87171'};">🪙 ${g.myTeamGold ?? g.myGold}</span>
+          <span style="padding: 1px 6px; border-radius: 4px; background: rgba(10,25,42,0.95); border: 1px solid rgba(56,189,248,0.45); color: ${g.teamDirection === 'me' ? '#34d399' : '#7dd3fc'};">
+            ${g.teamDirection === 'me' ? '◀◀' : '▶▶'} ${g.teamAbsDiff ?? g.absDiff}
+          </span>
+          <span style="color: ${g.teamDirection !== 'me' ? '#f87171' : '#fbbf24'};">🪙 ${g.enemyTeamGold ?? g.enemyGold}</span>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 3px; align-items: center;">
+          ${(g.rows || []).map(r => `
+            <div style="display: inline-flex; align-items: center; gap: 10px; font-size: 0.68rem;">
+              <span style="width: 66px; text-align: right; color: var(--text-muted);">${esc(r.allyChamp || r.role)}</span>
+              <span class="mono" style="min-width: 44px; text-align: center; padding: 1px 4px; border-radius: 4px; background: rgba(8,16,28,0.9); border: 1px solid ${r.direction === 'me' ? 'rgba(52,211,153,0.6)' : 'rgba(248,113,113,0.6)'}; color: ${r.direction === 'me' ? '#34d399' : '#fca5a5'}; font-weight: 800;">
+                ${r.direction === 'me' ? '◀◀' : '▶▶'} ${r.absDiff}
+              </span>
+              <span style="width: 66px; color: var(--text-muted);">${esc(r.enemyChamp || r.role)}</span>
+            </div>
+          `).join('')}
+        </div>
       </div>
     ` : `<div style="text-align: center; font-size: 0.72rem; color: var(--text-dim);">Pulsa «Simular tecla TAB» para previsualizar el oro vs rival</div>`}
 
@@ -2680,11 +2707,34 @@ async function initOverlaysTab() {
   document.getElementById('ovCsBenchCheck')?.addEventListener('change', e => pushOverlayConfig({ showCsBenchmark: e.target.checked }));
   document.getElementById('ovSkillCheck')?.addEventListener('change', e => pushOverlayConfig({ showSkillHighlight: e.target.checked }));
   document.getElementById('ovWardCheck')?.addEventListener('change', e => pushOverlayConfig({ showJungleWard: e.target.checked }));
-  document.getElementById('ovCsAnchorSelect')?.addEventListener('change', e => pushOverlayConfig({ csAnchor: e.target.value }));
 
+  document.getElementById('ovCsXRange')?.addEventListener('input', e => pushOverlayConfig({ csX: Number(e.target.value) }));
+  document.getElementById('ovCsYRange')?.addEventListener('input', e => pushOverlayConfig({ csY: Number(e.target.value) }));
+  document.getElementById('ovTabTopRange')?.addEventListener('input', e => pushOverlayConfig({ tabTopPx: Number(e.target.value) }));
+  document.getElementById('ovTabRowRange')?.addEventListener('input', e => pushOverlayConfig({ tabRowHeightPx: Number(e.target.value) }));
   document.getElementById('ovSkillBottomRange')?.addEventListener('input', e => pushOverlayConfig({ skillBarBottomPx: Number(e.target.value) }));
+  document.getElementById('ovSkillOffXRange')?.addEventListener('input', e => pushOverlayConfig({ skillBarOffsetX: Number(e.target.value) }));
   document.getElementById('ovSkillScaleRange')?.addEventListener('input', e => pushOverlayConfig({ skillBarScale: Number(e.target.value) }));
   document.getElementById('ovOpacityRange')?.addEventListener('input', e => pushOverlayConfig({ opacity: Number(e.target.value) }));
+
+  const editBtn = document.getElementById('ovEditModeBtn');
+  const applyEditUi = active => {
+    overlayUiState.editMode = Boolean(active);
+    if (!editBtn) return;
+    editBtn.textContent = overlayUiState.editMode ? '🔒 Bloquear Posición' : '✋ Mover Overlays';
+    editBtn.classList.toggle('btn-emerald', overlayUiState.editMode);
+    editBtn.classList.toggle('btn-gold', !overlayUiState.editMode);
+  };
+  if (window.mavaDesktop?.onOverlayEditModeChange) {
+    window.mavaDesktop.onOverlayEditModeChange(applyEditUi);
+  }
+  editBtn?.addEventListener('click', async () => {
+    const next = !overlayUiState.editMode;
+    if (window.mavaDesktop?.setOverlayEditMode) {
+      await window.mavaDesktop.setOverlayEditMode(next);
+    }
+    applyEditUi(next);
+  });
 
   ['ovSimChamp', 'ovSimEnemy', 'ovSimLevel', 'ovSimTime', 'ovSimGoldRange', 'ovSimCsRange', 'ovSimTabCheck'].forEach(id => {
     document.getElementById(id)?.addEventListener('input', refreshOverlaysPreview);
@@ -2695,8 +2745,8 @@ async function initOverlaysTab() {
   screenBtn?.addEventListener('click', () => {
     overlayUiState.screenPreview = !overlayUiState.screenPreview;
     screenBtn.textContent = overlayUiState.screenPreview
-      ? '👁 Proyectar en Pantalla: ON (Pulsa para ocultar)'
-      : '👁 Proyectar en Pantalla: OFF';
+      ? '👁 Proyectar: ON'
+      : '👁 Proyectar: OFF';
     screenBtn.classList.toggle('btn-emerald', overlayUiState.screenPreview);
     refreshOverlaysPreview();
   });

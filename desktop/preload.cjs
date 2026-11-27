@@ -11,7 +11,11 @@ contextBridge.exposeInMainWorld('mavaDesktop', {
   },
   getOverlayConfig: () => ipcRenderer.invoke('overlay:get-config'),
   setOverlayConfig: cfg => ipcRenderer.invoke('overlay:set-config', cfg),
+  setOverlayEditMode: enable => ipcRenderer.invoke('overlay:set-edit-mode', enable),
   onOverlayConfigChange: callback => {
     ipcRenderer.on('overlay:config-changed', (_event, data) => callback(data));
+  },
+  onOverlayEditModeChange: callback => {
+    ipcRenderer.on('overlay:edit-mode-changed', (_event, data) => callback(data));
   }
 });
