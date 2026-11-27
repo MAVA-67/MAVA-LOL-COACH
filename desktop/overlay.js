@@ -135,29 +135,20 @@ function renderOverlay(payload) {
     `);
   }
 
-  // 3. TAB Gold Diff (Exact Inventory Item Gold + Center-Anchored HUD Scale & LoL Window Sync)
+  // 3. TAB Gold Diff (Exact Inventory Item Gold + Resolution/Window-Locked HUD Match; TAB does NOT scale with GlobalScale)
   const isTabActive = Boolean(tabHeld || state.previewTabHeld || editMode);
   const autoSync = config.autoHudSync !== false;
   const winH = window.innerHeight || state.hudConfig?.height || 1080;
   const gs = Number(state.hudConfig?.globalScale ?? 0);
   const resScale = winH / 1080;
-  // Scoreboard scales around its vertical center (~46% of screen height) as GlobalScale goes 0 -> 1
-  const gsScale = 1 + 0.28 * gs;
-  const autoScale = autoSync ? Number((resScale * gsScale).toFixed(3)) : 1;
   const mirrored = Boolean(state.hudConfig?.mirroredScoreboard);
 
   if (config.showTabGold && isTabActive && state.tabGold) {
     const g = state.tabGold;
-    const tabScale = Number((Number(config.tabScaleFactor ?? 1.0) * autoScale).toFixed(3));
-    const firstRowOffset = Number(config.tabFirstRowOffsetPx ?? 88);
-    const rowGap = Number(config.tabRowHeightPx ?? 62);
-    const unscaledHeight = firstRowOffset + 4 * rowGap;
-    const anchorCenterY = winH * 0.455;
-    const rawTop = Number(config.tabTopPx ?? 274) * resScale;
-    // Scale outward from scoreboard center when GlobalScale > 0
-    const baseTabTop = autoSync
-      ? Math.round(anchorCenterY - (anchorCenterY - rawTop) * gsScale)
-      : Math.round(rawTop);
+    const tabScale = Number((Number(config.tabScaleFactor ?? 1.0) * (autoSync ? resScale : 1)).toFixed(3));
+    const firstRowOffset = Number(config.tabFirstRowOffsetPx ?? 95);
+    const rowGap = Number(config.tabRowHeightPx ?? 66);
+    const baseTabTop = Math.round(Number(config.tabTopPx ?? 268) * (autoSync ? resScale : 1));
     const tabOffsetX = Number(config.tabOffsetX ?? 0);
     const teamEven = g.teamDirection === 'even' || (g.teamAbsDiff ?? g.absDiff) === 0;
     const teamAhead = g.teamDirection === 'me';
@@ -252,7 +243,7 @@ function renderOverlay(payload) {
     });
 
     attachDrag(document.getElementById('ovTabWidget'), async ({ dx, dy }) => {
-      const curTop = Number(config.tabTopPx ?? 218);
+      const curTop = Number(config.tabTopPx ?? 268);
       const curOffX = Number(config.tabOffsetX ?? 0);
       await window.mavaOverlay?.savePositions({
         tabTopPx: Math.max(20, curTop + Math.round(dy / resScale)),

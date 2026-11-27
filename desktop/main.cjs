@@ -43,11 +43,11 @@ const DEFAULT_OVERLAY_CONFIG = {
   csY: 31,
   wardX: null,
   wardY: 52,
-  tabTopPx: 274,
+  tabTopPx: 268,
   tabOffsetX: 0,
   tabOffsetY: 0,
-  tabFirstRowOffsetPx: 88,
-  tabRowHeightPx: 62,
+  tabFirstRowOffsetPx: 95,
+  tabRowHeightPx: 66,
   tabScaleFactor: 1.0,
   skillBarBottomPx: 40,
   skillBarOffsetX: -68,
@@ -68,10 +68,11 @@ function loadOverlayConfig() {
       overlayConfig = { ...DEFAULT_OVERLAY_CONFIG, ...parsed };
       // Upgrade old misaligned TAB defaults while keeping user's CS & Skill positions
       if ((parsed.tabTopPx === 196 && parsed.tabFirstRowOffsetPx === 74 && parsed.tabRowHeightPx === 56) ||
-          (parsed.tabTopPx === 218 && parsed.tabFirstRowOffsetPx === 92 && parsed.tabRowHeightPx === 72)) {
-        overlayConfig.tabTopPx = 274;
-        overlayConfig.tabFirstRowOffsetPx = 88;
-        overlayConfig.tabRowHeightPx = 62;
+          (parsed.tabTopPx === 218 && parsed.tabFirstRowOffsetPx === 92 && parsed.tabRowHeightPx === 72) ||
+          (parsed.tabTopPx === 274 && parsed.tabFirstRowOffsetPx === 88 && parsed.tabRowHeightPx === 62)) {
+        overlayConfig.tabTopPx = 268;
+        overlayConfig.tabFirstRowOffsetPx = 95;
+        overlayConfig.tabRowHeightPx = 66;
       }
     }
   } catch { /* ignore */ }

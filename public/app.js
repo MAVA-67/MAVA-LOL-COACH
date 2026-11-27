@@ -2501,11 +2501,11 @@ const overlayUiState = {
     csY: 31,
     wardX: null,
     wardY: 52,
-    tabTopPx: 274,
+    tabTopPx: 268,
     tabOffsetX: 0,
     tabOffsetY: 0,
-    tabFirstRowOffsetPx: 88,
-    tabRowHeightPx: 62,
+    tabFirstRowOffsetPx: 95,
+    tabRowHeightPx: 66,
     tabScaleFactor: 1.0,
     skillBarBottomPx: 40,
     skillBarOffsetX: -68,
@@ -2531,9 +2531,9 @@ function syncOverlayControlsFromConfig() {
 
   setVal('ovCsXRange', cfg.csX ?? 1550);
   setVal('ovCsYRange', cfg.csY ?? 31);
-  setVal('ovTabTopRange', cfg.tabTopPx ?? 274);
-  setVal('ovTabRow1Range', cfg.tabFirstRowOffsetPx ?? 88);
-  setVal('ovTabRowRange', cfg.tabRowHeightPx ?? 62);
+  setVal('ovTabTopRange', cfg.tabTopPx ?? 268);
+  setVal('ovTabRow1Range', cfg.tabFirstRowOffsetPx ?? 95);
+  setVal('ovTabRowRange', cfg.tabRowHeightPx ?? 66);
   setVal('ovTabScaleRange', cfg.tabScaleFactor ?? 1.0);
   setVal('ovSkillBottomRange', cfg.skillBarBottomPx ?? 40);
   setVal('ovSkillOffXRange', cfg.skillBarOffsetX ?? -68);
@@ -2542,9 +2542,9 @@ function syncOverlayControlsFromConfig() {
 
   setTxt('ovCsXLbl', `${cfg.csX ?? 1550}px`);
   setTxt('ovCsYLbl', `${cfg.csY ?? 31}px`);
-  setTxt('ovTabTopLbl', `${cfg.tabTopPx ?? 274}px`);
-  setTxt('ovTabRow1Lbl', `${cfg.tabFirstRowOffsetPx ?? 88}px`);
-  setTxt('ovTabRowLbl', `${cfg.tabRowHeightPx ?? 62}px`);
+  setTxt('ovTabTopLbl', `${cfg.tabTopPx ?? 268}px`);
+  setTxt('ovTabRow1Lbl', `${cfg.tabFirstRowOffsetPx ?? 95}px`);
+  setTxt('ovTabRowLbl', `${cfg.tabRowHeightPx ?? 66}px`);
   setTxt('ovTabScaleLbl', `${Number(cfg.tabScaleFactor ?? 1.0).toFixed(2)}×`);
   setTxt('ovSkillBottomLbl', `${cfg.skillBarBottomPx ?? 40}px`);
   setTxt('ovSkillOffXLbl', `${cfg.skillBarOffsetX ?? -68}px`);
@@ -2765,11 +2765,11 @@ async function initOverlaysTab() {
       csY: 31,
       wardX: null,
       wardY: 52,
-      tabTopPx: 274,
+      tabTopPx: 268,
       tabOffsetX: 0,
       tabOffsetY: 0,
-      tabFirstRowOffsetPx: 88,
-      tabRowHeightPx: 62,
+      tabFirstRowOffsetPx: 95,
+      tabRowHeightPx: 66,
       tabScaleFactor: 1.0,
       skillBarBottomPx: 40,
       skillBarOffsetX: -68,
