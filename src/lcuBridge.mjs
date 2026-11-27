@@ -1,0 +1,406 @@
+// Official Riot Games LCU (League Client Update) & Live Client Data API Bridge
+// Connects strictly to documented local Riot Client lockfile (127.0.0.1) & Config/Champions ItemSets
+
+import fs from 'node:fs';
+import path from 'node:path';
+import https from 'node:https';
+import crypto from 'node:crypto';
+import { resolveChampImages } from './opggClient.mjs';
+
+const POSSIBLE_LOL_DIRS = [
+  process.env.LOL_INSTALL_DIR,
+  'C:\\Riot Games\\League of Legends',
+  'D:\\Riot Games\\League of Legends',
+  'E:\\Riot Games\\League of Legends'
+].filter(Boolean);
+
+// Riot's local LCU & LiveClientData servers use Riot's local self-signed cert on 127.0.0.1
+const localHttpsAgent = new https.Agent({ rejectUnauthorized: false });
+
+export function findLolDirectory() {
+  for (const dir of POSSIBLE_LOL_DIRS) {
+    try {
+      if (fs.existsSync(dir)) return dir;
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
+export function readLockfile() {
+  const lolDir = findLolDirectory();
+  if (!lolDir) return null;
+  const lockPath = path.join(lolDir, 'lockfile');
+  try {
+    if (!fs.existsSync(lockPath)) return null;
+    const raw = fs.readFileSync(lockPath, 'utf8').trim();
+    const [processName, pid, port, password, protocol] = raw.split(':');
+    if (!port || !password) return null;
+    return {
+      lolDir,
+      processName,
+      pid: Number(pid),
+      port: Number(port),
+      password,
+      protocol: protocol || 'https'
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function lcuRequest(lock, method, endpoint, body = null, timeoutMs = 1500) {
+  return new Promise((resolve, reject) => {
+    if (!lock) return reject(new Error('Cliente de League of Legends no detectado (lockfile no activo).'));
+    const auth = Buffer.from(`riot:${lock.password}`).toString('base64');
+    const payload = body !== null ? JSON.stringify(body) : null;
+
+    const req = https.request({
+      hostname: '127.0.0.1',
+      port: lock.port,
+      path: endpoint,
+      method,
+      agent: localHttpsAgent,
+      timeout: timeoutMs,
+      headers: {
+        'Authorization': `Basic ${auth}`,
+        'Accept': 'application/json',
+        ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {})
+      }
+    }, res => {
+      let data = '';
+      res.on('data', chunk => { data += chunk; });
+      res.on('end', () => {
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          if (!data) return resolve(null);
+          try { resolve(JSON.parse(data)); } catch { resolve(data); }
+        } else {
+          reject(new Error(`LCU ${method} ${endpoint} -> HTTP ${res.statusCode}: ${data.slice(0, 200)}`));
+        }
+      });
+    });
+
+    req.on('timeout', () => {
+      req.destroy(new Error('LCU timeout'));
+    });
+    req.on('error', err => reject(err));
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+// Official Riot Live Client Data API (Port 2999 during active game)
+export function fetchLiveInGameData(timeoutMs = 1000) {
+  return new Promise(resolve => {
+    const req = https.request({
+      hostname: '127.0.0.1',
+      port: 2999,
+      path: '/liveclientdata/allgamedata',
+      method: 'GET',
+      agent: localHttpsAgent,
+      timeout: timeoutMs
+    }, res => {
+      let data = '';
+      res.on('data', chunk => { data += chunk; });
+      res.on('end', () => {
+        if (res.statusCode === 200 && data) {
+          try { return resolve(JSON.parse(data)); } catch { return resolve(null); }
+        }
+        resolve(null);
+      });
+    });
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+    req.on('error', () => resolve(null));
+    req.end();
+  });
+}
+
+function normalizePosition(pos = '') {
+  const p = String(pos).toLowerCase();
+  if (p === 'middle' || p === 'mid') return 'MID';
+  if (p === 'top') return 'TOP';
+  if (p === 'jungle' || p === 'jgl') return 'JGL';
+  if (p === 'bottom' || p === 'bot' || p === 'adc') return 'ADC';
+  if (p === 'utility' || p === 'support' || p === 'sup') return 'SUP';
+  return '';
+}
+
+export async function getLiveClientSnapshot(catalog) {
+  const lolDir = findLolDirectory();
+  const lock = readLockfile();
+
+  if (!lock) {
+    return {
+      lcuConnected: false,
+      lolInstalled: Boolean(lolDir),
+      lolDir,
+      phase: 'Offline',
+      summoner: null,
+      champSelect: null,
+      inGame: null
+    };
+  }
+
+  let phase = 'None';
+  let currentSummoner = null;
+  try {
+    [phase, currentSummoner] = await Promise.all([
+      lcuRequest(lock, 'GET', '/lol-gameflow/v1/gameflow-phase').catch(() => 'None'),
+      lcuRequest(lock, 'GET', '/lol-summoner/v1/current-summoner').catch(() => null)
+    ]);
+  } catch {
+    return {
+      lcuConnected: false,
+      lolInstalled: Boolean(lolDir),
+      lolDir,
+      phase: 'Offline',
+      summoner: null,
+      champSelect: null,
+      inGame: null
+    };
+  }
+
+  let champSelect = null;
+  if (phase === 'ChampSelect') {
+    try {
+      const session = await lcuRequest(lock, 'GET', '/lol-champ-select/v1/session');
+      if (session) {
+        const localCellId = session.localPlayerCellId;
+        const flatActions = (session.actions || []).flat();
+
+        // Determine turn index of local player vs enemy laners to detect Blind Pick vs Counter Pick
+        const myPickAction = flatActions.find(a => a.actorCellId === localCellId && a.type === 'pick');
+        const mapSlot = (player, idx, isAlly) => {
+          const champId = player.championId || (isAlly ? player.championPickIntent : 0) || 0;
+          const isHover = !player.championId && Boolean(player.championPickIntent);
+          const imgs = champId ? resolveChampImages(catalog, champId, null) : null;
+          const pos = normalizePosition(player.assignedPosition) || ['TOP', 'JGL', 'MID', 'ADC', 'SUP'][idx % 5];
+          return {
+            cellId: player.cellId,
+            isLocalPlayer: player.cellId === localCellId,
+            role: pos,
+            championId: champId,
+            isHovered: isHover,
+            name: imgs?.name || '',
+            ddKey: imgs?.ddKey || '',
+            icon: imgs?.icon || ''
+          };
+        };
+
+        const myTeam = (session.myTeam || []).map((p, i) => mapSlot(p, i, true));
+        const theirTeam = (session.theirTeam || []).map((p, i) => mapSlot(p, i, false));
+        const me = myTeam.find(p => p.isLocalPlayer) || myTeam[2] || { role: 'MID' };
+
+        // Check if enemy laner in our assigned role (or >=3 enemies) has already locked in
+        const enemySameRole = theirTeam.find(e => e.role === me.role && e.championId > 0);
+        const enemiesLockedCount = theirTeam.filter(e => e.championId > 0).length;
+        const isBlindPick = !enemySameRole && enemiesLockedCount <= 2;
+
+        const allBanIds = [
+          ...(session.bans?.myTeamBans || []),
+          ...(session.bans?.theirTeamBans || []),
+          ...flatActions.filter(a => a.type === 'ban' && a.completed && a.championId > 0).map(a => a.championId)
+        ];
+        const uniqueBanIds = [...new Set(allBanIds.filter(id => id > 0))];
+        const bans = uniqueBanIds.map(id => {
+          const imgs = resolveChampImages(catalog, id, null);
+          return { id, name: imgs.name, ddKey: imgs.ddKey, icon: imgs.icon };
+        });
+
+        champSelect = {
+          localCellId,
+          myPosition: me.role || 'MID',
+          myChampionId: me.championId || 0,
+          myHovered: me.isHovered,
+          isMyTurnNow: Boolean(myPickAction && myPickAction.isInProgress),
+          myPickCompleted: Boolean(myPickAction && myPickAction.completed),
+          isBlindPick,
+          timerPhase: session.timer?.phase || '',
+          myTeam,
+          theirTeam,
+          bans
+        };
+      }
+    } catch { /* ignore transient session end */ }
+  }
+
+  let inGame = null;
+  if (phase === 'InProgress' || phase === 'Reconnect') {
+    const liveData = await fetchLiveInGameData();
+    if (liveData) {
+      const ap = liveData.activePlayer || {};
+      const allPlayers = liveData.allPlayers || [];
+      const meRow = allPlayers.find(p => p.summonerName === ap.summonerName || p.riotId === ap.riotId) || allPlayers[0] || {};
+      const myTeamTag = meRow.team || 'ORDER';
+      const enemies = allPlayers.filter(p => p.team !== myTeamTag).map(e => ({
+        championName: e.championName,
+        position: normalizePosition(e.position),
+        level: e.level,
+        kills: e.scores?.kills || 0,
+        deaths: e.scores?.deaths || 0,
+        assists: e.scores?.assists || 0,
+        cs: e.scores?.creepScore || 0,
+        items: (e.items || []).map(it => ({ id: it.itemID, name: it.displayName, price: it.price }))
+      }));
+
+      const gameTimeSec = liveData.gameData?.gameTime || 0;
+      const myCs = meRow.scores?.creepScore || 0;
+      inGame = {
+        gameTimeSec,
+        gameTimeFormatted: `${Math.floor(gameTimeSec / 60)}:${String(Math.floor(gameTimeSec % 60)).padStart(2, '0')}`,
+        championName: meRow.championName || '',
+        level: ap.level || meRow.level || 1,
+        currentGold: Math.round(ap.currentGold || 0),
+        kills: meRow.scores?.kills || 0,
+        deaths: meRow.scores?.deaths || 0,
+        assists: meRow.scores?.assists || 0,
+        cs: myCs,
+        csPerMin: gameTimeSec > 60 ? Number((myCs / (gameTimeSec / 60)).toFixed(2)) : 0,
+        myItems: (meRow.items || []).map(it => ({ id: it.itemID, name: it.displayName })),
+        enemies
+      };
+    }
+  }
+
+  return {
+    lcuConnected: true,
+    lolInstalled: true,
+    lolDir: lock.lolDir,
+    phase,
+    summoner: currentSummoner ? {
+      summonerId: currentSummoner.summonerId,
+      accountId: currentSummoner.accountId,
+      displayName: currentSummoner.gameName ? `${currentSummoner.gameName}#${currentSummoner.tagLine}` : currentSummoner.displayName
+    } : null,
+    champSelect,
+    inGame
+  };
+}
+
+// Import Item Set to League Client (LCU Account Sync + Local Config/Champions File + JSON Return)
+export async function importBuildToLolClient({ itemSet, champDdKey }) {
+  const results = {
+    lcuSynced: false,
+    configFileSaved: false,
+    configFilePath: null,
+    message: ''
+  };
+
+  const fullSet = {
+    uid: `mava-coach-${champDdKey.toLowerCase()}-optimal`,
+    title: itemSet.title,
+    associatedChampions: itemSet.associatedChampions,
+    associatedMaps: [11],
+    blocks: itemSet.blocks,
+    map: 'SR',
+    mode: 'any',
+    preferredItemSlots: itemSet.preferredItemSlots || [],
+    sortrank: 1,
+    startedFrom: 'blank',
+    type: 'custom'
+  };
+
+  // 1. Always write to local Riot Games Config folder if installed on PC
+  const lolDir = findLolDirectory();
+  if (lolDir) {
+    try {
+      const recDir = path.join(lolDir, 'Config', 'Champions', champDdKey, 'Recommended');
+      fs.mkdirSync(recDir, { recursive: true });
+      const filePath = path.join(recDir, `MAVA_Coach_${champDdKey}_26_23.json`);
+      fs.writeFileSync(filePath, JSON.stringify(fullSet, null, 2), 'utf8');
+      results.configFileSaved = true;
+      results.configFilePath = filePath;
+    } catch (err) {
+      results.configError = err.message;
+    }
+  }
+
+  // 2. If League Client is currently open, sync directly via LCU Item Sets API!
+  const lock = readLockfile();
+  if (lock) {
+    try {
+      const sum = await lcuRequest(lock, 'GET', '/lol-summoner/v1/current-summoner');
+      if (sum?.summonerId) {
+        const existing = await lcuRequest(lock, 'GET', `/lol-item-sets/v1/item-sets/${sum.summonerId}/sets`).catch(() => ({ itemSets: [] }));
+        const prevList = Array.isArray(existing?.itemSets) ? existing.itemSets : [];
+        const filtered = prevList.filter(s => s.uid !== fullSet.uid && !String(s.title || '').startsWith(`[MAVA COACH] ${champDdKey}`));
+        const payload = {
+          accountId: sum.accountId || existing?.accountId || 0,
+          timestamp: Date.now(),
+          itemSets: [{ ...fullSet, uid: fullSet.uid || crypto.randomUUID() }, ...filtered]
+        };
+        await lcuRequest(lock, 'PUT', `/lol-item-sets/v1/item-sets/${sum.summonerId}/sets`, payload);
+        results.lcuSynced = true;
+      }
+    } catch (err) {
+      results.lcuError = err.message;
+    }
+  }
+
+  if (results.lcuSynced && results.configFileSaved) {
+    results.message = '¡Sincronizado en vivo en tu Cliente de LoL (LCU) y guardado en Config/Champions!';
+  } else if (results.lcuSynced) {
+    results.message = '¡Sincronizado en vivo en tu pestaña Objetos del Cliente de LoL!';
+  } else if (results.configFileSaved) {
+    results.message = `Guardado en tu instalación de LoL (${results.configFilePath}). Cuando abras el cliente tendrás también el JSON listo (y copiado al portapapeles).`;
+  } else {
+    results.message = 'JSON oficial generado. Abre el Cliente de LoL para sincronización directa o pégalo en Colección → Objetos → Importar.';
+  }
+
+  return { ...results, exportedJson: fullSet };
+}
+
+// Import Rune Page directly to open League Client via LCU /lol-perks/v1/pages
+export async function importRunesToLolClient(runePayload) {
+  const lock = readLockfile();
+  if (!lock) {
+    throw new Error('Abre primero el Cliente de League of Legends para inyectar la página de runas automáticamente.');
+  }
+
+  const pages = await lcuRequest(lock, 'GET', '/lol-perks/v1/pages');
+  const editable = (Array.isArray(pages) ? pages : []).filter(p => p.isEditable);
+  const existingCoach = editable.find(p => String(p.name || '').startsWith('[MAVA COACH]'));
+
+  if (existingCoach) {
+    await lcuRequest(lock, 'DELETE', `/lol-perks/v1/pages/${existingCoach.id}`).catch(() => {});
+  } else if (editable.length >= 2) {
+    // If user is at max rune page cap, try creating first; if cap reached, replace current editable page
+    try {
+      const created = await lcuRequest(lock, 'POST', '/lol-perks/v1/pages', {
+        name: runePayload.name,
+        primaryStyleId: runePayload.primaryStyleId,
+        subStyleId: runePayload.subStyleId,
+        selectedPerkIds: runePayload.selectedPerkIds,
+        current: true
+      });
+      return { ok: true, pageName: created?.name || runePayload.name };
+    } catch {
+      const currentEditable = editable.find(p => p.current) || editable[0];
+      if (currentEditable) {
+        await lcuRequest(lock, 'DELETE', `/lol-perks/v1/pages/${currentEditable.id}`).catch(() => {});
+      }
+    }
+  }
+
+  const created = await lcuRequest(lock, 'POST', '/lol-perks/v1/pages', {
+    name: runePayload.name,
+    primaryStyleId: runePayload.primaryStyleId,
+    subStyleId: runePayload.subStyleId,
+    selectedPerkIds: runePayload.selectedPerkIds,
+    current: true
+  });
+
+  return { ok: true, pageName: created?.name || runePayload.name };
+}
+
+// Equip Recommended Summoner Spells in active Champ Select
+export async function applySummonerSpellsInChampSelect(spell1Id, spell2Id) {
+  const lock = readLockfile();
+  if (!lock) {
+    throw new Error('El Cliente de LoL no está abierto.');
+  }
+  await lcuRequest(lock, 'PATCH', '/lol-champ-select/v1/session/my-selection', {
+    spell1Id: Number(spell1Id),
+    spell2Id: Number(spell2Id)
+  });
+  return { ok: true, spell1Id, spell2Id };
+}

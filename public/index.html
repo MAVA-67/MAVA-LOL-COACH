@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MAVA#NKP · High-Elo Tactical & Mathematical LoL Coach (OP.GG + Gemini + LoLMath 26.23)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+
+  <div class="app-shell">
+    <!-- BARRA DE TÍTULO INTEGRADA (38px, siempre visible; drag en desktop) -->
+    <header class="app-titlebar">
+      <div class="titlebar-brand">
+        <span class="titlebar-crest">M#</span>
+        <span class="titlebar-name">MAVA COACH</span>
+        <span id="titleSummonerChip" class="titlebar-chip mono">MAVA#NKP · EUW</span>
+      </div>
+
+      <div class="titlebar-right">
+        <button id="lcuStatusPill" class="titlebar-pill" title="Estado de conexión con el Cliente de League of Legends (LCU)">
+          <span id="lcuStatusDot" class="status-dot"></span>
+          <span id="lcuStatusLabel">LoL: Cerrado</span>
+        </button>
+        <button id="openGeminiModalBtn" class="titlebar-pill" title="Configurar Google Gemini API">
+          <span id="geminiStatusDot" class="status-dot"></span>
+          <span id="geminiStatusLabel">IA: Local</span>
+        </button>
+        <button id="desktopCompactBtn" class="desktop-chip desktop-only" hidden title="Acoplar ventana compacta junto al Cliente de LoL (Modo Itero)">⇲ Lateral</button>
+        <button id="desktopPinBtn" class="desktop-chip desktop-only" hidden title="Mantener ventana siempre encima">📌</button>
+      </div>
+    </header>
+
+    <div class="app-body">
+      <!-- RAIL VERTICAL COMPACTO (64px) -->
+      <nav class="app-sidebar" id="mainTabs">
+        <div class="sidebar-nav-list">
+          <button class="tab-btn active" data-tab="live" title="Draft en Vivo & Importar">
+            <span class="tab-ico">🔴</span>
+            <span class="tab-lbl">En Vivo</span>
+          </button>
+          <button class="tab-btn" data-tab="kpis" title="Perfil & KPIs OP.GG">
+            <span class="tab-ico">📊</span>
+            <span class="tab-lbl">Perfil</span>
+          </button>
+          <button class="tab-btn" data-tab="builds" title="Builds Matemáticas HD">
+            <span class="tab-ico">🧮</span>
+            <span class="tab-lbl">Builds</span>
+          </button>
+          <button class="tab-btn" data-tab="optimizer" title="Optimizador 5v5">
+            <span class="tab-ico">⚔️</span>
+            <span class="tab-lbl">5v5</span>
+          </button>
+          <button class="tab-btn" data-tab="playbook" title="Microjuego & Macrojuego">
+            <span class="tab-ico">🎯</span>
+            <span class="tab-lbl">Juego</span>
+          </button>
+          <button class="tab-btn" data-tab="coach" title="Coach Gemini Táctico">
+            <span class="tab-ico">🧠</span>
+            <span class="tab-lbl">Coach IA</span>
+          </button>
+          <button class="tab-btn" data-tab="settings" title="Cuenta OP.GG & Ajustes">
+            <span class="tab-ico">⚙️</span>
+            <span class="tab-lbl">Ajustes</span>
+          </button>
+        </div>
+        <div id="sidebarProfile" class="sidebar-profile" title="Ver Perfil OP.GG"></div>
+      </nav>
+
+      <!-- ÚNICO CONTENEDOR CON SCROLL -->
+      <main class="app-main">
+        <!-- TAB LIVE: CHAMP SELECT EN TIEMPO REAL (%) + IMPORTADOR AL CLIENTE -->
+        <section id="tab-live" class="tab-panel active">
+          <div id="liveInGameBanner" hidden></div>
+
+          <div class="live-toolbar">
+            <span id="liveModeBadge" class="phase-pill">SIMULADOR</span>
+            <div class="seg" id="livePosBtns">
+              <button class="seg-btn active" data-lpos="MID">MID</button>
+              <button class="seg-btn" data-lpos="TOP">TOP</button>
+              <button class="seg-btn" data-lpos="ADC">ADC</button>
+            </div>
+            <div class="seg" id="liveBlindBtns">
+              <button class="seg-btn active" data-blind="1">Blind</button>
+              <button class="seg-btn" data-blind="0">Counter</button>
+            </div>
+            <select id="liveScenarioSelect" class="select-dark compact-select">
+              <option value="">Simular escenario…</option>
+              <option value="blind_mid">1. Blind Mid puro (0 picks)</option>
+              <option value="knockup_synergy">2. Diana + Nautilus vs Ornn/Syndra</option>
+              <option value="full_ad_trap">3. Equipo Full AD → Alerta AP</option>
+              <option value="top_counter">4. Top vs Jax + Leona</option>
+              <option value="clear">✕ Vaciar draft</option>
+            </select>
+            <button id="liveRandomDraftBtn" class="btn btn-gold" title="Generar composiciones aleatorias coherentes por rol para probar la herramienta">🎲 Aleatorio</button>
+            <label class="switch" title="Sincronizar automáticamente con Champ Select abierto">
+              <input type="checkbox" id="autoSyncLcuCheck" checked />
+              <span class="switch-track"></span>
+              <span class="switch-lbl">Auto-sync</span>
+            </label>
+          </div>
+
+          <div class="live-grid">
+            <div class="card draft-card">
+              <div class="draft-block-head">Aliados</div>
+              <div id="liveAllySlots" class="draft-slots-list"></div>
+
+              <div class="draft-block-head" style="margin-top: 8px;">Bans</div>
+              <div id="liveBanSlots" class="ban-row"></div>
+
+              <div class="draft-block-head" style="margin-top: 8px;">Rivales</div>
+              <div id="liveEnemySlots" class="draft-slots-list"></div>
+
+              <div id="livePickerPanel" class="picker-panel" hidden>
+                <div class="picker-head">
+                  <span id="liveActiveSlotLabel" class="badge badge-cyan mono">Asignar</span>
+                  <button id="livePickerClose" class="btn btn-xs" title="Cerrar selector">✕</button>
+                </div>
+                <div class="picker-search-row">
+                  <input id="liveChampSearch" type="text" class="input-dark" placeholder="Buscar campeón..." />
+                  <button id="clearActiveDraftSlotBtn" class="btn btn-xs">Vaciar</button>
+                </div>
+                <div id="liveChampGrid" class="champ-picker-grid compact-picker-grid"></div>
+              </div>
+            </div>
+
+            <div class="live-right">
+              <div class="card">
+                <div class="rec-card-head">
+                  <span class="rec-head-title">Mejor pick ahora</span>
+                  <div id="liveContextPills" class="context-pills"></div>
+                </div>
+                <div id="liveScoreCards" class="rec-list"></div>
+              </div>
+              <div id="liveLoadoutContainer"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 1: KPIS & AUDITORÍA OP.GG -->
+        <section id="tab-kpis" class="tab-panel">
+          <section id="summonerBanner" class="summoner-banner">
+            <div class="summoner-id-box">
+              <div class="text-muted">Conectando en tiempo real con OP.GG (MAVA#NKP · EUW)...</div>
+            </div>
+          </section>
+          <div class="panel-card">
+        <div class="section-head">
+          <div>
+            <div class="section-title">Auditoría Cuantitativa del Champion Pool Principal (Yasuo · Akali · Yone)</div>
+            <div class="section-sub">Diagnóstico automático extraído de tus partidas clasificatorias reales en OP.GG: Fase de líneas, Conversión de Tempo, Fugas de Riesgo y Objetivos Numéricos</div>
+          </div>
+          <div id="corePoolSummaryBadge"></div>
+        </div>
+        <div id="corePoolCards" class="grid-3"></div>
+      </div>
+
+      <div class="grid-2">
+        <!-- HISTORIAL RECIENTE OP.GG + CURVA TEMPO -->
+        <div class="panel-card">
+          <div class="section-head">
+            <div>
+              <div class="section-title">Historial Clasificatorio en Vivo & Curva de Tempo (OP Score)</div>
+              <div class="section-sub">Pulsa «Ver 10 Jugadores» para telemetría completa o «Diagnosticar con Gemini» para auditoría táctica</div>
+            </div>
+          </div>
+          <div id="recentMatchesList"></div>
+        </div>
+
+        <!-- PANEL DERECHO: TELEMETRÍA MINUTO A MINUTO + AUDITOR CSV -->
+        <div>
+          <div class="panel-card">
+            <div class="section-head">
+              <div>
+                <div class="section-title" id="timelineChartTitle">Curva de Rendimiento Minuto a Minuto (OP Score Timeline)</div>
+                <div class="section-sub">Detecta exactamente en qué minuto conviertes ventaja o entregas shutdowns</div>
+              </div>
+            </div>
+            <canvas id="matchTimelineCanvas" height="205" style="width: 100%; display: block;"></canvas>
+            <div id="matchDetailContainer" style="margin-top: 0.9rem;"></div>
+          </div>
+
+          <div class="panel-card">
+            <div class="section-head">
+              <div>
+                <div class="section-title">Importador de Bloque de Partidas / CSV / Jugada</div>
+                <div class="section-sub">Pega estadísticas extra (GD@14, XPD@14, CSV o descripción de una muerte/jugada) para diagnóstico directo en Protocolo 2</div>
+              </div>
+            </div>
+            <textarea id="csvAuditInput" rows="3" class="input-dark" style="width: 100%; margin-bottom: 0.65rem;" placeholder="Ej: Yasuo vs Syndra D3 · Min 14: +12 CS, +450 GD@14, 2 placas, pero morí en 16:20 empujando bot T2 sin TP..."></textarea>
+            <button id="runCsvAuditBtn" class="btn btn-primary">Diagnosticar Fuga con Coach Gemini →</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: BUILDS MATEMÁTICAS HD (LOLMATH 26.23) -->
+    <section id="tab-builds" class="tab-panel">
+      <div class="champ-selector-bar" id="mathChampBar"></div>
+
+      <!-- HERO + 3 LEYES + SELECTOR DE 4 RUTAS CON FOTOS HD -->
+      <div id="buildHeroBanner" class="hero-build-banner"></div>
+
+      <div class="panel-card">
+        <div class="section-head">
+          <div>
+            <div class="section-title">Orden Exacto de Compra con Fotos Oficiales HD (Riot Data Dragon 16.23.1 · Parche 26.23)</div>
+            <div class="section-sub">Alterna entre las 4 arquitecturas verificadas en LoLMath Compare (incluye coste de oro, stats exactos y pico por nivel)</div>
+          </div>
+          <div id="routeSelectorBtns" style="display: flex; flex-wrap: wrap; gap: 0.4rem;"></div>
+        </div>
+        <div id="routeSummaryStrip" style="margin-bottom: 0.9rem;"></div>
+        <div id="buildSlotsContainer" class="build-slots-grid"></div>
+      </div>
+
+      <!-- SIMULADOR DE PRIMER BACK + RUNAS & MATCHUPS OP.GG -->
+      <div class="grid-2">
+        <div class="panel-card">
+          <div class="section-head">
+            <div>
+              <span class="badge badge-emerald">MIN 5:00–5:30 · CALCULADORA DE ORO</span>
+              <div class="section-title" style="margin-top: 0.25rem;">Simulador Interactivo de Primer Back</div>
+              <div class="section-sub">Mueve el deslizador según el oro en tu bolsillo al resetear: comprueba por qué rushear botas Tier 2 directas es una trampa matemática</div>
+            </div>
+          </div>
+          <div style="background: var(--bg-base); border: 1px solid var(--border); border-radius: 8px; padding: 0.75rem; margin-bottom: 0.85rem;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.35rem;">
+              <span style="font-size: 0.8rem; color: var(--text-muted);">Oro disponible al volver a base:</span>
+              <span id="fbGoldDisplay" class="mono" style="font-size: 1rem; font-weight: 800; color: var(--cyan);">1,250G</span>
+            </div>
+            <input id="fbGoldRange" type="range" min="1000" max="1300" step="25" value="1250" style="width: 100%; accent-color: #38bdf8; cursor: pointer;" />
+          </div>
+          <div id="fbCartsList" style="display: flex; flex-direction: column; gap: 0.55rem;"></div>
+        </div>
+
+        <div class="panel-card">
+          <div class="section-head">
+            <div>
+              <span class="badge badge-gold">RUNAS ÓPTIMAS & META EN VIVO OP.GG</span>
+              <div class="section-title" style="margin-top: 0.25rem;">Configuración de Runas, Fragmentos y Matchups Clave</div>
+              <div class="section-sub">Justificación numérica de runas menores + counters reales en clasificatorias</div>
+            </div>
+          </div>
+          <div id="runesAndMetaBox"></div>
+        </div>
+      </div>
+
+      <!-- DEFENSA REAL VS ROBO DE VIDA (CORTACURAS 40% & BAJO CC) -->
+      <div class="panel-card">
+        <div class="section-head">
+          <div>
+            <div class="section-title">Simulador de Defensa Real (HP × Armadura/MR) vs Curación Condicional (Nivel 18)</div>
+            <div class="section-sub">Comprueba qué ocurre cuando el equipo enemigo aplica 40% Heridas Graves o te encadena CC duro impidiéndote pegar básicos</div>
+          </div>
+          <div style="display: flex; gap: 0.4rem;" id="gwModeBtns">
+            <button class="route-btn" data-gw="gw12">Base (12% GW)</button>
+            <button class="route-btn active" data-gw="gw40">Cortacuras Real (40% GW)</button>
+            <button class="route-btn" data-gw="passive">Bajo CC / Stun (0 Curación)</button>
+          </div>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; gap: 1.2rem; font-size: 0.76rem; margin-bottom: 0.85rem;">
+          <span><strong style="color: var(--emerald);">■ EHP Pasivo Real (Vida × Resistencias):</strong> Te protege incluso stuneado o bajo burst instantáneo.</span>
+          <span><strong style="color: var(--gold);">▨ EHP por Robo de Vida / Omnivamp:</strong> Requiere pegar; cae un 33%+ con Cortacuras y vale 0 bajo CC.</span>
+        </div>
+        <div id="ehpBarsContainer" style="display: flex; flex-direction: column; gap: 0.85rem;"></div>
+      </div>
+
+      <!-- GRÁFICOS DE FLUIDEZ AS & POWERSPIKES NIVEL A NIVEL -->
+      <div class="grid-2">
+        <div class="panel-card">
+          <div class="section-head">
+            <div>
+              <div class="section-title" id="asChartHeading">Umbral Mecánico de Velocidad de Ataque (≥ 1.40 AS)</div>
+              <div class="section-sub" id="asChartSub">Comparativa en frío (0 cargas LT) vs en combate con Compás Letal</div>
+            </div>
+            <div style="display: flex; gap: 0.35rem;" id="asToggleBtns">
+              <button class="route-btn active" data-asm="cold">En Frío (Base)</button>
+              <button class="route-btn" data-asm="combat">Combate / Max</button>
+            </div>
+          </div>
+          <canvas id="asThresholdCanvas" height="225" style="width: 100%; display: block;"></canvas>
+        </div>
+
+        <div class="panel-card">
+          <div class="section-head">
+            <div>
+              <div class="section-title">Curva de Powerspikes Nivel por Nivel (Nv. 11 → 18 · 40% GW)</div>
+              <div class="section-sub">Evolución real de EHP, Multiplicador de Daño y Score de eficiencia por oro</div>
+            </div>
+            <div style="display: flex; gap: 0.35rem;" id="scalingMetricBtns">
+              <button class="route-btn active" data-sm="ehp40">EHP (40% GW)</button>
+              <button class="route-btn" data-sm="dmg">Daño (×)</button>
+              <button class="route-btn" data-sm="score40">Score (%)</button>
+            </div>
+          </div>
+          <canvas id="scalingCurveCanvas" height="225" style="width: 100%; display: block;"></canvas>
+        </div>
+      </div>
+
+      <!-- SUPER BUILDS MINUTO 40+ & CAPTURAS VERIFICADAS LOLMATH -->
+      <div class="panel-card">
+        <div class="section-head">
+          <div>
+            <span class="badge badge-gold">MINUTO 40+ · 6 HUECOS COMPLETOS</span>
+            <div class="section-title" style="margin-top: 0.25rem;">Transición de Super Builds Vendiendo Botas en Nivel 18</div>
+            <div class="section-sub">Cierres matemáticamente óptimos cuando te sobran 2,200G+ sin romper tu fluidez de Q ni quedarte inmóvil</div>
+          </div>
+        </div>
+        <div id="superBuildsGrid" class="grid-2"></div>
+        <div id="evidenceGallery" style="margin-top: 1rem;"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: OPTIMIZADOR MATEMÁTICO 5V5 VS COMPOSICIÓN ENEMIGA -->
+    <section id="tab-optimizer" class="tab-panel">
+      <div class="panel-card">
+        <div class="section-head">
+          <div>
+            <div class="section-title">Optimizador Matemático de Builds y Runas vs Composición de 5 Rivales</div>
+            <div class="section-sub">Selecciona tu campeón y los 5 enemigos (o impórtalos de tu última partida OP.GG) para calcular perfil de daño, CC, curaciones y tabla comparativa de compra</div>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; gap: 0.45rem;">
+            <select id="optMyChamp" class="select-dark">
+              <option value="yasuo">Mi Campeón: Yasuo</option>
+              <option value="yone">Mi Campeón: Yone</option>
+              <option value="akali">Mi Campeón: Akali</option>
+            </select>
+            <button class="btn" data-preset="cc">Preset: Heavy CC + Tanques</button>
+            <button class="btn" data-preset="heal">Preset: Mucha Curación (Aatrox/Sylas/Soraka)</button>
+            <button class="btn" data-preset="ap">Preset: Doble AP + Burst</button>
+            <button id="askGeminiCompBtn" class="btn btn-primary">Afinar Plan 5v5 con Gemini →</button>
+          </div>
+        </div>
+
+        <!-- 5 SLOTS ENEMIGOS -->
+        <div id="enemySlotsRow" class="enemy-slots-row"></div>
+
+        <!-- BUSCADOR DE CAMPEONES -->
+        <div style="display: flex; align-items: center; gap: 0.6rem; margin-bottom: 0.5rem;">
+          <input id="champSearchInput" type="text" class="input-dark" placeholder="Buscar campeón enemigo para el hueco seleccionado (ej. Lissandra, Jax, Leona, Aatrox)..." style="flex: 1;" />
+          <span class="section-sub">Haz clic en un hueco de rol arriba y elige el rival</span>
+        </div>
+        <div id="champPickerGrid" class="champ-picker-grid"></div>
+      </div>
+
+      <!-- PERFIL DEL ENEMIGO + TABLA COMPARATIVA OBLIGATORIA CON FOTOS HD -->
+      <div id="compAnalysisOutput"></div>
+    </section>
+
+    <!-- TAB 4: MICROJUEGO & MACROJUEGO DIAMANTE+ -->
+    <section id="tab-playbook" class="tab-panel">
+      <div class="panel-card">
+        <div class="section-head">
+          <div>
+            <div class="section-title">Pilar 2 · Microjuego Mecánico de Alta Precisión (Yasuo · Yone · Akali)</div>
+            <div class="section-sub">Vectores de movilidad, cancelaciones con activas, buffering de CC duro y umbrales exactos de energía</div>
+          </div>
+          <div style="display: flex; gap: 0.4rem;" id="microChampBtns">
+            <button class="route-btn active" data-mc="yasuo">Yasuo</button>
+            <button class="route-btn" data-mc="yone">Yone</button>
+            <button class="route-btn" data-mc="akali">Akali</button>
+          </div>
+        </div>
+        <div id="microCardsGrid" class="grid-3"></div>
+        <div id="akaliEnergyWidget" style="margin-top: 1rem;"></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="panel-card">
+          <div class="section-head">
+            <div>
+              <div class="section-title">Pilar 3A · Plan Exacto de las Primeras 4 Oleadas (Min 1:30 – 3:45)</div>
+              <div class="section-sub">Prioridad Nv.1–3, Slow Push + Crash 3/4, control de rebote, Freeze y Cheater Reset</div>
+            </div>
+          </div>
+          <div id="earlyWavesContainer" style="display: flex; flex-direction: column; gap: 0.75rem;"></div>
+        </div>
+
+        <div class="panel-card">
+          <div class="section-head">
+            <div>
+              <div class="section-title">Pilar 3B · Asignación de Sidelane & Cuenta Atrás de Objetivos (T-60s → T-05s)</div>
+              <div class="section-sub">Sincronización de oleadas laterales, visión profunda anti-colapso y decisión Split 1v2 vs Flanqueo</div>
+            </div>
+          </div>
+          <div id="midLateTimelineContainer" style="display: flex; flex-direction: column; gap: 0.7rem;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: COACH GEMINI TÁCTICO -->
+    <section id="tab-coach" class="tab-panel">
+      <div class="coach-layout">
+        <!-- PANEL DE PROTOCOLOS -->
+        <div class="panel-card" style="margin-bottom: 0;">
+          <div class="section-head">
+            <div>
+              <div class="section-title">Protocolos del Entrenador</div>
+              <div class="section-sub">Contexto OP.GG de MAVA#NKP + LoLMath 26.23 inyectados automáticamente</div>
+            </div>
+          </div>
+
+          <div style="display: flex; flex-direction: column; gap: 0.7rem;">
+            <div>
+              <label class="kpi-label">Protocolo de Consulta</label>
+              <select id="coachProtocolSelect" class="select-dark" style="width: 100%; margin-top: 0.2rem;">
+                <option value="matchup">1. Matchup / Draft 1v1 (Oleadas 1-4 + Runas)</option>
+                <option value="kpi">2. Revisión de Partida / Jugada / KPIs</option>
+                <option value="build">3. Builds / Theorycrafting Matemático</option>
+                <option value="free">4. Consulta Táctica Libre (Diamante+)</option>
+              </select>
+            </div>
+
+            <div>
+              <label class="kpi-label">Tu Campeón</label>
+              <select id="coachChampSelect" class="select-dark" style="width: 100%; margin-top: 0.2rem;">
+                <option value="yasuo">Yasuo</option>
+                <option value="yone">Yone</option>
+                <option value="akali">Akali</option>
+              </select>
+            </div>
+
+            <div id="matchupExtraFields" style="display: flex; flex-direction: column; gap: 0.6rem;">
+              <div>
+                <label class="kpi-label">Rival de Línea (Mid / Top)</label>
+                <input id="coachEnemyLaner" type="text" class="input-dark" value="Syndra" placeholder="Ej: Syndra, Orianna, Renekton, Jax..." style="width: 100%; margin-top: 0.2rem;" />
+              </div>
+              <div>
+                <label class="kpi-label">Jungla + Support Enemigo</label>
+                <input id="coachEnemyJungler" type="text" class="input-dark" value="Vi + Nautilus" placeholder="Ej: Lee Sin, Vi + Leona..." style="width: 100%; margin-top: 0.2rem;" />
+              </div>
+            </div>
+
+            <div style="border-top: 1px solid var(--border); padding-top: 0.7rem;">
+              <div class="kpi-label" style="margin-bottom: 0.4rem;">Consultas Rápidas de Alto Elo:</div>
+              <div style="display: flex; flex-direction: column; gap: 0.4rem;">
+                <button class="btn quick-prompt-btn" data-proto="kpi" data-champ="yasuo" data-msg="Audita mis KPIs reales de Yasuo (50G) y Akali (22G) en MAVA#NKP y dime cómo subir de Esmeralda 1 a Diamante 2 corrigiendo mi principal fuga.">📊 Auditar mis fugas reales de MAVA#NKP</button>
+                <button class="btn quick-prompt-btn" data-proto="matchup" data-champ="yasuo" data-laner="Orianna" data-jg="Jarvan IV" data-msg="Plan exacto oleadas 1-4, cuándo gastar W y condición 1v1 en Diamante+.">🌪️ Yasuo vs Orianna + Jarvan IV (Oleadas 1-4)</button>
+                <button class="btn quick-prompt-btn" data-proto="matchup" data-champ="yone" data-laner="Jax" data-jg="Sejuani" data-msg="Enfocado en sidelane/top: cómo bufferear E de Jax con Q3/R y gestionar CD de mi E.">⚔️ Yone vs Jax (Buffer CC + Ventanas E)</button>
+                <button class="btn quick-prompt-btn" data-proto="matchup" data-champ="akali" data-laner="Viktor" data-jg="Viego" data-msg="Umbrales de energía Nv.1-6, primer back y combo con Sablepistola + Void Staff.">🥷 Akali vs Viktor (Energía + 1.er Back)</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- CONSOLA DE CHAT -->
+        <div class="panel-card" style="margin-bottom: 0; display: flex; flex-direction: column; gap: 0.75rem;">
+          <div class="section-head" style="margin-bottom: 0;">
+            <div>
+              <div class="section-title">Consola Analítica conectada a Google Gemini</div>
+              <div class="section-sub" id="coachEngineSubtitle">Respuestas técnicas directas: tempo, prio, spacing, buffer, crash, freeze, sidelane y tablas comparativas</div>
+            </div>
+            <button id="clearChatBtn" class="btn">Limpiar consola</button>
+          </div>
+
+          <div id="chatStream" class="chat-stream"></div>
+
+          <div style="display: flex; gap: 0.55rem;">
+            <textarea id="coachMessageInput" rows="2" class="input-dark" style="flex: 1;" placeholder="Escribe tu consulta de matchup, pega estadísticas de partida o pide un cálculo de build situacional..."></textarea>
+            <button id="sendCoachBtn" class="btn btn-primary" style="padding: 0 1.25rem;">Enviar al Coach →</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 6: AJUSTES & CUENTA OP.GG -->
+    <section id="tab-settings" class="tab-panel">
+      <div class="grid-2">
+        <div class="panel-card">
+          <div class="section-head">
+            <div>
+              <div class="section-title">Cuenta de League of Legends & OP.GG</div>
+              <div class="section-sub">Cambia tu Riot ID o región y sincroniza tus KPIs reales</div>
+            </div>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 0.7rem;">
+            <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+              <input id="riotIdInput" type="text" class="input-dark mono" value="MAVA#NKP" placeholder="Nombre#TAG" style="flex: 1; min-width: 150px;" />
+              <select id="regionSelect" class="select-dark mono">
+                <option value="euw" selected>EUW</option>
+                <option value="eune">EUNE</option>
+                <option value="na">NA</option>
+                <option value="kr">KR</option>
+                <option value="lan">LAN</option>
+                <option value="las">LAS</option>
+                <option value="br">BR</option>
+              </select>
+            </div>
+            <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+              <button id="syncOpggBtn" class="btn btn-primary">↻ Sincronizar OP.GG</button>
+              <a id="externalOpggLink" href="https://www.op.gg/summoners/euw/MAVA-NKP" target="_blank" rel="noopener" class="btn">Abrir en OP.GG ↗</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <div class="section-head">
+            <div>
+              <div class="section-title">Motor Google Gemini AI & Ruta del Cliente LoL</div>
+              <div class="section-sub">Configuración de clave API e integración automática LCU</div>
+            </div>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 0.7rem;">
+            <div>
+              <div class="kpi-label">Instalación local de League of Legends detectada</div>
+              <div id="settingsLolDir" class="mono" style="font-size: 0.76rem; color: var(--cyan); margin-top: 0.2rem;">C:\Riot Games\League of Legends</div>
+            </div>
+            <div>
+              <button id="settingsOpenGeminiBtn" class="btn btn-emerald" onclick="document.getElementById('geminiModal').classList.add('open')">🧠 Configurar Google Gemini API Key</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- MODAL CONEXIÓN GEMINI API KEY -->
+  <div id="geminiModal" class="modal-backdrop">
+    <div class="modal-box">
+      <div class="section-head">
+        <div>
+          <div class="section-title">Conectar Google Gemini API</div>
+          <div class="section-sub">Se guarda localmente en tu archivo <code>.env</code> dentro de <code>coach lol</code></div>
+        </div>
+        <button id="closeGeminiModalBtn" class="btn">✕</button>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 0.8rem;">
+        <div>
+          <label class="kpi-label">Gemini API Key (Google AI Studio)</label>
+          <input id="geminiApiKeyInput" type="password" class="input-dark mono" placeholder="AIzaSy..." style="width: 100%; margin-top: 0.25rem;" />
+        </div>
+        <div>
+          <label class="kpi-label">Modelo Gemini (Interactions API · @google/genai)</label>
+          <select id="geminiModelSelect" class="select-dark mono" style="width: 100%; margin-top: 0.25rem;">
+            <option value="gemini-4-hydrogen" selected>gemini-4-hydrogen (Rápido y equilibrado · Recomendado)</option>
+            <option value="gemini-4-neon">gemini-4-neon (Inteligencia frontera · Baja latencia)</option>
+            <option value="gemini-4-argon">gemini-4-argon (Razonamiento táctico eficiente)</option>
+            <option value="gemini-4-carbon">gemini-4-carbon (Máximo razonamiento matemático)</option>
+            <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Alta velocidad)</option>
+          </select>
+        </div>
+        <p style="font-size: 0.75rem; color: var(--text-muted);">
+          Sin API Key, la plataforma utiliza el <strong>Motor Táctico Local</strong> precargado con tus KPIs reales de OP.GG y las tablas de LoLMath 26.23. Al guardar tu clave, todas las consultas usan razonamiento generativo completo de Gemini.
+        </p>
+        <div style="display: flex; justify-content: flex-end; gap: 0.5rem;">
+          <button id="saveGeminiCfgBtn" class="btn btn-primary">Guardar y Activar Gemini</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
