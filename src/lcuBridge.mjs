@@ -353,7 +353,7 @@ export async function getLiveClientSnapshot(catalog) {
   };
 }
 
-// Import Item Set to League Client (LCU Account Sync + Local Config/Champions File + JSON Return)
+// Import Item Set to League Client (LCU Account Sync OR Local Config/Champions File — NEVER both so it never duplicates!)
 export async function importBuildToLolClient({ itemSet, champDdKey }) {
   const results = {
     lcuSynced: false,
@@ -376,22 +376,10 @@ export async function importBuildToLolClient({ itemSet, champDdKey }) {
     type: 'custom'
   };
 
-  // 1. Always write to local Riot Games Config folder if installed on PC
   const lolDir = findLolDirectory();
-  if (lolDir) {
-    try {
-      const recDir = path.join(lolDir, 'Config', 'Champions', champDdKey, 'Recommended');
-      fs.mkdirSync(recDir, { recursive: true });
-      const filePath = path.join(recDir, `MAVA_Coach_${champDdKey}_26_23.json`);
-      fs.writeFileSync(filePath, JSON.stringify(fullSet, null, 2), 'utf8');
-      results.configFileSaved = true;
-      results.configFilePath = filePath;
-    } catch (err) {
-      results.configError = err.message;
-    }
-  }
+  const champId = Number((itemSet.associatedChampions || [])[0] || 0);
 
-  // 2. If League Client is currently open, sync directly via LCU Item Sets API!
+  // 1. Try syncing directly via LCU Item Sets API first when League Client is open
   const lock = readLockfile();
   if (lock) {
     try {
@@ -399,11 +387,20 @@ export async function importBuildToLolClient({ itemSet, champDdKey }) {
       if (sum?.summonerId) {
         const existing = await lcuRequest(lock, 'GET', `/lol-item-sets/v1/item-sets/${sum.summonerId}/sets`).catch(() => ({ itemSets: [] }));
         const prevList = Array.isArray(existing?.itemSets) ? existing.itemSets : [];
-        const filtered = prevList.filter(s => s.uid !== fullSet.uid && !String(s.title || '').startsWith(`[MAVA COACH] ${champDdKey}`));
+        const uidPrefix = `mava-coach-${champDdKey.toLowerCase()}`;
+        const filtered = prevList.filter(s => {
+          const title = String(s.title || '');
+          const uid = String(s.uid || '');
+          const assoc = Array.isArray(s.associatedChampions) ? s.associatedChampions : [];
+          const isSameCoachSet = uid === fullSet.uid || uid.startsWith(uidPrefix) ||
+            title.startsWith(`[MAVA COACH] ${champDdKey}`) ||
+            (champId > 0 && assoc.includes(champId) && title.startsWith('[MAVA COACH]'));
+          return !isSameCoachSet;
+        });
         const payload = {
           accountId: sum.accountId || existing?.accountId || 0,
           timestamp: Date.now(),
-          itemSets: [{ ...fullSet, uid: fullSet.uid || crypto.randomUUID() }, ...filtered]
+          itemSets: [fullSet, ...filtered]
         };
         await lcuRequest(lock, 'PUT', `/lol-item-sets/v1/item-sets/${sum.summonerId}/sets`, payload);
         results.lcuSynced = true;
@@ -413,12 +410,35 @@ export async function importBuildToLolClient({ itemSet, champDdKey }) {
     }
   }
 
-  if (results.lcuSynced && results.configFileSaved) {
-    results.message = '¡Sincronizado en vivo en tu Cliente de LoL (LCU) y guardado en Config/Champions!';
-  } else if (results.lcuSynced) {
-    results.message = '¡Sincronizado en vivo en tu pestaña Objetos del Cliente de LoL!';
+  // 2. Manage local Config/Champions file: remove duplicates when LCU synced, or write fallback if LoL Client is closed
+  if (lolDir) {
+    try {
+      const recDir = path.join(lolDir, 'Config', 'Champions', champDdKey, 'Recommended');
+      if (results.lcuSynced) {
+        // Delete any local MAVA_Coach files for this champ so the shop only shows the 1 LCU set!
+        if (fs.existsSync(recDir)) {
+          for (const fname of fs.readdirSync(recDir)) {
+            if (/^MAVA_Coach_/i.test(fname) && fname.endsWith('.json')) {
+              fs.unlinkSync(path.join(recDir, fname));
+            }
+          }
+        }
+      } else {
+        fs.mkdirSync(recDir, { recursive: true });
+        const filePath = path.join(recDir, `MAVA_Coach_${champDdKey}_26_23.json`);
+        fs.writeFileSync(filePath, JSON.stringify(fullSet, null, 2), 'utf8');
+        results.configFileSaved = true;
+        results.configFilePath = filePath;
+      }
+    } catch (err) {
+      results.configError = err.message;
+    }
+  }
+
+  if (results.lcuSynced) {
+    results.message = '¡Set único (Compo + Matchup) sincronizado en tu Cliente de LoL sin duplicados!';
   } else if (results.configFileSaved) {
-    results.message = `Guardado en tu instalación de LoL (${results.configFilePath}). Cuando abras el cliente tendrás también el JSON listo (y copiado al portapapeles).`;
+    results.message = `Set único guardado en (${results.configFilePath}). Cuando abras el cliente tendrás las 2 builds juntas.`;
   } else {
     results.message = 'JSON oficial generado. Abre el Cliente de LoL para sincronización directa o pégalo en Colección → Objetos → Importar.';
   }

@@ -546,68 +546,13 @@ export function evaluateLiveDraft({
       };
     }
 
-    // 4. Official Riot Client Item Set Structure (shared helper for both Comp & Lane builds)
+    // 4. Unified Official Riot Client Item Set Structure (1 Set containing BOTH Comp Build & Lane Matchup Build)
     const starterKey = cKey === 'akali' ? 'dring' : 'dbow';
     const starterItem = ITEMS_DB[starterKey];
-    const buildItemSetJson = ({ modeLabel, routeId, itemsList, routeObj, backCart, earlyExtraItems = [], extraSituational = [] }) => {
-      const baseSit = cKey === 'akali'
-        ? [
-            { id: '3916', count: 1 }, // Oblivion Orb
-            { id: '3102', count: 1 }, // Banshee's Veil
-            { id: '6653', count: 1 }, // Liandry's
-            { id: '2421', count: 1 }, // Shattered Armguard
-            { id: '2055', count: 2 }  // Control Ward
-          ]
-        : [
-            ...(highEnemyHeal ? [{ id: '3123', count: 1 }, { id: '3033', count: 1 }] : []),
-            ...(enemyApRatio >= 55 ? [{ id: '3091', count: 1 }, { id: '2504', count: 1 }] : []),
-            ...(highEnemyCC ? [{ id: '3140', count: 1 }, { id: '3139', count: 1 }] : []),
-            { id: '3026', count: 1 }, // GA
-            { id: '2055', count: 2 }  // Control Ward KPI reminder!
-          ];
-      const mergedSit = [...extraSituational, ...baseSit].filter((v, i, arr) => arr.findIndex(x => x.id === v.id) === i);
-      return {
-        title: `[MAVA COACH] ${math.name} (${pos}) · ${modeLabel} · ${routeId.toUpperCase()} 26.23`,
-        associatedChampions: [math.id],
-        associatedMaps: [11],
-        preferredItemSlots: cKey === 'akali'
-          ? [{ id: '3146', preferredSlot: 0 }, { id: '3157', preferredSlot: 1 }]
-          : [{ id: '3140', preferredSlot: 1 }, { id: '3139', preferredSlot: 1 }],
-        blocks: [
-          {
-            type: `1. Inicio (${starterItem.name} 400G) + 1.er Back (${backCart.gold}G = ${backCart.scoreLane}% Score)`,
-            items: [
-              { id: starterItem.id, count: 1 },
-              { id: '2003', count: 1 },
-              ...backCart.items.map(k => ({ id: ITEMS_DB[k].id, count: 1 })),
-              ...earlyExtraItems,
-              { id: '2055', count: 1 }
-            ]
-          },
-          {
-            type: `2. Orden Exacto (${modeLabel} · ${routeObj.totalGold} · ${routeObj.metrics.dmg})`,
-            items: itemsList.map(it => ({ id: it.id, count: 1 }))
-          },
-          {
-            type: `3. Pivotes Situacionales (${highEnemyHeal ? 'Cortacuras 40% · ' : ''}${enemyApRatio >= 55 ? 'Anti-AP · ' : ''}KPI Visión)`,
-            items: mergedSit
-          },
-          {
-            type: `4. Super Build Min 40+ (Vender Botas en Nv.18 → ${math.superBuilds[0].metrics.split('·')[1]?.trim() || 'Techo'})`,
-            items: math.superBuilds[0].items.map(k => ({ id: ITEMS_DB[k].id, count: 1 }))
-          }
-        ]
-      };
-    };
-
-    const firstBackCart = math.firstBack.carts[0];
-    const compItemSetJson = buildItemSetJson({
-      modeLabel: 'ÓPTIMA VS COMPO',
-      routeId: baseRoute.id,
-      itemsList: resolvedBuildItems,
-      routeObj: baseRoute,
-      backCart: firstBackCart
-    });
+    const compUsesShieldbowFirst = (cKey === 'yasuo' || cKey === 'yone') && selectedRouteIdx === 3;
+    const firstBackCart = compUsesShieldbowFirst && math.firstBack.shieldbowCarts?.length
+      ? math.firstBack.shieldbowCarts[0]
+      : math.firstBack.carts[0];
 
     const compBuild = {
       mode: 'comp',
@@ -625,8 +570,7 @@ export function evaluateLiveDraft({
       situationalPivots,
       summonerSpells,
       spellReason,
-      runes: runePayload,
-      itemSetJson: compItemSetJson
+      runes: runePayload
     };
 
     // ==================== 5. LANE DOMINANCE / EARLY ADVANTAGE BUILD (VS DIRECT OPPONENT) ====================
@@ -657,8 +601,11 @@ export function evaluateLiveDraft({
           : 'Dominar Línea (Early Snowball): Shieldbow (+Daga) → IE maximiza tu pico de 1v1 y 100% Crítico en Nv.13.';
       }
 
-      // First back cart for early lane dominance
-      if (laneMeleeDuel && cKey === 'yasuo' && math.firstBack.carts[1]) {
+      const laneIsShieldbow = laneRouteIdx === 3;
+      if (laneIsShieldbow && math.firstBack.shieldbowCarts?.length) {
+        // Shieldbow 1st: pick Pickaxe+Boots+Dagger (1,425G) or Noonquiver (1,300G) instead of BORK Recurve Bow!
+        laneCart = math.firstBack.shieldbowCarts[0];
+      } else if (laneMeleeDuel && cKey === 'yasuo' && math.firstBack.carts[1]) {
         laneCart = math.firstBack.carts[1]; // Arco Curvo + Espada Larga + Daga (523 harass / 1,084 all-in)
       } else if (laneExtremePoke && !laneMeleeDuel) {
         laneCart = math.firstBack.carts.find(ct => ct.items.includes('vamp')) || math.firstBack.carts[0];
@@ -674,7 +621,6 @@ export function evaluateLiveDraft({
         laneSpellReason = `Prender para dominar línea vs ${targetName}: +daño verdadero temprano y 40% Heridas Graves para forzar solo-kill en Nv.3–6.`;
       }
 
-      const laneIsShieldbow = laneRouteIdx === 3;
       const laneLegendId = laneIsShieldbow ? 9104 : 9103;
       const laneLegendTxt = laneIsShieldbow
         ? 'Leyenda: Presteza (+18% AS · Arcoescudo 1.º)'
@@ -759,15 +705,61 @@ export function evaluateLiveDraft({
       note: laneNotes[idx] || ''
     }));
     const laneSummoners = [resolveSpell(laneSpell2Id), resolveSpell(4)]; // D = Ignite/Exhaust, F = Flash
-    const laneItemSetJson = buildItemSetJson({
-      modeLabel: `DOMINAR LÍNEA VS ${(enemyLanerObj?.name || 'RIVAL').toUpperCase()}`,
-      routeId: `${laneBaseRoute.id}-lane`,
-      itemsList: resolvedLaneItems,
-      routeObj: laneBaseRoute,
-      backCart: laneCart,
-      earlyExtraItems: laneExtraEarlyItems,
-      extraSituational: laneExtraSit
-    });
+
+    // Build ONE single unified Riot Item Set containing BOTH builds (Comp + Lane Matchup)
+    const dedupIds = list => list.filter((v, i, arr) => arr.findIndex(x => x.id === v.id) === i);
+    const baseSit = cKey === 'akali'
+      ? [
+          { id: '3916', count: 1 }, // Oblivion Orb
+          { id: '3102', count: 1 }, // Banshee's Veil
+          { id: '6653', count: 1 }, // Liandry's
+          { id: '2421', count: 1 }, // Shattered Armguard
+          { id: '2055', count: 2 }  // Control Ward
+        ]
+      : [
+          ...(highEnemyHeal ? [{ id: '3123', count: 1 }, { id: '3033', count: 1 }] : []),
+          ...(enemyApRatio >= 55 ? [{ id: '3091', count: 1 }, { id: '2504', count: 1 }] : []),
+          ...(highEnemyCC ? [{ id: '3140', count: 1 }, { id: '3139', count: 1 }] : []),
+          { id: '3026', count: 1 }, // GA
+          { id: '2055', count: 2 }  // Control Ward KPI reminder!
+        ];
+    const mergedSit = dedupIds([...laneExtraSit, ...baseSit]);
+    const backItemsCombined = dedupIds([
+      { id: starterItem.id, count: 1 },
+      { id: '2003', count: 1 },
+      ...firstBackCart.items.map(k => ({ id: ITEMS_DB[k].id, count: 1 })),
+      ...laneCart.items.map(k => ({ id: ITEMS_DB[k].id, count: 1 })),
+      ...laneExtraEarlyItems,
+      { id: '2055', count: 1 }
+    ]);
+
+    const unifiedItemSetJson = {
+      title: `[MAVA COACH] ${math.name} (${pos}) · Compo + Matchup 26.23`,
+      associatedChampions: [math.id],
+      associatedMaps: [11],
+      preferredItemSlots: cKey === 'akali'
+        ? [{ id: '3146', preferredSlot: 0 }, { id: '3157', preferredSlot: 1 }]
+        : [{ id: '3140', preferredSlot: 1 }, { id: '3139', preferredSlot: 1 }],
+      blocks: [
+        {
+          type: `1. Inicio (${starterItem.name} 400G) + 1.er Back (${firstBackCart.name.replace(/★\s*/g, '')}${laneCart.name !== firstBackCart.name ? ' / ' + laneCart.name.replace(/★\s*/g, '') : ''})`,
+          items: backItemsCombined
+        },
+        {
+          type: `2. Óptima vs Equipo Enemigo (${baseRoute.totalGold} · ${baseRoute.metrics.dmg})`,
+          items: resolvedBuildItems.map(it => ({ id: it.id, count: 1 }))
+        },
+        {
+          type: `3. Dominar Línea / Matchup ${enemyLanerObj ? 'vs ' + enemyLanerObj.name : '(Early Snowball)'} (${laneBaseRoute.totalGold})`,
+          items: resolvedLaneItems.map(it => ({ id: it.id, count: 1 }))
+        },
+        {
+          type: `4. Pivotes Situacionales & Super Build Min 40+ (${math.superBuilds[0].metrics.split('·')[1]?.trim() || 'Techo'})`,
+          items: dedupIds([...mergedSit, ...math.superBuilds[0].items.map(k => ({ id: ITEMS_DB[k].id, count: 1 }))])
+        }
+      ]
+    };
+    compBuild.itemSetJson = unifiedItemSetJson;
 
     const laneBuild = {
       mode: 'lane',
@@ -787,7 +779,7 @@ export function evaluateLiveDraft({
       summonerSpells: laneSummoners,
       spellReason: laneSpellReason,
       runes: laneRunes,
-      itemSetJson: laneItemSetJson
+      itemSetJson: unifiedItemSetJson
     };
 
     return {
@@ -821,7 +813,7 @@ export function evaluateLiveDraft({
         resolvedItems: math.superBuilds[0].items.map(k => ITEMS_DB[k])
       },
       runes: runePayload,
-      itemSetJson: compItemSetJson,
+      itemSetJson: unifiedItemSetJson,
       compBuild,
       laneBuild
     };

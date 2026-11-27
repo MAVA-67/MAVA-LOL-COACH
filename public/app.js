@@ -685,8 +685,10 @@ function renderMathBuildsTab() {
   // First back slider
   const fb = champ.firstBack;
   const rangeEl = document.getElementById('fbGoldRange');
+  const isSbRoute = (champ.key === 'yasuo' || champ.key === 'yone') && state.selectedRouteIdx === 3 && fb.shieldbowCarts?.length;
   rangeEl.min = fb.minGold;
-  rangeEl.max = fb.maxGold;
+  rangeEl.max = isSbRoute ? 1450 : fb.maxGold;
+  if (isSbRoute && state.fbGold < 1300) state.fbGold = 1425;
   rangeEl.value = state.fbGold;
   renderFirstBackCarts();
 
@@ -742,7 +744,9 @@ function renderFirstBackCarts() {
   document.getElementById('fbGoldDisplay').textContent = `${gold.toLocaleString('es-ES')}G`;
 
   const starter = items[champ.firstBack.starter];
-  document.getElementById('fbCartsList').innerHTML = champ.firstBack.carts.map(c => {
+  const isShieldbowRoute = (champ.key === 'yasuo' || champ.key === 'yone') && state.selectedRouteIdx === 3 && champ.firstBack.shieldbowCarts?.length;
+  const cartsToShow = isShieldbowRoute ? champ.firstBack.shieldbowCarts : champ.firstBack.carts;
+  document.getElementById('fbCartsList').innerHTML = cartsToShow.map(c => {
     const affordable = c.gold <= gold;
     return `
       <div style="background: var(--bg-base); border: 1px solid ${affordable ? 'var(--border-bright)' : 'var(--border)'}; opacity: ${affordable ? '1' : '0.52'}; border-radius: 8px; padding: 0.65rem 0.8rem;">
@@ -2145,8 +2149,8 @@ function renderLiveEvaluationOutput() {
       </div>
 
       <div class="loadout-actions">
-        <button id="importAllClientBtn" class="btn btn-primary">⬇ Importar ${buildMode === 'lane' ? 'build Early' : 'build Óptima'} al cliente</button>
-        <button id="importBuildClientBtn" class="btn" title="Importar solo Build al Cliente LoL">📥 Build</button>
+        <button id="importAllClientBtn" class="btn btn-primary" title="Importa 1 único Set con AMBAS builds (Equipo + Matchup) + Runas + Summoners">⬇ Importar Set Dual + Runas + F/D</button>
+        <button id="importBuildClientBtn" class="btn" title="Importar 1 Set único con ambas builds (Equipo + Matchup)">📥 Build (2 en 1)</button>
         <button id="importRunesClientBtn" class="btn" title="Importar solo Runas al Cliente LoL">⚡ Runas</button>
         <button id="applySpellsClientBtn" class="btn" title="Equipar Summoners en Champ Select">🔥 Summoners</button>
         <button id="copyItemSetJsonBtn" class="btn" title="Copiar JSON de Objetos">📋 JSON</button>

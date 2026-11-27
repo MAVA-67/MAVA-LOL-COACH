@@ -12,6 +12,7 @@ export const ITEMS_DB = {
   boots: { id: '1001', name: 'Botas', en: 'Boots', gold: 300, icon: `${DD}/1001.png`, stats: '+25 Velocidad de Movimiento' },
   dagger: { id: '1042', name: 'Daga', en: 'Dagger', gold: 250, icon: `${DD}/1042.png`, stats: '+10% Velocidad de Ataque' },
   longsword: { id: '1036', name: 'Espada Larga', en: 'Long Sword', gold: 350, icon: `${DD}/1036.png`, stats: '+10 AD' },
+  cloak: { id: '1018', name: 'Capa de Agilidad', en: 'Cloak of Agility', gold: 600, icon: `${DD}/1018.png`, stats: '+15% Probabilidad de Crítico (30% en Yasuo/Yone)' },
   pickaxe: { id: '1037', name: 'Pico', en: 'Pickaxe', gold: 875, icon: `${DD}/1037.png`, stats: '+25 AD' },
   recurve: { id: '1043', name: 'Arco Curvo', en: 'Recurve Bow', gold: 700, icon: `${DD}/1043.png`, stats: '+15% AS · +15 daño físico al impacto' },
   vamp: { id: '1053', name: 'Cetro Vampírico', en: 'Vampiric Scepter', gold: 900, icon: `${DD}/1053.png`, stats: '+15 AD · +7% Robo de vida' },
@@ -140,6 +141,12 @@ export const CHAMPIONS_MATH = {
         { name: '★ Arco Curvo + Botas (Económico)', gold: 1000, items: ['recurve', 'boots'], as5: '1.11', harass: 485, allIn6: 968, scoreLane: 327, scorePure: 284, tag: '#1 A 1,000G', desc: 'Ahorras 100G frente a Berserker directas (+ Pink/Poción) y metes +41 más de daño en tradeo corto.' },
         { name: 'Cetro Vampírico + Botas (Anti-Poke)', gold: 1200, items: ['vamp', 'boots'], as5: '1.00', harass: 479, allIn6: 924, scoreLane: 311, scorePure: 274, tag: 'ANTI-MAGO POKE', desc: 'Duplica tu curación en línea (224.5 Recov) contra Viktor/Orianna/Syndra manteniendo MS.' },
         { name: 'Grebas de Berserker directas (Trampa)', gold: 1100, items: ['berserkers'], as5: '1.21', harass: 444, allIn6: 962, scoreLane: 175, scorePure: 128, tag: 'EVITAR (#ÚLTIMA)', desc: 'Pagas 300G de receta por +0 daño on-hit (+12.6 daño total tras gastar 1,100G).' }
+      ],
+      shieldbowCarts: [
+        { name: '★ Pico + Botas + Daga (Arcoescudo 1.º)', gold: 1425, items: ['pickaxe', 'boots', 'dagger'], as5: '1.08', harass: 515, allIn6: 1095, scoreLane: 462, scorePure: 420, tag: '#1 ARCOESCUDO 1.º', desc: '+25 AD hacia Arcoescudo + Botas + la Daga necesaria para no caer de 1.42 AS en Nv.11.' },
+        { name: '★ Carcaj del Mediodía (40% Crit directo)', gold: 1300, items: ['noonquiver'], as5: '0.98', harass: 530, allIn6: 1110, scoreLane: 448, scorePure: 432, tag: 'SPIKE 1,300G', desc: '+25 AD y +20% Crit (40% real por pasiva de Yasuo) en un solo componente de Arcoescudo.' },
+        { name: 'Capa de Agilidad + Espada Larga + Botas', gold: 1250, items: ['cloak', 'longsword', 'boots'], as5: '0.98', harass: 498, allIn6: 1035, scoreLane: 412, scorePure: 375, tag: '1,250G CRÍTICO', desc: 'Adelanta Carcaj (+30% Crit real + 10 AD) manteniendo movilidad para esquivar en línea.' },
+        { name: 'Pico + Daga (1,125G Duelo)', gold: 1125, items: ['pickaxe', 'dagger'], as5: '1.08', harass: 505, allIn6: 1060, scoreLane: 390, scorePure: 365, tag: '1,125G ECONÓMICO', desc: 'Pieza principal de Arcoescudo + velocidad de ataque de la Q si vuelves con poco oro.' }
       ]
     },
     ehpComparison: [
@@ -252,6 +259,12 @@ export const CHAMPIONS_MATH = {
         { name: '★ Arco Curvo + Botas (Económico)', gold: 1000, items: ['recurve', 'boots'], as5: '1.03', harass: 771, allIn6: 1344, scoreLane: 378, scorePure: 330, tag: '#1 A 1,000G', desc: 'Te ahorra 100G frente a Berserker y supera su Score por +102 puntos mientras adelanta BORK.' },
         { name: 'Cetro Vampírico + Botas (Sustain)', gold: 1200, items: ['vamp', 'boots'], as5: '0.94', harass: 758, allIn6: 1295, scoreLane: 352, scorePure: 310, tag: 'ANTI-POKE MID', desc: 'Para sobrevivir líneas de control pesado (Azir/Hwei/Orianna) antes de tu Nv.6.' },
         { name: 'Grebas de Berserker directas (Trampa)', gold: 1100, items: ['berserkers'], as5: '1.12', harass: 790, allIn6: 1383, scoreLane: 276, scorePure: 212, tag: 'BAJA EFICIENCIA', desc: 'Pierde contra Arco Curvo + Botas + Daga en tradeo corto (790 vs 821), All-In y Score (276% vs 602%).' }
+      ],
+      shieldbowCarts: [
+        { name: '★ Pico + Botas + Daga (Arcoescudo 1.º)', gold: 1425, items: ['pickaxe', 'boots', 'dagger'], as5: '1.01', harass: 835, allIn6: 1480, scoreLane: 584, scorePure: 515, tag: '#1 ARCOESCUDO 1.º', desc: '+25 AD hacia Arcoescudo + Botas + Daga (imprescindible porque Yone sin BORK cae a 1.39 AS).' },
+        { name: '★ Carcaj del Mediodía (40% Crit directo)', gold: 1300, items: ['noonquiver'], as5: '0.92', harass: 848, allIn6: 1505, scoreLane: 565, scorePure: 530, tag: 'SPIKE 1,300G', desc: '40% Crítico instantáneo en Yone con un solo back de 1,300G directo hacia Arcoescudo.' },
+        { name: 'Capa de Agilidad + Espada Larga + Botas', gold: 1250, items: ['cloak', 'longsword', 'boots'], as5: '0.92', harass: 802, allIn6: 1410, scoreLane: 510, scorePure: 460, tag: '1,250G CRÍTICO', desc: 'Piezas exactas de Carcaj + Botas para trades largos con E.' },
+        { name: 'Pico + Daga (1,125G Económico)', gold: 1125, items: ['pickaxe', 'dagger'], as5: '1.01', harass: 812, allIn6: 1430, scoreLane: 470, scorePure: 440, tag: '1,125G ECONÓMICO', desc: 'Si reseteas temprano: AD puro hacia Arcoescudo + Daga suelta para tu Q.' }
       ]
     },
     ehpComparison: [
