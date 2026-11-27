@@ -38,9 +38,15 @@ export function readLolHudConfig() {
   };
   if (!lolDir) return out;
 
-  try {
-    const cfgPath = path.join(lolDir, 'Config', 'game.cfg');
-    if (fs.existsSync(cfgPath)) {
+  let cfgMtime = 0;
+  let psMtime = 0;
+  const cfgPath = path.join(lolDir, 'Config', 'game.cfg');
+  const psPath = path.join(lolDir, 'Config', 'PersistedSettings.json');
+
+  const applyGameCfg = () => {
+    try {
+      if (!fs.existsSync(cfgPath)) return;
+      cfgMtime = fs.statSync(cfgPath).mtimeMs;
       const txt = fs.readFileSync(cfgPath, 'utf8');
       const mScale = txt.match(/^\s*GlobalScale\s*=\s*([0-9.]+)/m);
       const mW = txt.match(/^\s*Width\s*=\s*(\d+)/m);
@@ -50,12 +56,13 @@ export function readLolHudConfig() {
       if (mW) out.width = Number(mW[1]) || out.width;
       if (mH) out.height = Number(mH[1]) || out.height;
       if (mWm) out.windowMode = Number(mWm[1]);
-    }
-  } catch { /* ignore */ }
+    } catch { /* ignore */ }
+  };
 
-  try {
-    const psPath = path.join(lolDir, 'Config', 'PersistedSettings.json');
-    if (fs.existsSync(psPath)) {
+  const applyPersisted = () => {
+    try {
+      if (!fs.existsSync(psPath)) return;
+      psMtime = fs.statSync(psPath).mtimeMs;
       const json = JSON.parse(fs.readFileSync(psPath, 'utf8'));
       for (const fileSec of (json?.files || [])) {
         for (const sec of (fileSec?.sections || [])) {
@@ -71,8 +78,15 @@ export function readLolHudConfig() {
           }
         }
       }
-    }
-  } catch { /* ignore */ }
+    } catch { /* ignore */ }
+  };
+
+  applyGameCfg();
+  applyPersisted();
+  // If Riot updated game.cfg more recently than PersistedSettings.json, let game.cfg take priority
+  if (cfgMtime > psMtime) {
+    applyGameCfg();
+  }
 
   return out;
 }
