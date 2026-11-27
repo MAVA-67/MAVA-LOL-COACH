@@ -170,6 +170,15 @@ const server = http.createServer(async (req, res) => {
           allies: snapshot.champSelect.myTeam,
           enemies: snapshot.champSelect.theirTeam,
           bans: snapshot.champSelect.bans,
+          myPick: {
+            championId: snapshot.champSelect.myChampionId || 0,
+            name: snapshot.champSelect.myChampionName || '',
+            ddKey: snapshot.champSelect.myChampionDdKey || '',
+            icon: snapshot.champSelect.myChampionIcon || '',
+            isHovered: Boolean(snapshot.champSelect.myHovered),
+            isMyTurnNow: Boolean(snapshot.champSelect.isMyTurnNow),
+            myPickCompleted: Boolean(snapshot.champSelect.myPickCompleted)
+          },
           summonerBundle,
           allChampions: catalog.champList,
           inGame: snapshot.inGame
@@ -181,6 +190,17 @@ const server = http.createServer(async (req, res) => {
           allies: [],
           enemies: snapshot.inGame.enemies.map(e => ({ role: e.position, name: e.championName, ddKey: e.championName.replace(/[^A-Za-z]/g, '') })),
           bans: [],
+          myPick: snapshot.inGame.championName
+            ? {
+                championId: 0,
+                name: snapshot.inGame.championName,
+                ddKey: snapshot.inGame.championName.replace(/[^A-Za-z]/g, ''),
+                icon: '',
+                isHovered: false,
+                isMyTurnNow: false,
+                myPickCompleted: true
+              }
+            : null,
           summonerBundle,
           allChampions: catalog.champList,
           inGame: snapshot.inGame
@@ -207,6 +227,7 @@ const server = http.createServer(async (req, res) => {
         allies: body.allies || [],
         enemies: body.enemies || [],
         bans: body.bans || [],
+        myPick: body.myPick || null,
         summonerBundle,
         allChampions: catalog.champList,
         inGame: body.inGame || null

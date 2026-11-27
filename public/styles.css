@@ -1596,6 +1596,90 @@ table.tactical-table th {
   white-space: pre-line;
 }
 
+/* CURRENT PICK BANNER (ITERO STYLE) & DUAL BUILD SELECTOR */
+.current-pick-banner {
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.14), var(--bg-surface) 70%);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  border-radius: 10px;
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.current-pick-banner.is-locked {
+  border-color: var(--emerald);
+  background: linear-gradient(90deg, rgba(52, 211, 153, 0.15), var(--bg-surface) 70%);
+}
+
+.current-pick-banner.is-turn {
+  border-color: var(--gold);
+  box-shadow: 0 0 12px rgba(245, 158, 11, 0.22);
+}
+
+.dual-build-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 8px 0;
+}
+
+@media (max-width: 780px) {
+  .dual-build-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dual-build-card {
+  background: var(--bg-base);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 10px;
+  cursor: pointer;
+  text-align: left;
+  color: var(--text-main);
+  transition: border-color 0.14s, background 0.14s, box-shadow 0.14s;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.dual-build-card:hover {
+  border-color: var(--cyan);
+}
+
+.dual-build-card.active-comp {
+  border-color: var(--emerald);
+  background: rgba(52, 211, 153, 0.08);
+  box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.25);
+}
+
+.dual-build-card.active-lane {
+  border-color: var(--gold);
+  background: rgba(245, 158, 11, 0.08);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.25);
+}
+
+.dual-build-mini-items {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.dual-build-mini-items img {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid var(--border-bright);
+}
+
+body.compact-companion .dual-build-grid {
+  grid-template-columns: 1fr;
+}
+
 /* IN-GAME PROGRESS BANNER */
 .ingame-banner {
   background: linear-gradient(90deg, rgba(52, 211, 153, 0.12), var(--bg-surface));

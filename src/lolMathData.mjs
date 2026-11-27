@@ -5,6 +5,8 @@ const DD = 'https://ddragon.leagueoflegends.com/cdn/16.23.1/img/item';
 const RUNE_DD = 'https://ddragon.leagueoflegends.com/cdn/img/perk-images/Styles';
 
 export const ITEMS_DB = {
+  dbow: { id: '1086', name: 'Arco de Doran', en: "Doran's Bow", gold: 400, icon: `${DD}/1086.png`, stats: '+7 AD · +15% Velocidad de Ataque · +1.5% Omnisucción' },
+  dring: { id: '1056', name: 'Anillo de Doran', en: "Doran's Ring", gold: 400, icon: `${DD}/1056.png`, stats: '+18 AP · +90 HP · Drenaje (cura sin maná) · +5 daño a súbditos' },
   dblade: { id: '1055', name: 'Espada de Doran', en: "Doran's Blade", gold: 450, icon: `${DD}/1055.png`, stats: '+10 AD · +80 HP · +3% Robo de vida' },
   dshield: { id: '1054', name: 'Escudo de Doran', en: "Doran's Shield", gold: 450, icon: `${DD}/1054.png`, stats: '+110 HP · Regeneración anti-poke post-daño' },
   boots: { id: '1001', name: 'Botas', en: 'Boots', gold: 300, icon: `${DD}/1001.png`, stats: '+25 Velocidad de Movimiento' },
@@ -128,7 +130,7 @@ export const CHAMPIONS_MATH = {
       }
     ],
     firstBack: {
-      starter: 'dblade',
+      starter: 'dbow',
       minGold: 1000,
       maxGold: 1300,
       defaultGold: 1250,
@@ -241,7 +243,7 @@ export const CHAMPIONS_MATH = {
       }
     ],
     firstBack: {
-      starter: 'dblade',
+      starter: 'dbow',
       minGold: 1000,
       maxGold: 1300,
       defaultGold: 1250,
@@ -304,7 +306,7 @@ export const CHAMPIONS_MATH = {
       keystone: { name: 'Electrocutar / Conquistador', icon: `${RUNE_DD}/Domination/Electrocute/Electrocute.png` },
       primary: ['Electrocutar (Ruta 1 Asesina: +241 a +577 burst en E-Q) o Conquistador (Ruta 2 Híbrida vs 2+ bruisers/tanks)', 'Impacto Repentino (activado por E1, E2, R1, R2 y W)', 'Recuerdo Gris / Sexto Sentido + Cazador Definitivo (reduce CD de R para forzar tempo)'],
       secondaryTree: { name: 'Valor', icon: `${RUNE_DD}/7204_Resolve.png` },
-      secondary: ['Segundo Aliento (obligatorio + Escudo de Doran vs magos de control)', 'Sobrecrecimiento (+HP real para sobrevivir los 2.5s entre R1 y R2)'],
+      secondary: ['Segundo Aliento (obligatorio vs magos de control; inicio con Anillo de Doran 400G)', 'Sobrecrecimiento (+HP real para sobrevivir los 2.5s entre R1 y R2)'],
       shards: '+9 Fuerza Adaptable · +9 Fuerza Adaptable · +65 Vida Plana (o Escalar)',
       skillOrder: 'Q > E > W (Nv.1 Q, Nv.2 W vs rango / E vs melee, Nv.3 E · Max Q Nv.9 → Max E Nv.13)'
     },
@@ -351,7 +353,7 @@ export const CHAMPIONS_MATH = {
       }
     ],
     firstBack: {
-      starter: 'dshield',
+      starter: 'dring',
       minGold: 1050,
       maxGold: 1300,
       defaultGold: 1200,

@@ -101,6 +101,7 @@ export function evaluateLiveDraft({
   allies = [],
   enemies = [],
   bans = [],
+  myPick = null,
   summonerBundle = null,
   allChampions = [],
   inGame = null
@@ -109,6 +110,40 @@ export function evaluateLiveDraft({
   const activeAllies = (allies || []).filter(a => (a.ddKey || a.name) && !a.isLocalPlayer);
   const activeEnemies = (enemies || []).filter(e => e.ddKey || e.name);
   const bannedKeys = new Set((bans || []).map(normKey).filter(Boolean));
+
+  // Resolve what champion the local player is currently hovering/picking right now (Itero-style)
+  const rawPickKey = normKey(myPick);
+  const matchedDdPick = rawPickKey
+    ? (allChampions || []).find(c =>
+        c.ddKey.toLowerCase() === rawPickKey.toLowerCase() ||
+        c.id === Number(myPick?.championId)
+      )
+    : null;
+  const resolvedPickName = matchedDdPick?.name || myPick?.name || '';
+  const resolvedPickDdKey = matchedDdPick?.ddKey || myPick?.ddKey || '';
+  const resolvedPickIcon = matchedDdPick?.icon || myPick?.icon || '';
+  const poolMatch = ['yasuo', 'yone', 'akali'].find(k => k === resolvedPickDdKey.toLowerCase()) || null;
+  const hasPickChamp = Boolean(resolvedPickDdKey || resolvedPickName);
+  const myPickStatus = myPick?.myPickCompleted
+    ? 'LOCKED'
+    : hasPickChamp
+      ? 'HOVERING'
+      : myPick?.isMyTurnNow
+        ? 'PICKING_NOW'
+        : 'NONE';
+
+  const myCurrentPick = {
+    championId: matchedDdPick?.id || Number(myPick?.championId || 0),
+    name: resolvedPickName,
+    ddKey: resolvedPickDdKey,
+    icon: resolvedPickIcon,
+    isHovered: Boolean(myPick?.isHovered),
+    isMyTurnNow: Boolean(myPick?.isMyTurnNow),
+    myPickCompleted: Boolean(myPick?.myPickCompleted),
+    status: myPickStatus,
+    poolKey: poolMatch
+  };
+
   const pickedKeys = new Set([
     ...activeAllies.map(normKey),
     ...activeEnemies.map(normKey)
@@ -511,55 +546,248 @@ export function evaluateLiveDraft({
       };
     }
 
-    // 4. Official Riot Client Item Set Structure (for 1-click LCU / Config / Clipboard Import)
-    const starterItemId = (!isRangedPokeLane && cKey !== 'akali') ? '1055' : '1054';
-    const firstBackCart = math.firstBack.carts[0];
-    const situationalBlockItems = cKey === 'akali'
-      ? [
-          { id: '3916', count: 1 }, // Oblivion Orb
-          { id: '3102', count: 1 }, // Banshee's Veil
-          { id: '6653', count: 1 }, // Liandry's
-          { id: '2421', count: 1 }, // Shattered Armguard
-          { id: '2055', count: 2 }  // Control Ward
-        ]
-      : [
-          ...(highEnemyHeal ? [{ id: '3123', count: 1 }, { id: '3033', count: 1 }] : []),
-          ...(enemyApRatio >= 55 ? [{ id: '3091', count: 1 }, { id: '2504', count: 1 }] : []),
-          ...(highEnemyCC ? [{ id: '3140', count: 1 }, { id: '3139', count: 1 }] : []),
-          { id: '3026', count: 1 }, // GA
-          { id: '2055', count: 2 }  // Control Ward KPI reminder!
-        ];
-
-    const itemSetJson = {
-      title: `[MAVA COACH] ${math.name} (${pos}) · ${baseRoute.id.toUpperCase()} 26.23`,
-      associatedChampions: [math.id],
-      associatedMaps: [11],
-      preferredItemSlots: cKey === 'akali'
-        ? [{ id: '3146', preferredSlot: 0 }, { id: '3157', preferredSlot: 1 }]
-        : [{ id: '3140', preferredSlot: 1 }, { id: '3139', preferredSlot: 1 }],
-      blocks: [
-        {
-          type: `1. Inicio (${starterItemId === '1054' ? 'Escudo Doran Anti-Poke' : 'Espada Doran'}) + 1.er Back #1 (${firstBackCart.gold}G = ${firstBackCart.scoreLane}% Score)`,
-          items: [
-            { id: starterItemId, count: 1 },
-            { id: '2003', count: 1 },
-            ...firstBackCart.items.map(k => ({ id: ITEMS_DB[k].id, count: 1 })),
-            { id: '2055', count: 1 } // Control Ward KPI!
+    // 4. Official Riot Client Item Set Structure (shared helper for both Comp & Lane builds)
+    const starterKey = cKey === 'akali' ? 'dring' : 'dbow';
+    const starterItem = ITEMS_DB[starterKey];
+    const buildItemSetJson = ({ modeLabel, routeId, itemsList, routeObj, backCart, earlyExtraItems = [], extraSituational = [] }) => {
+      const baseSit = cKey === 'akali'
+        ? [
+            { id: '3916', count: 1 }, // Oblivion Orb
+            { id: '3102', count: 1 }, // Banshee's Veil
+            { id: '6653', count: 1 }, // Liandry's
+            { id: '2421', count: 1 }, // Shattered Armguard
+            { id: '2055', count: 2 }  // Control Ward
           ]
-        },
-        {
-          type: `2. Orden Exacto Óptimo vs Este Draft (${baseRoute.totalGold} · ${baseRoute.metrics.dmg})`,
-          items: resolvedBuildItems.map(it => ({ id: it.id, count: 1 }))
-        },
-        {
-          type: `3. Pivotes Situacionales Detectados (${highEnemyHeal ? 'Cortacuras 40% · ' : ''}${enemyApRatio >= 55 ? 'Anti-AP · ' : ''}KPI Visión)`,
-          items: situationalBlockItems
-        },
-        {
-          type: `4. Super Build Min 40+ (Vender Botas en Nv.18 → ${math.superBuilds[0].metrics.split('·')[1]?.trim() || 'Techo'})`,
-          items: math.superBuilds[0].items.map(k => ({ id: ITEMS_DB[k].id, count: 1 }))
-        }
-      ]
+        : [
+            ...(highEnemyHeal ? [{ id: '3123', count: 1 }, { id: '3033', count: 1 }] : []),
+            ...(enemyApRatio >= 55 ? [{ id: '3091', count: 1 }, { id: '2504', count: 1 }] : []),
+            ...(highEnemyCC ? [{ id: '3140', count: 1 }, { id: '3139', count: 1 }] : []),
+            { id: '3026', count: 1 }, // GA
+            { id: '2055', count: 2 }  // Control Ward KPI reminder!
+          ];
+      const mergedSit = [...extraSituational, ...baseSit].filter((v, i, arr) => arr.findIndex(x => x.id === v.id) === i);
+      return {
+        title: `[MAVA COACH] ${math.name} (${pos}) · ${modeLabel} · ${routeId.toUpperCase()} 26.23`,
+        associatedChampions: [math.id],
+        associatedMaps: [11],
+        preferredItemSlots: cKey === 'akali'
+          ? [{ id: '3146', preferredSlot: 0 }, { id: '3157', preferredSlot: 1 }]
+          : [{ id: '3140', preferredSlot: 1 }, { id: '3139', preferredSlot: 1 }],
+        blocks: [
+          {
+            type: `1. Inicio (${starterItem.name} 400G) + 1.er Back (${backCart.gold}G = ${backCart.scoreLane}% Score)`,
+            items: [
+              { id: starterItem.id, count: 1 },
+              { id: '2003', count: 1 },
+              ...backCart.items.map(k => ({ id: ITEMS_DB[k].id, count: 1 })),
+              ...earlyExtraItems,
+              { id: '2055', count: 1 }
+            ]
+          },
+          {
+            type: `2. Orden Exacto (${modeLabel} · ${routeObj.totalGold} · ${routeObj.metrics.dmg})`,
+            items: itemsList.map(it => ({ id: it.id, count: 1 }))
+          },
+          {
+            type: `3. Pivotes Situacionales (${highEnemyHeal ? 'Cortacuras 40% · ' : ''}${enemyApRatio >= 55 ? 'Anti-AP · ' : ''}KPI Visión)`,
+            items: mergedSit
+          },
+          {
+            type: `4. Super Build Min 40+ (Vender Botas en Nv.18 → ${math.superBuilds[0].metrics.split('·')[1]?.trim() || 'Techo'})`,
+            items: math.superBuilds[0].items.map(k => ({ id: ITEMS_DB[k].id, count: 1 }))
+          }
+        ]
+      };
+    };
+
+    const firstBackCart = math.firstBack.carts[0];
+    const compItemSetJson = buildItemSetJson({
+      modeLabel: 'ÓPTIMA VS COMPO',
+      routeId: baseRoute.id,
+      itemsList: resolvedBuildItems,
+      routeObj: baseRoute,
+      backCart: firstBackCart
+    });
+
+    const compBuild = {
+      mode: 'comp',
+      label: 'Óptima vs Compo Enemiga',
+      selectedRouteName: baseRoute.badge,
+      routeReason,
+      routeMetrics: baseRoute.metrics,
+      totalGold: baseRoute.totalGold,
+      starterItem,
+      firstBackCart: {
+        ...firstBackCart,
+        resolvedItems: firstBackCart.items.map(k => ITEMS_DB[k])
+      },
+      buildItems: resolvedBuildItems,
+      situationalPivots,
+      summonerSpells,
+      spellReason,
+      runes: runePayload,
+      itemSetJson: compItemSetJson
+    };
+
+    // ==================== 5. LANE DOMINANCE / EARLY ADVANTAGE BUILD (VS DIRECT OPPONENT) ====================
+    const laneHealThreat = /Aatrox|Vladimir|Sylas|Warwick|Briar|Swain|Fiora|DrMundo|Mundo|Nasus|Zac|TahmKench|Renekton|Chogath|Yone|Irelia/i.test(enemyLanerKey);
+    const laneMeleeDuel = /Yasuo|Yone|Irelia|Sylas|Zed|Talon|Qiyana|Fizz|Katarina|Riven|Camille|Jax|Renekton|Pantheon|Darius|Sett|Akali|Diana|Naafiri/i.test(enemyLanerKey);
+    const laneExtremePoke = /Teemo|Quinn|Vayne|Jayce|Heimerdinger|Kennen|Azir|Orianna|Viktor|Hwei/i.test(enemyLanerKey);
+    const laneBruiserTank = /Renekton|Pantheon|Jax|Darius|Sett|Riven|Irelia|Camille|Malphite|Ornn|Sion|Ksante|Garen|Mordekaiser|Aatrox|TahmKench|DrMundo|Chogath/i.test(enemyLanerKey);
+    const laneAdAssassin = /Zed|Talon|Qiyana|Pantheon|Renekton|Riven|Yasuo|Yone|Naafiri|Irelia/i.test(enemyLanerKey);
+
+    let laneRouteIdx = 0;
+    let laneReason = '';
+    let laneCart = math.firstBack.carts[0];
+    let laneSpell2Id = 14; // Ignite for early dominance by default
+    let laneSpellReason = '';
+    let laneRunes = runePayload;
+    let laneExtraEarlyItems = [];
+    let laneExtraSit = [];
+
+    if (cKey === 'yasuo' || cKey === 'yone') {
+      const targetName = enemyLanerObj?.name || 'rival de línea';
+      if (laneBruiserTank) {
+        laneRouteIdx = 0; // BORK -> Gunmetal -> Shieldbow -> IE -> DD -> LDR
+        laneReason = `Ventaja Early vs ${targetName}: BORK 1.º (%HP + robo de vida) + ${laneHealThreat ? 'Cortacuras temprano' : '1.er back agresivo'} para ganar cada 1v1 extendido.`;
+      } else {
+        laneRouteIdx = 3; // Snowball 100% Crit Nv.13 (Shieldbow + Daga -> Gunmetal -> IE -> BORK -> BT -> LDR)
+        laneReason = enemyLanerObj
+          ? `Dominar Línea vs ${targetName}: Shieldbow (+Daga 250G) → IE alcanza 100% Crítico en Nv.13 (3.41×–3.44× Daño) para snowball temprano.`
+          : 'Dominar Línea (Early Snowball): Shieldbow (+Daga) → IE maximiza tu pico de 1v1 y 100% Crítico en Nv.13.';
+      }
+
+      // First back cart for early lane dominance
+      if (laneMeleeDuel && cKey === 'yasuo' && math.firstBack.carts[1]) {
+        laneCart = math.firstBack.carts[1]; // Arco Curvo + Espada Larga + Daga (523 harass / 1,084 all-in)
+      } else if (laneExtremePoke && !laneMeleeDuel) {
+        laneCart = math.firstBack.carts.find(ct => ct.items.includes('vamp')) || math.firstBack.carts[0];
+      } else {
+        laneCart = math.firstBack.carts[0];
+      }
+
+      if (/Renekton|Pantheon|Zed|Riven|Talon|Qiyana/i.test(enemyLanerKey) && pos !== 'TOP') {
+        laneSpell2Id = 3; // Exhaust
+        laneSpellReason = `Extenuar en 1v1 contra ${targetName}: corta su ráfaga de all-in y te deja voltear cualquier trade corto desde Nv.3.`;
+      } else {
+        laneSpell2Id = 14; // Ignite
+        laneSpellReason = `Prender para dominar línea vs ${targetName}: +daño verdadero temprano y 40% Heridas Graves para forzar solo-kill en Nv.3–6.`;
+      }
+
+      const laneIsShieldbow = laneRouteIdx === 3;
+      const laneLegendId = laneIsShieldbow ? 9104 : 9103;
+      const laneLegendTxt = laneIsShieldbow
+        ? 'Leyenda: Presteza (+18% AS · Arcoescudo 1.º)'
+        : 'Leyenda: Linaje (Sustain 1v1 · BORK 1.º)';
+      const laneResolve2Id = (isRangedPokeLane && !laneMeleeDuel) ? 8444 : 8473;
+      const laneResolve2Name = laneResolve2Id === 8444 ? 'Segundo Aliento' : 'Revestimiento de Huesos';
+      laneRunes = {
+        name: `[MAVA COACH] ${math.name} Dominar Línea (${laneIsShieldbow ? 'Presteza' : 'Linaje'})`,
+        keystoneName: 'Compás Letal',
+        shortSubLabel: `Triunfo · ${laneIsShieldbow ? 'Presteza' : 'Linaje'} · Cut Down | ${laneResolve2Name}`,
+        keystoneIcon: `${RUNE_IMG_BASE}perk-images/Styles/Precision/LethalTempo/LethalTempoTemp.png`,
+        primaryStyleIcon: `${RUNE_IMG_BASE}perk-images/Styles/7201_Precision.png`,
+        subStyleIcon: `${RUNE_IMG_BASE}perk-images/Styles/7204_Resolve.png`,
+        primaryStyleId: 8000,
+        subStyleId: 8400,
+        selectedPerkIds: [8008, 9111, laneLegendId, 8017, laneResolve2Id, 8451, 5005, 5008, 5011],
+        summary: `Compás Letal + Triunfo + ${laneLegendTxt} + Derribado | ${laneResolve2Name} + Sobrecrecimiento`
+      };
+
+      if (laneHealThreat) {
+        laneExtraEarlyItems.push({ id: '3123', count: 1 }); // Executioner's Calling 800G
+        laneExtraSit.push({ id: '3123', count: 1 }, { id: '3033', count: 1 });
+      }
+    } else {
+      // Akali early lane dominance
+      const targetName = enemyLanerObj?.name || 'rival de línea';
+      laneRouteIdx = laneAdAssassin ? 2 : 0; // Antifocus (early Zhonya vs AD assassin) or Assassin Burst (Gunblade -> Spellslinger's -> Shadowflame)
+      laneReason = laneAdAssassin
+        ? `Dominar Línea vs ${targetName}: Electrocutar + Gunblade → Shadowflame + Zhonya temprano para ganar cada all-in AD sin ceder kill.`
+        : `Dominar Línea vs ${targetName}: Electrocutar + Gunblade → Shadowflame (máxima penetración plana y burst E-Q para snowball desde Nv.6).`;
+
+      laneCart = laneMeleeDuel
+        ? (math.firstBack.carts[2] || math.firstBack.carts[0]) // Alternador Hextech + Sello Oscuro
+        : math.firstBack.carts[0]; // Sello Oscuro + Tomo + Botas (469% Score)
+
+      if (/Renekton|Pantheon|Zed|Talon|Qiyana/i.test(enemyLanerKey) && pos !== 'TOP') {
+        laneSpell2Id = 3; // Exhaust
+        laneSpellReason = `Extenuar vs ${targetName}: neutraliza su ventana de burst para castigar con Electrocutar + R1-R2.`;
+      } else {
+        laneSpell2Id = 14; // Ignite
+        laneSpellReason = `Prender vs ${targetName}: maximiza la ejecución temprana de Electrocutar + R2 antes del primer back enemigo.`;
+      }
+
+      const akaliResolve2Id = (laneMeleeDuel && !isRangedPokeLane) ? 8473 : 8444;
+      const akaliResolve2Name = akaliResolve2Id === 8473 ? 'Revestimiento de Huesos' : 'Segundo Aliento';
+      laneRunes = {
+        name: `[MAVA COACH] Akali Dominar Línea (Electrocutar)`,
+        keystoneName: 'Electrocutar',
+        shortSubLabel: `Electrocutar · Impacto Repentino | ${akaliResolve2Name}`,
+        keystoneIcon: `${RUNE_IMG_BASE}perk-images/Styles/Domination/Electrocute/Electrocute.png`,
+        primaryStyleIcon: `${RUNE_IMG_BASE}perk-images/Styles/7200_Domination.png`,
+        subStyleIcon: `${RUNE_IMG_BASE}perk-images/Styles/7204_Resolve.png`,
+        primaryStyleId: 8100,
+        subStyleId: 8400,
+        selectedPerkIds: [8112, 8143, 8140, 8106, akaliResolve2Id, 8451, 5008, 5008, 5011],
+        summary: `Electrocutar (+241–577 burst E-Q) + Impacto Repentino + Cazador Definitivo | ${akaliResolve2Name} + Sobrecrecimiento`
+      };
+
+      if (laneHealThreat) {
+        laneExtraEarlyItems.push({ id: '3916', count: 1 }); // Oblivion Orb 800G
+        laneExtraSit.push({ id: '3916', count: 1 });
+      }
+      if (laneAdAssassin) {
+        laneExtraEarlyItems.push({ id: '2421', count: 1 }); // Shattered Armguard
+      }
+    }
+
+    const laneBaseRoute = math.routes[laneRouteIdx];
+    const laneItemKeys = [...laneBaseRoute.items];
+    const laneNotes = [...laneBaseRoute.notes];
+    if ((cKey === 'yasuo' || cKey === 'yone') && laneHealThreat) {
+      const ldrIdx = laneItemKeys.indexOf('ldr');
+      if (ldrIdx !== -1) {
+        laneItemKeys[ldrIdx] = 'mortal';
+        laneNotes[ldrIdx] = `Early Cortacuras vs ${enemyLanerObj?.name || 'sustain'}`;
+      }
+    }
+    const resolvedLaneItems = laneItemKeys.map((k, idx) => ({
+      slot: idx + 1,
+      key: k,
+      ...ITEMS_DB[k],
+      note: laneNotes[idx] || ''
+    }));
+    const laneSummoners = [resolveSpell(4), resolveSpell(laneSpell2Id)];
+    const laneItemSetJson = buildItemSetJson({
+      modeLabel: `DOMINAR LÍNEA VS ${(enemyLanerObj?.name || 'RIVAL').toUpperCase()}`,
+      routeId: `${laneBaseRoute.id}-lane`,
+      itemsList: resolvedLaneItems,
+      routeObj: laneBaseRoute,
+      backCart: laneCart,
+      earlyExtraItems: laneExtraEarlyItems,
+      extraSituational: laneExtraSit
+    });
+
+    const laneBuild = {
+      mode: 'lane',
+      label: enemyLanerObj ? `Dominar Línea vs ${enemyLanerObj.name}` : 'Dominar Línea (Early Snowball)',
+      targetEnemyName: enemyLanerObj?.name || null,
+      selectedRouteName: laneBaseRoute.badge,
+      routeReason: laneReason,
+      routeMetrics: laneBaseRoute.metrics,
+      totalGold: laneBaseRoute.totalGold,
+      starterItem,
+      firstBackCart: {
+        ...laneCart,
+        resolvedItems: laneCart.items.map(k => ITEMS_DB[k])
+      },
+      buildItems: resolvedLaneItems,
+      situationalPivots,
+      summonerSpells: laneSummoners,
+      spellReason: laneSpellReason,
+      runes: laneRunes,
+      itemSetJson: laneItemSetJson
     };
 
     return {
@@ -572,6 +800,8 @@ export function evaluateLiveDraft({
       accent: math.accent,
       available: !isBanned && !isTaken,
       unavailableReason: isBanned ? 'BANEADO EN DRAFT' : isTaken ? 'YA PICKEADO' : null,
+      isMyCurrentPick: myCurrentPick.poolKey === cKey,
+      myPickStatus: myCurrentPick.poolKey === cKey ? myCurrentPick.status : null,
       score: finalScore,
       scorePct,
       tierLabel: finalScore >= 8.5 ? 'S+ PICK IDEAL' : finalScore >= 7.5 ? 'S MUY FUERTE' : finalScore >= 6.5 ? 'A JUGABLE' : finalScore > 0 ? 'B RIESGO ALTO' : 'BLOQUEADO',
@@ -582,11 +812,8 @@ export function evaluateLiveDraft({
       routeReason,
       routeMetrics: baseRoute.metrics,
       totalGold: baseRoute.totalGold,
-      starterItem: ITEMS_DB[starterItemId === '1054' ? 'dshield' : 'dblade'],
-      firstBackCart: {
-        ...firstBackCart,
-        resolvedItems: firstBackCart.items.map(k => ITEMS_DB[k])
-      },
+      starterItem,
+      firstBackCart: compBuild.firstBackCart,
       buildItems: resolvedBuildItems,
       situationalPivots,
       superBuild: {
@@ -594,7 +821,9 @@ export function evaluateLiveDraft({
         resolvedItems: math.superBuilds[0].items.map(k => ITEMS_DB[k])
       },
       runes: runePayload,
-      itemSetJson
+      itemSetJson: compItemSetJson,
+      compBuild,
+      laneBuild
     };
   });
 
@@ -638,6 +867,10 @@ export function evaluateLiveDraft({
       position: pos,
       isBlindPick: effectiveBlind,
       enemyLaner: enemyLanerObj?.name || null,
+      myCurrentPick,
+      alliesCount: activeAllies.length,
+      enemiesCount: activeEnemies.length,
+      teamsCompleted: activeEnemies.length >= 5 && activeAllies.length >= 4,
       allyAdCount: allyAd,
       allyApCount: allyAp,
       allyDamageSplit,

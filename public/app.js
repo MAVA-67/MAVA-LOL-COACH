@@ -43,6 +43,9 @@ const state = {
       { role: 'SUP', name: 'Nami', ddKey: 'Nami', id: 267, icon: 'https://ddragon.leagueoflegends.com/cdn/16.23.1/img/champion/Nami.png' }
     ],
     bans: [null, null, null, null, null, null],
+    myPick: { championId: 0, name: '', ddKey: '', icon: '', isHovered: false, isMyTurnNow: false, myPickCompleted: false },
+    lastSyncedPickKey: '',
+    buildMode: 'comp',
     activeTarget: { group: 'enemies', index: 2 },
     selectedLoadoutKey: null,
     evaluation: null,
@@ -1548,6 +1551,20 @@ async function pollLiveLolClient() {
           ...(cs.bans || []).slice(0, 6),
           ...Array(Math.max(0, 6 - (cs.bans || []).length)).fill(null)
         ];
+        state.liveDraft.myPick = {
+          championId: cs.myChampionId || 0,
+          name: cs.myChampionName || '',
+          ddKey: cs.myChampionDdKey || '',
+          icon: cs.myChampionIcon || '',
+          isHovered: Boolean(cs.myHovered),
+          isMyTurnNow: Boolean(cs.isMyTurnNow),
+          myPickCompleted: Boolean(cs.myPickCompleted)
+        };
+        const syncedPoolKey = data.evaluation?.context?.myCurrentPick?.poolKey || '';
+        if (syncedPoolKey && syncedPoolKey !== state.liveDraft.lastSyncedPickKey) {
+          state.liveDraft.selectedLoadoutKey = syncedPoolKey;
+        }
+        state.liveDraft.lastSyncedPickKey = syncedPoolKey;
         state.liveDraft.evaluation = data.evaluation;
         if (badge) {
           badge.classList.add('live-active');
@@ -1631,6 +1648,7 @@ async function runLiveDraftEvaluation() {
       allies: ld.allies,
       enemies: ld.enemies,
       bans: ld.bans.filter(Boolean),
+      myPick: ld.myPick,
       riotId,
       region,
       summonerContext: state.summonerBundle
@@ -1649,11 +1667,13 @@ function openLivePickerForTarget() {
   const searchEl = document.getElementById('liveChampSearch');
   if (!panel) return;
 
-  const grpName = ld.activeTarget.group === 'allies'
-    ? `ALIADO ${ld.allies[ld.activeTarget.index]?.role || ''}`
-    : ld.activeTarget.group === 'bans'
-      ? `BAN #${ld.activeTarget.index + 1}`
-      : `RIVAL ${ld.enemies[ld.activeTarget.index]?.role || ''}`;
+  const grpName = ld.activeTarget.group === 'myPick'
+    ? `TU PICK ACTUAL (${ld.position})`
+    : ld.activeTarget.group === 'allies'
+      ? `ALIADO ${ld.allies[ld.activeTarget.index]?.role || ''}`
+      : ld.activeTarget.group === 'bans'
+        ? `BAN #${ld.activeTarget.index + 1}`
+        : `RIVAL ${ld.enemies[ld.activeTarget.index]?.role || ''}`;
   if (labelEl) labelEl.textContent = grpName;
   panel.hidden = false;
   if (searchEl) {
@@ -1687,7 +1707,19 @@ function renderLivePicker() {
         icon: el.dataset.icon
       };
       const { group, index } = ld.activeTarget;
-      if (group === 'allies' && ld.allies[index]) {
+      if (group === 'myPick') {
+        ld.myPick = {
+          championId: picked.id,
+          name: picked.name,
+          ddKey: picked.ddKey,
+          icon: picked.icon,
+          isHovered: true,
+          isMyTurnNow: false,
+          myPickCompleted: false
+        };
+        const poolKey = ['yasuo', 'yone', 'akali'].find(k => k === picked.ddKey.toLowerCase());
+        if (poolKey) ld.selectedLoadoutKey = poolKey;
+      } else if (group === 'allies' && ld.allies[index]) {
         ld.allies[index] = { ...ld.allies[index], ...picked };
       } else if (group === 'bans') {
         ld.bans[index] = picked;
@@ -1709,24 +1741,36 @@ function renderLiveDraftBoard() {
   document.querySelectorAll('#livePosBtns .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.lpos === ld.position));
   document.querySelectorAll('#liveBlindBtns .seg-btn').forEach(b => b.classList.toggle('active', (b.dataset.blind === '1') === ld.isBlindPick));
 
-  // My chosen/recommended champion portrait for the TÚ row
+  // My current hovered/locked champion (Itero-style) vs recommended fallback
   const ev = ld.evaluation;
+  const curPick = ev?.context?.myCurrentPick || ld.myPick;
+  const hasCurPick = Boolean(curPick?.name || curPick?.ddKey);
   const chosenRec = ev?.recommendations?.find(r => r.key === ld.selectedLoadoutKey) || ev?.bestPick;
 
   // Allies: 5 roles in standard order, inserting TÚ row at ld.position
   const allRoles = ['TOP', 'JGL', 'MID', 'ADC', 'SUP'];
   document.getElementById('liveAllySlots').innerHTML = allRoles.map(role => {
     if (role === ld.position) {
+      const selMe = ld.activeTarget.group === 'myPick';
+      const displayIcon = hasCurPick ? (curPick.icon || chosenRec?.portrait) : '';
+      const statusTxt = curPick?.myPickCompleted
+        ? '✓ FIJADO'
+        : hasCurPick
+          ? '👁 HOVER'
+          : curPick?.isMyTurnNow
+            ? '⚡ TU TURNO'
+            : 'SIN PICK';
+      const displayName = hasCurPick ? curPick.name : (chosenRec ? `Sugerido: ${chosenRec.name}` : 'Elegir mi pick');
       return `
-        <div class="slot-row is-me" title="Tu posición asignada">
-          ${chosenRec?.portrait
-            ? `<img src="${esc(chosenRec.portrait)}" alt="${esc(chosenRec.name)}" />`
+        <button class="slot-row is-me ${selMe ? 'selected' : ''}" data-dgroup="myPick" data-didx="0" title="Tu campeón actual en Champ Select (clic para simular tu hover/pick)">
+          ${displayIcon
+            ? `<img src="${esc(displayIcon)}" alt="${esc(displayName)}" />`
             : `<div class="slot-placeholder">★</div>`}
           <div class="slot-meta">
-            <span class="slot-role mono">TÚ · ${esc(role)}</span>
-            <span class="slot-name">${esc(chosenRec ? chosenRec.name : 'Tu Pick')}</span>
+            <span class="slot-role mono">TÚ · ${esc(role)} · ${statusTxt}</span>
+            <span class="slot-name">${esc(displayName)}</span>
           </div>
-        </div>
+        </button>
       `;
     }
     const realIdx = ld.allies.findIndex(a => a.role === role);
@@ -1785,18 +1829,18 @@ function renderLiveDraftBoard() {
   });
 }
 
-async function importAllToClient(c) {
+async function importAllToClient(buildObj, ddKey) {
   const lines = [];
 
   try {
     const res = await fetch('/api/live/import-build', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ itemSet: c.itemSetJson, champDdKey: c.ddKey })
+      body: JSON.stringify({ itemSet: buildObj.itemSetJson, champDdKey: ddKey })
     }).then(r => r.json());
     if (res.error) throw new Error(res.error);
     try { await navigator.clipboard.writeText(JSON.stringify(res.exportedJson, null, 2)); } catch { /* ignore */ }
-    lines.push(`✓ Build: ${res.lcuSynced ? 'sincronizada en LCU' : 'guardada en Config/Champions'}`);
+    lines.push(`✓ Build (${buildObj.label || 'Óptima'}): ${res.lcuSynced ? 'sincronizada en LCU' : 'guardada en Config/Champions'}`);
   } catch (err) {
     lines.push(`✕ Build: ${err.message}`);
   }
@@ -1805,7 +1849,7 @@ async function importAllToClient(c) {
     const res = await fetch('/api/live/import-runes', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ runes: c.runes })
+      body: JSON.stringify({ runes: buildObj.runes })
     }).then(r => r.json());
     if (res.error) throw new Error(res.error);
     lines.push(`✓ Runas: ${res.pageName}`);
@@ -1817,10 +1861,10 @@ async function importAllToClient(c) {
     const res = await fetch('/api/live/apply-spells', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ spell1Id: c.summonerSpells[0].id, spell2Id: c.summonerSpells[1].id })
+      body: JSON.stringify({ spell1Id: buildObj.summonerSpells[0].id, spell2Id: buildObj.summonerSpells[1].id })
     }).then(r => r.json());
     if (res.error) throw new Error(res.error);
-    lines.push(`✓ Summoners: ${c.summonerSpells[0].name} + ${c.summonerSpells[1].name}`);
+    lines.push(`✓ Summoners: ${buildObj.summonerSpells[0].name} + ${buildObj.summonerSpells[1].name}`);
   } catch (err) {
     lines.push(`✕ Summoners: solo en Champ Select activo (${err.message})`);
   }
@@ -1834,6 +1878,47 @@ function renderLiveEvaluationOutput() {
   if (!ev) return;
 
   const ctx = ev.context;
+  const curPick = ctx.myCurrentPick || state.liveDraft.myPick || {};
+  const hasCurPick = Boolean(curPick.name || curPick.ddKey);
+  const pickBannerEl = document.getElementById('liveCurrentPickBanner');
+  if (pickBannerEl) {
+    const bannerClass = curPick.myPickCompleted
+      ? 'is-locked'
+      : curPick.isMyTurnNow
+        ? 'is-turn'
+        : '';
+    const pickTitle = curPick.myPickCompleted
+      ? `✓ PICK FIJADO: ${curPick.name}`
+      : hasCurPick
+        ? `👁 PICKEANDO AHORA (HOVER): ${curPick.name}`
+        : curPick.isMyTurnNow
+          ? `⚡ ES TU TURNO PARA PICKEAR (${ctx.position})`
+          : `SIN PICK AÚN · MEJOR OPCIÓN: ${ev.bestPick.name}`;
+    const pickSub = hasCurPick
+      ? (curPick.poolKey
+          ? `Campeón de tu pool activo · ${curPick.isMyTurnNow ? 'Tu turno en curso' : curPick.myPickCompleted ? 'Bloqueado en Champ Select' : 'Preseleccionado (hover)'}`
+          : 'Campeón fuera del núcleo Yasuo/Yone/Akali — puedes comparar o cambiar tu hover en el slot TÚ')
+      : 'Haz hover en el Cliente de LoL o haz clic en el slot «TÚ» de la izquierda para simular tu campeón';
+    const pickImg = hasCurPick ? (curPick.icon || ev.bestPick.portrait) : ev.bestPick.portrait;
+
+    pickBannerEl.innerHTML = `
+      <div class="current-pick-banner ${bannerClass}">
+        <div style="display: flex; align-items: center; gap: 9px; min-width: 0;">
+          <img src="${esc(pickImg)}" style="width: 36px; height: 36px; border-radius: 8px; border: 1.5px solid ${curPick.myPickCompleted ? 'var(--emerald)' : 'var(--cyan)'}; flex-shrink: 0;" alt="${esc(curPick.name || ev.bestPick.name)}" />
+          <div style="min-width: 0;">
+            <div style="font-size: 0.82rem; font-weight: 800; color: ${curPick.myPickCompleted ? 'var(--emerald)' : hasCurPick ? 'var(--cyan)' : 'var(--text-main)'};">${esc(pickTitle)}</div>
+            <div style="font-size: 0.7rem; color: var(--text-muted);">${esc(pickSub)}</div>
+          </div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap;">
+          ${ctx.teamsCompleted
+            ? `<span class="badge badge-emerald mono">✓ EQUIPOS COMPLETOS (5v5) · VEREDICTO FINAL</span>`
+            : `<span class="badge badge-gold mono">Draft ${ctx.alliesCount + 1}/5 vs ${ctx.enemiesCount}/5 · Dual Build</span>`}
+        </div>
+      </div>
+    `;
+  }
+
   document.getElementById('liveContextPills').innerHTML = `
     <span class="badge badge-cyan mono">${esc(ctx.position)}</span>
     <span class="badge ${ctx.isBlindPick ? 'badge-gold' : 'badge-emerald'} mono">${ctx.isBlindPick ? 'Blind' : `vs ${esc(ctx.enemyLaner || 'Rival')}`}</span>
@@ -1842,7 +1927,9 @@ function renderLiveEvaluationOutput() {
     <span class="badge badge-crimson mono">Rival ${esc(ctx.enemyDamageSplit)}${ctx.highEnemyHeal ? ' · CORTACURAS' : ''}${ctx.highEnemyCC ? ' · ALTO CC' : ''}</span>
   `;
 
-  const chosenRec = ev.recommendations.find(r => r.key === state.liveDraft.selectedLoadoutKey) || ev.bestPick;
+  const chosenRec = ev.recommendations.find(r => r.key === state.liveDraft.selectedLoadoutKey)
+    || (curPick.poolKey ? ev.recommendations.find(r => r.key === curPick.poolKey) : null)
+    || ev.bestPick;
   if (!state.liveDraft.expandedFactors) state.liveDraft.expandedFactors = {};
 
   document.getElementById('liveScoreCards').innerHTML = ev.recommendations.map((r, rankIdx) => {
@@ -1866,6 +1953,7 @@ function renderLiveEvaluationOutput() {
                 <span class="badge mono" style="background: rgba(255,255,255,0.05); color: ${barColor}; border: 1px solid ${barColor};">
                   ${r.available ? esc(r.tierLabel) : `${pct}% · ${esc(r.unavailableReason)}`}
                 </span>
+                ${r.isMyCurrentPick ? `<span class="badge badge-cyan">${r.myPickStatus === 'LOCKED' ? '✓ FIJADO' : '👁 PICKEANDO'}</span>` : ''}
                 ${rankIdx === 0 && r.available ? `<span class="badge badge-emerald">★ ÓPTIMO</span>` : ''}
               </div>
               <div style="font-size: 0.7rem; color: var(--text-muted); margin-top: 2px;">
@@ -1915,59 +2003,92 @@ function renderLiveEvaluationOutput() {
     });
   });
 
-  // Compact Real-Time Loadout Card
+  // Compact Real-Time Dual-Build Loadout Card (Comp Optimal vs Early Lane Dominance)
   const c = chosenRec;
   const cPct = typeof c.scorePct === 'number' ? c.scorePct : Math.round(c.score * 10);
-  const shortRoute = c.selectedRouteName.replace(/★\s*/g, '').split('(')[0].trim();
+  const compB = c.compBuild || c;
+  const laneB = c.laneBuild || c;
+  const buildMode = state.liveDraft.buildMode === 'lane' ? 'lane' : 'comp';
+  const activeB = buildMode === 'lane' ? laneB : compB;
+  const shortRoute = (activeB.selectedRouteName || c.selectedRouteName).replace(/★\s*/g, '').split('(')[0].trim();
 
   document.getElementById('liveLoadoutContainer').innerHTML = `
     <div class="loadout-card">
       <div class="loadout-head">
         <div style="display: flex; align-items: center; gap: 8px; min-width: 0;">
-          <img src="${esc(c.portrait)}" style="width: 40px; height: 40px; border-radius: 9px; border: 1.5px solid var(--emerald); flex-shrink: 0;" alt="${esc(c.name)}" />
+          <img src="${esc(c.portrait)}" style="width: 40px; height: 40px; border-radius: 9px; border: 1.5px solid ${buildMode === 'lane' ? 'var(--gold)' : 'var(--emerald)'}; flex-shrink: 0;" alt="${esc(c.name)}" />
           <div style="min-width: 0;">
             <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
               <strong style="font-size: 0.94rem;">${esc(c.name)}</strong>
               <span class="badge badge-emerald mono">${cPct}%</span>
+              <span class="badge ${buildMode === 'lane' ? 'badge-gold' : 'badge-cyan'}">${buildMode === 'lane' ? '⚔️ DOMINAR LÍNEA' : '🏆 ÓPTIMA VS COMPO'}</span>
               <span class="badge badge-gold">${esc(shortRoute)}</span>
             </div>
-            <div style="font-size: 0.71rem; color: var(--text-muted); margin-top: 2px;">${esc(c.routeReason)}</div>
+            <div style="font-size: 0.71rem; color: var(--text-muted); margin-top: 2px;">${esc(activeB.routeReason)}</div>
           </div>
         </div>
+      </div>
+
+      <div class="dual-build-grid">
+        <button type="button" class="dual-build-card ${buildMode === 'comp' ? 'active-comp' : ''}" data-buildmode="comp">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
+            <strong style="font-size: 0.76rem; color: var(--emerald);">🏆 1. ÓPTIMA VS COMPO ENEMIGA</strong>
+            ${ctx.teamsCompleted ? `<span class="badge badge-emerald mono">VEREDICTO</span>` : ''}
+          </div>
+          <div class="dual-build-mini-items">
+            <img src="${esc(compB.starterItem.icon)}" title="Inicio: ${esc(compB.starterItem.name)} (${compB.starterItem.gold}G)" alt="${esc(compB.starterItem.name)}" />
+            <span style="color: var(--text-dim); font-size: 0.7rem;">→</span>
+            ${compB.buildItems.map(it => `<img src="${esc(it.icon)}" title="${esc(it.name)}" alt="${esc(it.name)}" />`).join('')}
+          </div>
+          <div style="font-size: 0.68rem; color: var(--text-muted); line-height: 1.3;">${esc(compB.routeReason)}</div>
+        </button>
+
+        <button type="button" class="dual-build-card ${buildMode === 'lane' ? 'active-lane' : ''}" data-buildmode="lane">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
+            <strong style="font-size: 0.76rem; color: var(--gold);">⚔️ 2. DOMINAR LÍNEA ${ctx.enemyLaner ? `(VS ${esc(ctx.enemyLaner.toUpperCase())})` : '(EARLY)'}</strong>
+            <span class="badge badge-gold mono">${esc(laneB.summonerSpells[1].name)}</span>
+          </div>
+          <div class="dual-build-mini-items">
+            <img src="${esc(laneB.starterItem.icon)}" title="Inicio: ${esc(laneB.starterItem.name)} (${laneB.starterItem.gold}G)" alt="${esc(laneB.starterItem.name)}" />
+            <span style="color: var(--text-dim); font-size: 0.7rem;">→</span>
+            ${laneB.buildItems.map(it => `<img src="${esc(it.icon)}" title="${esc(it.name)}" alt="${esc(it.name)}" />`).join('')}
+          </div>
+          <div style="font-size: 0.68rem; color: var(--text-muted); line-height: 1.3;">${esc(laneB.routeReason)}</div>
+        </button>
       </div>
 
       <div class="loadout-subgrid">
         <div class="loadout-mini-box">
           <div class="kpi-label">SUMMONERS</div>
           <div class="icon-row">
-            ${c.summonerSpells.map(sp => `
-              <img class="ico-30" src="${esc(sp.icon)}" title="${esc(sp.name)}: ${esc(c.spellReason)}" alt="${esc(sp.name)}" />
+            ${activeB.summonerSpells.map(sp => `
+              <img class="ico-30" src="${esc(sp.icon)}" title="${esc(sp.name)}: ${esc(activeB.spellReason)}" alt="${esc(sp.name)}" />
             `).join('')}
-            <span style="font-size: 0.74rem; font-weight: 700;">${esc(c.summonerSpells.map(s => s.name).join(' + '))}</span>
+            <span style="font-size: 0.74rem; font-weight: 700;">${esc(activeB.summonerSpells.map(s => s.name).join(' + '))}</span>
           </div>
         </div>
 
-        <div class="loadout-mini-box" title="${esc(c.runes.summary)}">
-          <div class="kpi-label">RUNAS (${esc(c.runes.keystoneName)})</div>
+        <div class="loadout-mini-box" title="${esc(activeB.runes.summary)}">
+          <div class="kpi-label">RUNAS (${esc(activeB.runes.keystoneName)})</div>
           <div class="icon-row">
-            ${c.runes.keystoneIcon ? `<img class="ico-30" src="${esc(c.runes.keystoneIcon)}" alt="${esc(c.runes.keystoneName)}" />` : ''}
-            ${c.runes.subStyleIcon ? `<img class="ico-18" src="${esc(c.runes.subStyleIcon)}" alt="Valor" />` : ''}
-            <span style="font-size: 0.71rem; font-weight: 700; color: var(--cyan);">${esc(c.runes.shortSubLabel || (c.runes.keystoneName + ' + Valor'))}</span>
+            ${activeB.runes.keystoneIcon ? `<img class="ico-30" src="${esc(activeB.runes.keystoneIcon)}" alt="${esc(activeB.runes.keystoneName)}" />` : ''}
+            ${activeB.runes.subStyleIcon ? `<img class="ico-18" src="${esc(activeB.runes.subStyleIcon)}" alt="Valor" />` : ''}
+            <span style="font-size: 0.71rem; font-weight: 700; color: var(--cyan);">${esc(activeB.runes.shortSubLabel || (activeB.runes.keystoneName + ' + Valor'))}</span>
           </div>
         </div>
 
         <div class="loadout-mini-box">
-          <div class="kpi-label">SALIDA → 1.ER BACK (${c.firstBackCart.scoreLane}%)</div>
+          <div class="kpi-label">INICIO (${activeB.starterItem.gold}G) → 1.ER BACK (${activeB.firstBackCart.scoreLane}%)</div>
           <div class="icon-row">
-            <img class="ico-30" src="${esc(c.starterItem.icon)}" title="${esc(c.starterItem.name)}" alt="${esc(c.starterItem.name)}" />
+            <img class="ico-30" src="${esc(activeB.starterItem.icon)}" title="${esc(activeB.starterItem.name)} (${activeB.starterItem.gold}G)" alt="${esc(activeB.starterItem.name)}" />
             <span style="color: var(--text-dim);">→</span>
-            ${c.firstBackCart.resolvedItems.map(it => `<img class="ico-30" src="${esc(it.icon)}" title="${esc(it.name)}" alt="${esc(it.name)}" />`).join('')}
+            ${activeB.firstBackCart.resolvedItems.map(it => `<img class="ico-30" src="${esc(it.icon)}" title="${esc(it.name)}" alt="${esc(it.name)}" />`).join('')}
           </div>
         </div>
       </div>
 
       <div class="item-ico-row">
-        ${c.buildItems.map(it => `
+        ${activeB.buildItems.map(it => `
           <div class="item-ico" title="${it.slot}.º ${esc(it.name)} · ${it.gold}G · ${esc(it.note)}">
             <span class="item-ico-ord">${it.slot}</span>
             <img src="${esc(it.icon)}" alt="${esc(it.name)}" />
@@ -1975,10 +2096,10 @@ function renderLiveEvaluationOutput() {
         `).join('')}
       </div>
 
-      ${Array.isArray(c.situationalPivots) && c.situationalPivots.length ? `
+      ${Array.isArray(activeB.situationalPivots) && activeB.situationalPivots.length ? `
         <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0;">
           <span class="kpi-label">Situacionales:</span>
-          ${c.situationalPivots.map(pv => `
+          ${activeB.situationalPivots.map(pv => `
             <span class="factor-chip ${pv.applied ? 'pos' : ''}" style="display: inline-flex; align-items: center; gap: 4px; max-width: none;" title="${esc(pv.reason)}">
               <img src="${esc(pv.icon)}" style="width: 18px; height: 18px; border-radius: 4px;" alt="${esc(pv.name)}" />
               <span>${esc(pv.name)}${pv.applied ? ' ✓' : ''}</span>
@@ -1988,11 +2109,11 @@ function renderLiveEvaluationOutput() {
       ` : ''}
 
       <div class="mono" style="font-size: 0.71rem; color: var(--emerald);">
-        Daño ${esc(c.routeMetrics.dmg)} · EHP 40% GW ${esc(c.routeMetrics.ehp40)} · Total ${esc(c.totalGold)}
+        Inicio: ${esc(activeB.starterItem.name)} (${activeB.starterItem.gold}G) · Daño ${esc(activeB.routeMetrics.dmg)} · EHP 40% GW ${esc(activeB.routeMetrics.ehp40)} · Total ${esc(activeB.totalGold)}
       </div>
 
       <div class="loadout-actions">
-        <button id="importAllClientBtn" class="btn btn-primary">⬇ Importar todo al cliente</button>
+        <button id="importAllClientBtn" class="btn btn-primary">⬇ Importar ${buildMode === 'lane' ? 'build Early' : 'build Óptima'} al cliente</button>
         <button id="importBuildClientBtn" class="btn" title="Importar solo Build al Cliente LoL">📥 Build</button>
         <button id="importRunesClientBtn" class="btn" title="Importar solo Runas al Cliente LoL">⚡ Runas</button>
         <button id="applySpellsClientBtn" class="btn" title="Equipar Summoners en Champ Select">🔥 Summoners</button>
@@ -2004,14 +2125,22 @@ function renderLiveEvaluationOutput() {
     </div>
   `;
 
-  document.getElementById('importAllClientBtn')?.addEventListener('click', () => importAllToClient(c));
+  document.querySelectorAll('[data-buildmode]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.liveDraft.buildMode = btn.dataset.buildmode;
+      state.liveDraft.toast = null;
+      renderLiveEvaluationOutput();
+    });
+  });
+
+  document.getElementById('importAllClientBtn')?.addEventListener('click', () => importAllToClient(activeB, c.ddKey));
 
   document.getElementById('importBuildClientBtn')?.addEventListener('click', async () => {
     try {
       const res = await fetch('/api/live/import-build', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ itemSet: c.itemSetJson, champDdKey: c.ddKey })
+        body: JSON.stringify({ itemSet: activeB.itemSetJson, champDdKey: c.ddKey })
       }).then(r => r.json());
       if (res.error) throw new Error(res.error);
       try { await navigator.clipboard.writeText(JSON.stringify(res.exportedJson, null, 2)); } catch { /* ignore */ }
@@ -2028,7 +2157,7 @@ function renderLiveEvaluationOutput() {
       const res = await fetch('/api/live/import-runes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ runes: c.runes })
+        body: JSON.stringify({ runes: activeB.runes })
       }).then(r => r.json());
       if (res.error) throw new Error(res.error);
       state.liveDraft.toast = `✓ Runas «${res.pageName}» activadas en tu Cliente LoL.`;
@@ -2044,10 +2173,10 @@ function renderLiveEvaluationOutput() {
       const res = await fetch('/api/live/apply-spells', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ spell1Id: c.summonerSpells[0].id, spell2Id: c.summonerSpells[1].id })
+        body: JSON.stringify({ spell1Id: activeB.summonerSpells[0].id, spell2Id: activeB.summonerSpells[1].id })
       }).then(r => r.json());
       if (res.error) throw new Error(res.error);
-      state.liveDraft.toast = `✓ Hechizos (${c.summonerSpells[0].name} + ${c.summonerSpells[1].name}) equipados en Champ Select.`;
+      state.liveDraft.toast = `✓ Hechizos (${activeB.summonerSpells[0].name} + ${activeB.summonerSpells[1].name}) equipados en Champ Select.`;
       renderLiveEvaluationOutput();
     } catch (err) {
       state.liveDraft.toast = `✕ Solo disponible dentro de Champ Select activo (${err.message}).`;
@@ -2057,7 +2186,7 @@ function renderLiveEvaluationOutput() {
 
   document.getElementById('copyItemSetJsonBtn')?.addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText(JSON.stringify(c.itemSetJson, null, 2));
+      await navigator.clipboard.writeText(JSON.stringify(activeB.itemSetJson, null, 2));
       state.liveDraft.toast = '📋 JSON copiado: Colección → Objetos → Importar conjunto → Pegar.';
     } catch {
       state.liveDraft.toast = 'JSON guardado en Config/Champions de tu instalación de LoL.';
@@ -2078,7 +2207,7 @@ function renderLiveEvaluationOutput() {
       champion: c.key,
       enemyLaner: ctx.enemyLaner || 'Blind Pick',
       enemyJungler: state.liveDraft.enemies.find(e => e.role === 'JGL')?.name || 'Desconocido',
-      message: `Estoy en Champ Select jugando ${ctx.position} (${ctx.isBlindPick ? 'Blind Pick' : 'Counter Pick'}). Aliados: [${alliesTxt}]. Rivales vistos: [${enemiesTxt}]. Dame plan exacto de oleadas 1-4, condición 1v1 y gestión del riesgo.`
+      message: `Estoy en Champ Select jugando ${ctx.position} (${ctx.isBlindPick ? 'Blind Pick' : 'Counter Pick'}). Modo elegido: ${buildMode === 'lane' ? 'Dominar línea early' : 'Óptima vs Compo'}. Aliados: [${alliesTxt}]. Rivales vistos: [${enemiesTxt}]. Dame plan exacto de oleadas 1-4, condición 1v1 y gestión del riesgo.`
     });
   });
 }
@@ -2114,7 +2243,9 @@ function bindLiveDraftEvents() {
 
   document.getElementById('clearActiveDraftSlotBtn')?.addEventListener('click', () => {
     const { group, index } = state.liveDraft.activeTarget;
-    if (group === 'allies' && state.liveDraft.allies[index]) {
+    if (group === 'myPick') {
+      state.liveDraft.myPick = { championId: 0, name: '', ddKey: '', icon: '', isHovered: false, isMyTurnNow: false, myPickCompleted: false };
+    } else if (group === 'allies' && state.liveDraft.allies[index]) {
       state.liveDraft.allies[index] = { ...state.liveDraft.allies[index], name: '', ddKey: '', id: 0, icon: '' };
     } else if (group === 'bans') {
       state.liveDraft.bans[index] = null;
@@ -2144,6 +2275,7 @@ function bindLiveDraftEvents() {
     state.liveDraft.selectedLoadoutKey = null;
     state.liveDraft.toast = null;
     state.liveDraft.bans = [null, null, null, null, null, null];
+    state.liveDraft.myPick = { championId: 0, name: '', ddKey: '', icon: '', isHovered: false, isMyTurnNow: false, myPickCompleted: false };
 
     if (sc === 'blind_mid' || sc === 'clear') {
       state.liveDraft.position = 'MID';
