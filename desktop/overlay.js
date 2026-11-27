@@ -121,31 +121,33 @@ function renderOverlay(payload) {
     `);
   }
 
-  // 3. TAB Gold Diff (Synced with LoL GlobalScale, MirroredScoreboard & Window Bounds)
+  // 3. TAB Gold Diff (Exact Inventory Item Gold + Live Sliders & LoL GlobalScale/Mirror Sync)
   const isTabActive = Boolean(tabHeld || state.previewTabHeld || editMode);
   const autoSync = config.autoHudSync !== false;
   const winH = window.innerHeight || state.hudConfig?.height || 1080;
   const gs = Number(state.hudConfig?.globalScale ?? 0);
   const resScale = winH / 1080;
-  const hudFactor = (0.68 + 0.32 * gs) * resScale;
-  const autoScale = Number((hudFactor / 0.68).toFixed(3));
+  const gsScale = 1 + 0.35 * gs;
+  const autoScale = autoSync ? Number((resScale * gsScale).toFixed(3)) : 1;
   const mirrored = Boolean(state.hudConfig?.mirroredScoreboard);
 
   if (config.showTabGold && isTabActive && state.tabGold) {
     const g = state.tabGold;
-    const baseTabTop = autoSync
-      ? Math.round(winH * (0.181 - 0.038 * gs)) + Number(config.tabOffsetY ?? 0)
-      : Number(config.tabTopPx ?? 196);
+    const baseTabTop = Math.round(Number(config.tabTopPx ?? 218) * resScale - (autoSync ? 36 * gs * resScale : 0));
     const tabOffsetX = Number(config.tabOffsetX ?? 0);
-    const tabScale = autoSync ? autoScale : 1;
-    const firstRowOffset = Number(config.tabFirstRowOffsetPx ?? 74);
-    const rowGap = Number(config.tabRowHeightPx ?? 56);
+    const tabScale = Number((Number(config.tabScaleFactor ?? 1.0) * autoScale).toFixed(3));
+    const firstRowOffset = Number(config.tabFirstRowOffsetPx ?? 92);
+    const rowGap = Number(config.tabRowHeightPx ?? 72);
+    const teamEven = g.teamDirection === 'even' || (g.teamAbsDiff ?? g.absDiff) === 0;
     const teamAhead = g.teamDirection === 'me';
     // If MirroredScoreboard=1, allies are on the RIGHT side in LoL
     const leftVal = mirrored ? g.enemyTeamGold : g.myTeamGold;
     const rightVal = mirrored ? g.myTeamGold : g.enemyTeamGold;
-    const leftLeading = mirrored ? !teamAhead : teamAhead;
-    const teamChev = leftLeading ? '◀◀' : '▶▶';
+    const leftLeading = !teamEven && (mirrored ? !teamAhead : teamAhead);
+    const rightLeading = !teamEven && !leftLeading;
+    const teamChev = teamEven ? '◆' : (leftLeading ? '◀◀' : '▶▶');
+    const teamColorCls = teamEven ? 'blue' : (teamAhead ? 'green' : 'red');
+    const teamNumCls = teamEven ? 'blue' : (teamAhead ? 'ahead' : 'behind');
     const rows = Array.isArray(g.rows) ? g.rows : [];
 
     parts.push(`
@@ -156,10 +158,10 @@ function renderOverlay(payload) {
             <span>${fmtGold(leftVal)}</span>
           </div>
           <div class="tab-center-diff">
-            <span class="chevrons ${teamAhead ? 'green' : 'blue'}">${teamChev}</span>
-            <span class="diff-num-top ${teamAhead ? 'ahead' : 'behind'} num">${fmtGold(g.teamAbsDiff ?? g.absDiff)}</span>
+            <span class="chevrons ${teamColorCls}">${teamChev}</span>
+            <span class="diff-num-top ${teamNumCls} num">${fmtGold(g.teamAbsDiff ?? g.absDiff)}</span>
           </div>
-          <div class="tab-team-val right ${!leftLeading ? 'leading' : ''} num">
+          <div class="tab-team-val right ${rightLeading ? 'leading' : ''} num">
             <span class="coin-dot"></span>
             <span>${fmtGold(rightVal)}</span>
           </div>
@@ -168,13 +170,17 @@ function renderOverlay(payload) {
         <div class="tab-rows-col" style="height: ${firstRowOffset + rows.length * rowGap}px;">
           ${rows.map((r, idx) => {
             const topPx = firstRowOffset + idx * rowGap;
+            const rowEven = r.direction === 'even' || r.absDiff === 0;
             const rowAhead = r.direction === 'me';
             const pointsLeft = mirrored ? !rowAhead : rowAhead;
-            const chev = pointsLeft ? '◀◀' : '▶▶';
+            const chev = rowEven ? '◆' : (pointsLeft ? '◀◀' : '▶▶');
+            const badgeCls = rowEven ? '' : (rowAhead ? 'ahead' : 'behind');
+            const chevCls = rowEven ? 'blue' : (rowAhead ? 'green' : 'red');
+            const numCls = rowEven ? 'blue' : (rowAhead ? 'ahead' : 'behind');
             return `
-              <div class="tab-row-badge ${rowAhead ? 'ahead' : 'behind'} ${r.isMeRow ? 'me-row' : ''}" style="top: ${topPx}px;">
-                <span class="chevrons ${rowAhead ? 'green' : 'red'}">${chev}</span>
-                <span class="tab-row-num ${rowAhead ? 'ahead' : 'behind'} num">${fmtGold(r.absDiff)}</span>
+              <div class="tab-row-badge ${badgeCls} ${r.isMeRow ? 'me-row' : ''}" style="top: ${topPx}px;">
+                <span class="chevrons ${chevCls}">${chev}</span>
+                <span class="tab-row-num ${numCls} num">${fmtGold(r.absDiff)}</span>
               </div>
             `;
           }).join('')}
@@ -186,13 +192,9 @@ function renderOverlay(payload) {
   // 4. Matchup-Aware Red Recolor Skill Level-Up Highlight
   if (config.showSkillHighlight && state.skillPlan && (state.skillPlan.hasPendingPoint || editMode)) {
     const sp = state.skillPlan;
-    const bottomPx = autoSync
-      ? Math.round(40 * autoScale) + Number(config.skillBarOffsetY ?? 0)
-      : Number(config.skillBarBottomPx ?? 40);
-    const offsetX = Number(config.skillBarOffsetX ?? -12);
-    const scale = autoSync
-      ? Number((Number(config.skillBarScale ?? 0.78) * autoScale).toFixed(2))
-      : Number(config.skillBarScale ?? 0.78);
+    const bottomPx = Math.round(Number(config.skillBarBottomPx ?? 40) * autoScale) + Number(config.skillBarOffsetY ?? 0);
+    const offsetX = Number(config.skillBarOffsetX ?? -68);
+    const scale = Number((Number(config.skillBarScale ?? 1.0) * autoScale).toFixed(2));
     const keys = ['Q', 'W', 'E', 'R'];
     parts.push(`
       <div id="ovSkillWidget" class="ov-skill-wrap ov-draggable" style="bottom: ${bottomPx}px; left: calc(50% + ${offsetX}px); transform: translateX(-50%) scale(${scale});">
@@ -228,25 +230,18 @@ function renderOverlay(payload) {
     });
 
     attachDrag(document.getElementById('ovTabWidget'), async ({ dx, dy }) => {
+      const curTop = Number(config.tabTopPx ?? 218);
       const curOffX = Number(config.tabOffsetX ?? 0);
-      if (autoSync) {
-        const curOffY = Number(config.tabOffsetY ?? 0);
-        await window.mavaOverlay?.savePositions({ tabOffsetY: curOffY + dy, tabOffsetX: curOffX + dx });
-      } else {
-        const curTop = Number(config.tabTopPx ?? 196);
-        await window.mavaOverlay?.savePositions({ tabTopPx: Math.max(0, curTop + dy), tabOffsetX: curOffX + dx });
-      }
+      await window.mavaOverlay?.savePositions({
+        tabTopPx: Math.max(20, curTop + Math.round(dy / resScale)),
+        tabOffsetX: curOffX + dx
+      });
     });
 
     attachDrag(document.getElementById('ovSkillWidget'), async ({ dx, dy }) => {
-      const curOffX = Number(config.skillBarOffsetX ?? -12);
-      if (autoSync) {
-        const curOffY = Number(config.skillBarOffsetY ?? 0);
-        await window.mavaOverlay?.savePositions({ skillBarOffsetY: curOffY - dy, skillBarOffsetX: curOffX + dx });
-      } else {
-        const curBottom = Number(config.skillBarBottomPx ?? 40);
-        await window.mavaOverlay?.savePositions({ skillBarBottomPx: Math.max(0, curBottom - dy), skillBarOffsetX: curOffX + dx });
-      }
+      const curOffX = Number(config.skillBarOffsetX ?? -68);
+      const curOffY = Number(config.skillBarOffsetY ?? 0);
+      await window.mavaOverlay?.savePositions({ skillBarOffsetY: curOffY - dy, skillBarOffsetX: curOffX + dx });
     });
   }
 }

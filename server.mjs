@@ -309,6 +309,7 @@ const server = http.createServer(async (req, res) => {
 
         const effectiveEnemyLaner = directEnemy?.championName || overlayStateTracker.lastEnemyLaner || overlayStateTracker.preview.enemyLaner || '';
         const effectiveEnemies = enemies.length ? enemies : overlayStateTracker.lastEnemies;
+        const catalog = await getDDragonCatalog();
 
         return sendJson(res, 200, {
           inGame: true,
@@ -324,7 +325,7 @@ const server = http.createServer(async (req, res) => {
             gameTimeSec,
             cs: Number(me.scores?.creepScore || 0)
           }),
-          tabGold: computeTabGoldDiff({ allPlayers, activePlayer: ap, gameTimeSec }),
+          tabGold: computeTabGoldDiff({ allPlayers, activePlayer: ap, itemCatalog: catalog.items }),
           skillPlan: computeSkillLevelUpPlan({
             championName: me.championName || 'Yasuo',
             enemyLaner: effectiveEnemyLaner,

@@ -225,42 +225,30 @@ export function computeSkillLevelUpPlan({
   };
 }
 
-// Estimate gold earned + visible inventory gold for Blitz-style TAB comparison
-function estimatePlayerGold(player, gameTimeSec, isActivePlayer = false, activeCurrentGold = 0) {
+// Pure Inventory Item Gold Sum (exact total item gold from Data Dragon, matching Blitz TAB overlay)
+function calcInventoryGold(player, itemCatalog = {}) {
   const rawItems = player?.items;
   const items = Array.isArray(rawItems)
     ? rawItems
     : (rawItems && typeof rawItems === 'object' ? Object.values(rawItems) : []);
-  const itemGold = items.reduce((acc, it) => acc + (Number(it?.price || 0) * Math.max(1, Number(it?.count || 1))), 0);
-  const cs = Number(player?.scores?.creepScore || 0);
-  const kills = Number(player?.scores?.kills || 0);
-  const assists = Number(player?.scores?.assists || 0);
 
-  // Passive gold starts at 1:50 (110s) at ~2.04G/s after 500G starter
-  const passiveGold = gameTimeSec > 110 ? Math.round((gameTimeSec - 110) * 2.04) : 0;
-  const estEarned = Math.round(500 + passiveGold + cs * 20.5 + kills * 300 + assists * 150);
-
-  if (isActivePlayer) {
-    // For the active player, we know exact unspent currentGold + itemGold!
-    const exactKnown = Math.round(itemGold + Number(activeCurrentGold || 0));
-    return {
-      totalGold: Math.max(exactKnown, estEarned),
-      itemGold,
-      cs,
-      kills,
-      deaths: Number(player?.scores?.deaths || 0),
-      assists
-    };
+  let itemGold = 0;
+  for (const it of items) {
+    const id = String(it?.itemID ?? it?.id ?? '');
+    const count = Math.max(1, Number(it?.count || 1));
+    // Data Dragon gold.total has the full item value (whereas liveclientdata item.price is often base/combine cost)
+    const ddTotal = itemCatalog?.[id]?.gold;
+    const unitGold = typeof ddTotal === 'number' ? ddTotal : Number(it?.price || 0);
+    itemGold += unitGold * count;
   }
 
-  // For enemies, Riot hides unspent gold, so combine estimated earned gold with visible item gold floor
   return {
-    totalGold: Math.max(estEarned, itemGold + 120),
-    itemGold,
-    cs,
-    kills,
+    totalGold: Math.round(itemGold),
+    itemGold: Math.round(itemGold),
+    cs: Number(player?.scores?.creepScore || 0),
+    kills: Number(player?.scores?.kills || 0),
     deaths: Number(player?.scores?.deaths || 0),
-    assists
+    assists: Number(player?.scores?.assists || 0)
   };
 }
 
@@ -274,7 +262,7 @@ function normPosTag(pos = '') {
   return '';
 }
 
-export function computeTabGoldDiff({ allPlayers = [], activePlayer = null, gameTimeSec = 0 }) {
+export function computeTabGoldDiff({ allPlayers = [], activePlayer = null, itemCatalog = {} }) {
   if (!allPlayers.length) return null;
   const apName = activePlayer?.summonerName || '';
   const apRiotId = activePlayer?.riotId || '';
@@ -285,7 +273,7 @@ export function computeTabGoldDiff({ allPlayers = [], activePlayer = null, gameT
   const allies = allPlayers.filter(p => p.team === myTeam);
   const enemies = allPlayers.filter(p => p.team !== myTeam);
 
-  const statsOf = p => estimatePlayerGold(p, gameTimeSec, p === me, p === me ? (activePlayer?.currentGold || 0) : 0);
+  const statsOf = p => calcInventoryGold(p, itemCatalog);
   const myTeamGold = Math.round(allies.reduce((s, p) => s + statsOf(p).totalGold, 0));
   const enemyTeamGold = Math.round(enemies.reduce((s, p) => s + statsOf(p).totalGold, 0));
   const teamGoldDiff = myTeamGold - enemyTeamGold;
@@ -324,7 +312,7 @@ export function computeTabGoldDiff({ allPlayers = [], activePlayer = null, gameT
       enemyGold: eGold,
       diff,
       absDiff: Math.abs(diff),
-      direction: diff >= 0 ? 'me' : 'enemy',
+      direction: diff > 0 ? 'me' : diff < 0 ? 'enemy' : 'even',
       hasBoth: Boolean(a && e)
     };
   }).filter(Boolean);
@@ -345,7 +333,7 @@ export function computeTabGoldDiff({ allPlayers = [], activePlayer = null, gameT
       enemyTeamGold: 0,
       teamGoldDiff: myTeamGold,
       teamAbsDiff: myTeamGold,
-      teamDirection: 'me',
+      teamDirection: myTeamGold > 0 ? 'me' : 'even',
       rows,
       myScoreLine: `${meStats.kills}/${meStats.deaths}/${meStats.assists} · ${meStats.cs} CS`,
       enemyScoreLine: 'Modo Práctica'
@@ -366,13 +354,13 @@ export function computeTabGoldDiff({ allPlayers = [], activePlayer = null, gameT
     enemyGold: enemyStats.totalGold,
     goldDiff,
     absDiff: Math.abs(goldDiff),
-    direction: goldDiff >= 0 ? 'me' : 'enemy',
+    direction: goldDiff > 0 ? 'me' : goldDiff < 0 ? 'enemy' : 'even',
     itemGoldDiff,
     myTeamGold,
     enemyTeamGold,
     teamGoldDiff,
     teamAbsDiff: Math.abs(teamGoldDiff),
-    teamDirection: teamGoldDiff >= 0 ? 'me' : 'enemy',
+    teamDirection: teamGoldDiff > 0 ? 'me' : teamGoldDiff < 0 ? 'enemy' : 'even',
     rows,
     myScoreLine: `${myStats.kills}/${myStats.deaths}/${myStats.assists} · ${myStats.cs} CS`,
     enemyScoreLine: `${enemyStats.kills}/${enemyStats.deaths}/${enemyStats.assists} · ${enemyStats.cs} CS`

@@ -39,19 +39,20 @@ const DEFAULT_OVERLAY_CONFIG = {
   showSkillHighlight: true,
   showJungleWard: true,
   opacity: 0.95,
-  csX: 1470,
-  csY: 8,
+  csX: 1550,
+  csY: 31,
   wardX: null,
   wardY: 52,
-  tabTopPx: 196,
+  tabTopPx: 218,
   tabOffsetX: 0,
   tabOffsetY: 0,
-  tabFirstRowOffsetPx: 74,
-  tabRowHeightPx: 56,
+  tabFirstRowOffsetPx: 92,
+  tabRowHeightPx: 72,
+  tabScaleFactor: 1.0,
   skillBarBottomPx: 40,
-  skillBarOffsetX: -12,
-  skillBarOffsetY: 0,
-  skillBarScale: 0.78
+  skillBarOffsetX: -68,
+  skillBarOffsetY: 8,
+  skillBarScale: 1.0
 };
 let overlayConfig = { ...DEFAULT_OVERLAY_CONFIG };
 
@@ -65,6 +66,12 @@ function loadOverlayConfig() {
     if (fs.existsSync(file)) {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
       overlayConfig = { ...DEFAULT_OVERLAY_CONFIG, ...parsed };
+      // Upgrade old misaligned TAB row defaults while keeping user's CS & Skill positions
+      if (parsed.tabTopPx === 196 && parsed.tabFirstRowOffsetPx === 74 && parsed.tabRowHeightPx === 56) {
+        overlayConfig.tabTopPx = 218;
+        overlayConfig.tabFirstRowOffsetPx = 92;
+        overlayConfig.tabRowHeightPx = 72;
+      }
     }
   } catch { /* ignore */ }
   return overlayConfig;

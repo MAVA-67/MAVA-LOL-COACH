@@ -240,7 +240,7 @@ export async function getDDragonCatalog() {
 
     const items = {};
     for (const [id, itEn] of Object.entries(itemEnRes.data || {})) {
-      if (id.length === 4 || ['667666', '663146'].includes(id)) {
+      if (id.length === 4 || ['667666', '663146'].includes(id) || (itEn.gold?.total > 0)) {
         const itEs = itemEsRes.data?.[id];
         items[id] = {
           id,

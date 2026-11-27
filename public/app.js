@@ -2497,19 +2497,20 @@ const overlayUiState = {
     showSkillHighlight: true,
     showJungleWard: true,
     opacity: 0.95,
-    csX: 1470,
-    csY: 8,
+    csX: 1550,
+    csY: 31,
     wardX: null,
     wardY: 52,
-    tabTopPx: 196,
+    tabTopPx: 218,
     tabOffsetX: 0,
     tabOffsetY: 0,
-    tabFirstRowOffsetPx: 74,
-    tabRowHeightPx: 56,
+    tabFirstRowOffsetPx: 92,
+    tabRowHeightPx: 72,
+    tabScaleFactor: 1.0,
     skillBarBottomPx: 40,
-    skillBarOffsetX: -12,
-    skillBarOffsetY: 0,
-    skillBarScale: 0.78
+    skillBarOffsetX: -68,
+    skillBarOffsetY: 8,
+    skillBarScale: 1.0
   },
   screenPreview: false,
   editMode: false
@@ -2528,22 +2529,26 @@ function syncOverlayControlsFromConfig() {
   setChk('ovSkillCheck', cfg.showSkillHighlight);
   setChk('ovWardCheck', cfg.showJungleWard);
 
-  setVal('ovCsXRange', cfg.csX ?? 1470);
-  setVal('ovCsYRange', cfg.csY ?? 8);
-  setVal('ovTabTopRange', cfg.tabTopPx ?? 196);
-  setVal('ovTabRowRange', cfg.tabRowHeightPx ?? 56);
+  setVal('ovCsXRange', cfg.csX ?? 1550);
+  setVal('ovCsYRange', cfg.csY ?? 31);
+  setVal('ovTabTopRange', cfg.tabTopPx ?? 218);
+  setVal('ovTabRow1Range', cfg.tabFirstRowOffsetPx ?? 92);
+  setVal('ovTabRowRange', cfg.tabRowHeightPx ?? 72);
+  setVal('ovTabScaleRange', cfg.tabScaleFactor ?? 1.0);
   setVal('ovSkillBottomRange', cfg.skillBarBottomPx ?? 40);
-  setVal('ovSkillOffXRange', cfg.skillBarOffsetX ?? -12);
-  setVal('ovSkillScaleRange', cfg.skillBarScale ?? 0.78);
+  setVal('ovSkillOffXRange', cfg.skillBarOffsetX ?? -68);
+  setVal('ovSkillScaleRange', cfg.skillBarScale ?? 1.0);
   setVal('ovOpacityRange', cfg.opacity ?? 0.95);
 
-  setTxt('ovCsXLbl', `${cfg.csX ?? 1470}px`);
-  setTxt('ovCsYLbl', `${cfg.csY ?? 8}px`);
-  setTxt('ovTabTopLbl', `${cfg.tabTopPx ?? 196}px`);
-  setTxt('ovTabRowLbl', `${cfg.tabRowHeightPx ?? 56}px`);
+  setTxt('ovCsXLbl', `${cfg.csX ?? 1550}px`);
+  setTxt('ovCsYLbl', `${cfg.csY ?? 31}px`);
+  setTxt('ovTabTopLbl', `${cfg.tabTopPx ?? 218}px`);
+  setTxt('ovTabRow1Lbl', `${cfg.tabFirstRowOffsetPx ?? 92}px`);
+  setTxt('ovTabRowLbl', `${cfg.tabRowHeightPx ?? 72}px`);
+  setTxt('ovTabScaleLbl', `${Number(cfg.tabScaleFactor ?? 1.0).toFixed(2)}×`);
   setTxt('ovSkillBottomLbl', `${cfg.skillBarBottomPx ?? 40}px`);
-  setTxt('ovSkillOffXLbl', `${cfg.skillBarOffsetX ?? -12}px`);
-  setTxt('ovSkillScaleLbl', `${Number(cfg.skillBarScale ?? 0.78).toFixed(2)}×`);
+  setTxt('ovSkillOffXLbl', `${cfg.skillBarOffsetX ?? -68}px`);
+  setTxt('ovSkillScaleLbl', `${Number(cfg.skillBarScale ?? 1.0).toFixed(2)}×`);
   setTxt('ovOpacityLbl', `${Math.round(Number(cfg.opacity ?? 0.95) * 100)}%`);
 }
 
@@ -2726,7 +2731,9 @@ async function initOverlaysTab() {
   document.getElementById('ovCsXRange')?.addEventListener('input', e => pushOverlayConfig({ csX: Number(e.target.value) }));
   document.getElementById('ovCsYRange')?.addEventListener('input', e => pushOverlayConfig({ csY: Number(e.target.value) }));
   document.getElementById('ovTabTopRange')?.addEventListener('input', e => pushOverlayConfig({ tabTopPx: Number(e.target.value) }));
+  document.getElementById('ovTabRow1Range')?.addEventListener('input', e => pushOverlayConfig({ tabFirstRowOffsetPx: Number(e.target.value) }));
   document.getElementById('ovTabRowRange')?.addEventListener('input', e => pushOverlayConfig({ tabRowHeightPx: Number(e.target.value) }));
+  document.getElementById('ovTabScaleRange')?.addEventListener('input', e => pushOverlayConfig({ tabScaleFactor: Number(e.target.value) }));
   document.getElementById('ovSkillBottomRange')?.addEventListener('input', e => pushOverlayConfig({ skillBarBottomPx: Number(e.target.value) }));
   document.getElementById('ovSkillOffXRange')?.addEventListener('input', e => pushOverlayConfig({ skillBarOffsetX: Number(e.target.value) }));
   document.getElementById('ovSkillScaleRange')?.addEventListener('input', e => pushOverlayConfig({ skillBarScale: Number(e.target.value) }));
@@ -2754,18 +2761,20 @@ async function initOverlaysTab() {
   document.getElementById('ovResetPosBtn')?.addEventListener('click', () => {
     pushOverlayConfig({
       autoHudSync: true,
-      csX: 1470,
-      csY: 8,
+      csX: 1550,
+      csY: 31,
       wardX: null,
       wardY: 52,
-      tabTopPx: 196,
+      tabTopPx: 218,
       tabOffsetX: 0,
       tabOffsetY: 0,
-      tabRowHeightPx: 56,
+      tabFirstRowOffsetPx: 92,
+      tabRowHeightPx: 72,
+      tabScaleFactor: 1.0,
       skillBarBottomPx: 40,
-      skillBarOffsetX: -12,
-      skillBarOffsetY: 0,
-      skillBarScale: 0.78
+      skillBarOffsetX: -68,
+      skillBarOffsetY: 8,
+      skillBarScale: 1.0
     });
   });
 
