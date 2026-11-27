@@ -252,18 +252,35 @@ export async function getLiveClientSnapshot(catalog) {
 
       const gameTimeSec = liveData.gameData?.gameTime || 0;
       const myCs = meRow.scores?.creepScore || 0;
+      const myPos = normalizePosition(meRow.position) || 'MID';
+      const enemyJunglerRow = allPlayers.find(p =>
+        p.team !== myTeamTag &&
+        (normalizePosition(p.position) === 'JGL' ||
+          /smite|aplastar/i.test(p.summonerSpells?.summonerSpellOne?.displayName || '') ||
+          /smite|aplastar/i.test(p.summonerSpells?.summonerSpellTwo?.displayName || ''))
+      );
+      const directEnemyRow = enemies.find(e => e.position === myPos) || enemies[0] || null;
+
       inGame = {
         gameTimeSec,
         gameTimeFormatted: `${Math.floor(gameTimeSec / 60)}:${String(Math.floor(gameTimeSec % 60)).padStart(2, '0')}`,
         championName: meRow.championName || '',
+        position: myPos,
         level: ap.level || meRow.level || 1,
+        abilities: ap.abilities || null,
         currentGold: Math.round(ap.currentGold || 0),
         kills: meRow.scores?.kills || 0,
         deaths: meRow.scores?.deaths || 0,
         assists: meRow.scores?.assists || 0,
         cs: myCs,
+        wardScore: Number(meRow.scores?.wardScore || 0),
         csPerMin: gameTimeSec > 60 ? Number((myCs / (gameTimeSec / 60)).toFixed(2)) : 0,
-        myItems: (meRow.items || []).map(it => ({ id: it.itemID, name: it.displayName })),
+        myItems: (meRow.items || []).map(it => ({ id: it.itemID, name: it.displayName, price: it.price, count: it.count || 1 })),
+        enemyLanerName: directEnemyRow?.championName || '',
+        enemyJunglerName: enemyJunglerRow?.championName || '',
+        rawActivePlayer: ap,
+        rawAllPlayers: allPlayers,
+        rawEvents: liveData.events?.Events || [],
         enemies
       };
     }

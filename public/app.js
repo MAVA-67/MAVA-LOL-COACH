@@ -151,8 +151,9 @@ async function init() {
     console.error('Error loading static data:', err);
   }
 
-  await loadSummonerData(false);
+    await loadSummonerData(false);
   await runLiveDraftEvaluation();
+  initOverlaysTab();
   pollLiveLolClient();
   setInterval(pollLiveLolClient, 2500);
 }
@@ -1328,6 +1329,8 @@ function switchTab(tabId) {
   if (tabId === 'builds' && state.staticData) {
     const champ = state.staticData.championsMath[state.selectedMathChamp];
     setTimeout(() => { drawAsThresholdChart(champ); drawScalingCurveChart(champ); }, 30);
+  } else if (tabId === 'overlays') {
+    refreshOverlaysPreview();
   }
   if (tabId === 'kpis' && state.summonerBundle?.recentMatches?.length) {
     setTimeout(() => drawMatchTimeline(state.summonerBundle.recentMatches[state.selectedTimelineMatchIdx] || state.summonerBundle.recentMatches[0]), 30);
@@ -2478,6 +2481,227 @@ function bindLiveDraftEvents() {
       applyWinState(st);
     });
   }
+}
+
+// ==================== TAB: IN-GAME OVERLAYS (ITERO / BLITZ) ====================
+const overlayUiState = {
+  config: {
+    enabled: true,
+    showTabGold: true,
+    showCsBenchmark: true,
+    showSkillHighlight: true,
+    showJungleWard: true,
+    opacity: 0.94,
+    skillBarBottomPx: 118,
+    skillBarScale: 1.0,
+    csAnchor: 'top-right'
+  },
+  screenPreview: false
+};
+
+function syncOverlayControlsFromConfig() {
+  const cfg = overlayUiState.config;
+  const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+  setChk('ovEnabledCheck', cfg.enabled);
+  setChk('ovTabGoldCheck', cfg.showTabGold);
+  setChk('ovCsBenchCheck', cfg.showCsBenchmark);
+  setChk('ovSkillCheck', cfg.showSkillHighlight);
+  setChk('ovWardCheck', cfg.showJungleWard);
+
+  const bEl = document.getElementById('ovSkillBottomRange');
+  const sEl = document.getElementById('ovSkillScaleRange');
+  const oEl = document.getElementById('ovOpacityRange');
+  const aEl = document.getElementById('ovCsAnchorSelect');
+  if (bEl) bEl.value = cfg.skillBarBottomPx ?? 118;
+  if (sEl) sEl.value = cfg.skillBarScale ?? 1.0;
+  if (oEl) oEl.value = cfg.opacity ?? 0.94;
+  if (aEl) aEl.value = cfg.csAnchor || 'top-right';
+
+  const bLbl = document.getElementById('ovSkillBottomLbl');
+  const sLbl = document.getElementById('ovSkillScaleLbl');
+  const oLbl = document.getElementById('ovOpacityLbl');
+  if (bLbl) bLbl.textContent = `${cfg.skillBarBottomPx ?? 118}px`;
+  if (sLbl) sLbl.textContent = `${Number(cfg.skillBarScale ?? 1.0).toFixed(2)}×`;
+  if (oLbl) oLbl.textContent = `${Math.round(Number(cfg.opacity ?? 0.94) * 100)}%`;
+}
+
+async function pushOverlayConfig(patch) {
+  overlayUiState.config = { ...overlayUiState.config, ...patch };
+  syncOverlayControlsFromConfig();
+  if (window.mavaDesktop?.setOverlayConfig) {
+    try {
+      overlayUiState.config = await window.mavaDesktop.setOverlayConfig(overlayUiState.config);
+    } catch { /* ignore */ }
+  }
+  refreshOverlaysPreview();
+}
+
+function getSpentForSimLevel(champ, enemy, lvl) {
+  const levelNum = Number(lvl || 3);
+  if (levelNum <= 1) return { Q: 0, W: 0, E: 0, R: 0 };
+  if (levelNum === 2) return ['Lux', 'Syndra', 'Orianna'].includes(enemy) && champ === 'Yasuo' ? { Q: 0, W: 0, E: 1, R: 0 } : { Q: 1, W: 0, E: 0, R: 0 };
+  if (levelNum === 3) return { Q: 1, W: 0, E: 1, R: 0 };
+  if (levelNum === 4) return { Q: 2, W: 0, E: 1, R: 0 };
+  return { Q: 3, W: 1, E: 1, R: 0 };
+}
+
+async function refreshOverlaysPreview() {
+  const champ = document.getElementById('ovSimChamp')?.value || 'Yasuo';
+  const enemy = document.getElementById('ovSimEnemy')?.value || 'Jax';
+  const lvl = Number(document.getElementById('ovSimLevel')?.value || 3);
+  const timeSec = Number(document.getElementById('ovSimTime')?.value || 185);
+  const goldDiff = Number(document.getElementById('ovSimGoldRange')?.value || 620);
+  const cs = Number(document.getElementById('ovSimCsRange')?.value || 24);
+  const tabHeld = Boolean(document.getElementById('ovSimTabCheck')?.checked);
+
+  const gLbl = document.getElementById('ovSimGoldLbl');
+  const cLbl = document.getElementById('ovSimCsLbl');
+  if (gLbl) gLbl.textContent = `${goldDiff >= 0 ? '+' : ''}${goldDiff}G`;
+  if (cLbl) cLbl.textContent = `${cs} CS`;
+
+  try {
+    await fetch('/api/overlays/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        active: overlayUiState.screenPreview,
+        tabHeld,
+        championName: champ,
+        enemyLaner: enemy,
+        position: 'MID',
+        gameTimeSec: timeSec,
+        cs,
+        level: lvl,
+        spent: getSpentForSimLevel(champ, enemy, lvl),
+        goldDiff,
+        wardScore: 0,
+        enemyJunglerName: 'LeeSin'
+      })
+    });
+    const st = await fetch('/api/overlays/state').then(r => r.json());
+    renderInlineOverlayStage(st, tabHeld);
+  } catch { /* ignore */ }
+}
+
+function renderInlineOverlayStage(st, tabHeld) {
+  const box = document.getElementById('ovInlinePreviewBox');
+  const strip = document.getElementById('ovSkillPlanStrip');
+  if (!box || !st) return;
+
+  const cfg = overlayUiState.config;
+  const cs = st.csBenchmark;
+  const g = st.tabGold;
+  const sp = st.skillPlan;
+  const w = st.wardAdvisor;
+
+  const csDiffTxt = cs ? (cs.csDiff >= 0 ? `+${cs.csDiff}` : `${cs.csDiff}`) : '';
+  const ahead = g?.direction === 'me';
+
+  box.innerHTML = `
+    <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap;">
+      <div>
+        ${cfg.showJungleWard && w?.active ? `
+          <div style="padding: 5px 10px; border-radius: 8px; background: rgba(245, 158, 11, 0.16); border: 1px solid #f59e0b; font-size: 0.74rem; font-weight: 700; color: #fde68a;">
+            ${esc(w.title)}
+          </div>
+        ` : `<span class="badge badge-cyan mono">${esc(w?.title || 'Sin alerta ward ahora')}</span>`}
+      </div>
+
+      ${cfg.showCsBenchmark && cs ? `
+        <div style="padding: 4px 9px; border-radius: 7px; background: rgba(6, 9, 18, 0.86); border: 1px solid ${cs.status === 'ahead' ? '#34d399' : cs.status === 'behind' ? '#fb7185' : '#38bdf8'}; font-size: 0.74rem;" class="mono">
+          <strong style="color: var(--cyan);">${esc(cs.benchmarkLabel)}</strong> · ${cs.myCsPerMin.toFixed(1)}/m (${csDiffTxt} CS)
+        </div>
+      ` : ''}
+    </div>
+
+    ${cfg.showTabGold && (tabHeld || st.previewTabHeld) && g ? `
+      <div style="align-self: center; min-width: 280px; padding: 7px 12px; border-radius: 9px; background: rgba(6, 9, 18, 0.92); border: 1.5px solid ${ahead ? '#34d399' : '#ef4444'}; display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+        <span style="font-size: 0.74rem; font-weight: 800; color: var(--cyan);">${esc(g.myChampion)}</span>
+        <span class="mono" style="font-size: 0.9rem; font-weight: 900; padding: 2px 10px; border-radius: 99px; background: ${ahead ? 'rgba(52,211,153,0.18)' : 'rgba(239,68,68,0.2)'}; color: ${ahead ? '#34d399' : '#fca5a5'};">
+          ${ahead ? `◀ +${g.absDiff}G` : `-${g.absDiff}G ▶`}
+        </span>
+        <span style="font-size: 0.74rem; font-weight: 800; color: var(--crimson);">${esc(g.enemyChampion)}</span>
+      </div>
+    ` : `<div style="text-align: center; font-size: 0.72rem; color: var(--text-dim);">Pulsa «Simular tecla TAB» para previsualizar el oro vs rival</div>`}
+
+    ${cfg.showSkillHighlight && sp ? `
+      <div style="align-self: center; display: flex; flex-direction: column; align-items: center; gap: 5px;">
+        <div style="font-size: 0.7rem; font-weight: 800; padding: 2px 8px; border-radius: 5px; background: rgba(127, 29, 29, 0.9); border: 1px solid #ef4444; color: #fee2e2;">
+          ${esc(sp.pointReason)}
+        </div>
+        <div style="display: flex; gap: 6px;">
+          ${['Q', 'W', 'E', 'R'].map(k => {
+            const isRed = sp.recommendedKey === k;
+            return `
+              <div class="mono" style="width: 38px; height: 38px; border-radius: 7px; display: flex; flex-direction: column; align-items: center; justify-content: center; font-weight: 800; font-size: 0.8rem; border: ${isRed ? '2px solid #ef4444' : '1px solid var(--border)'}; background: ${isRed ? 'rgba(239,68,68,0.36)' : 'rgba(6,9,18,0.6)'}; color: ${isRed ? '#fff' : 'var(--text-muted)'};">
+                ${isRed ? '<span style="font-size: 8px; color: #fecaca;">▲</span>' : ''}
+                <span>${k}</span>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    ` : ''}
+  `;
+
+  if (strip && sp?.order18) {
+    strip.innerHTML = `
+      <div style="font-size: 0.74rem; font-weight: 700; color: ${sp.wallSkippedLv3 ? 'var(--gold)' : 'var(--cyan)'}; margin-bottom: 5px;">
+        ${esc(sp.earlyRuleSummary)}
+      </div>
+      <div class="ov-skill-seq mono">
+        ${sp.order18.map((k, idx) => `
+          <div class="ov-seq-cell key-${k} ${idx === sp.totalSpent ? 'next-red' : ''}" title="Nivel ${idx + 1}: ${k}">
+            <div style="font-size: 8px; opacity: 0.65;">${idx + 1}</div>
+            <div>${k}</div>
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }
+}
+
+async function initOverlaysTab() {
+  if (window.mavaDesktop?.getOverlayConfig) {
+    try {
+      overlayUiState.config = await window.mavaDesktop.getOverlayConfig();
+    } catch { /* ignore */ }
+  }
+  if (window.mavaDesktop?.onOverlayConfigChange) {
+    window.mavaDesktop.onOverlayConfigChange(cfg => {
+      overlayUiState.config = cfg;
+      syncOverlayControlsFromConfig();
+    });
+  }
+  syncOverlayControlsFromConfig();
+
+  document.getElementById('ovEnabledCheck')?.addEventListener('change', e => pushOverlayConfig({ enabled: e.target.checked }));
+  document.getElementById('ovTabGoldCheck')?.addEventListener('change', e => pushOverlayConfig({ showTabGold: e.target.checked }));
+  document.getElementById('ovCsBenchCheck')?.addEventListener('change', e => pushOverlayConfig({ showCsBenchmark: e.target.checked }));
+  document.getElementById('ovSkillCheck')?.addEventListener('change', e => pushOverlayConfig({ showSkillHighlight: e.target.checked }));
+  document.getElementById('ovWardCheck')?.addEventListener('change', e => pushOverlayConfig({ showJungleWard: e.target.checked }));
+  document.getElementById('ovCsAnchorSelect')?.addEventListener('change', e => pushOverlayConfig({ csAnchor: e.target.value }));
+
+  document.getElementById('ovSkillBottomRange')?.addEventListener('input', e => pushOverlayConfig({ skillBarBottomPx: Number(e.target.value) }));
+  document.getElementById('ovSkillScaleRange')?.addEventListener('input', e => pushOverlayConfig({ skillBarScale: Number(e.target.value) }));
+  document.getElementById('ovOpacityRange')?.addEventListener('input', e => pushOverlayConfig({ opacity: Number(e.target.value) }));
+
+  ['ovSimChamp', 'ovSimEnemy', 'ovSimLevel', 'ovSimTime', 'ovSimGoldRange', 'ovSimCsRange', 'ovSimTabCheck'].forEach(id => {
+    document.getElementById(id)?.addEventListener('input', refreshOverlaysPreview);
+    document.getElementById(id)?.addEventListener('change', refreshOverlaysPreview);
+  });
+
+  const screenBtn = document.getElementById('ovScreenPreviewBtn');
+  screenBtn?.addEventListener('click', () => {
+    overlayUiState.screenPreview = !overlayUiState.screenPreview;
+    screenBtn.textContent = overlayUiState.screenPreview
+      ? '👁 Proyectar en Pantalla: ON (Pulsa para ocultar)'
+      : '👁 Proyectar en Pantalla: OFF';
+    screenBtn.classList.toggle('btn-emerald', overlayUiState.screenPreview);
+    refreshOverlaysPreview();
+  });
+
+  refreshOverlaysPreview();
 }
 
 init();

@@ -8,5 +8,10 @@ contextBridge.exposeInMainWorld('mavaDesktop', {
   getState: () => ipcRenderer.invoke('win:get-state'),
   onStateChange: callback => {
     ipcRenderer.on('win:state-changed', (_event, data) => callback(data));
+  },
+  getOverlayConfig: () => ipcRenderer.invoke('overlay:get-config'),
+  setOverlayConfig: cfg => ipcRenderer.invoke('overlay:set-config', cfg),
+  onOverlayConfigChange: callback => {
+    ipcRenderer.on('overlay:config-changed', (_event, data) => callback(data));
   }
 });

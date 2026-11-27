@@ -6,8 +6,32 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getSummonerBundle, getMatchDetail, getChampionMeta, getDDragonCatalog } from './src/opggClient.mjs';
 import { ITEMS_DB, CHAMPIONS_MATH, TACTICAL_PLAYBOOK, ENEMY_ARCHETYPES } from './src/lolMathData.mjs';
 import { getCoachConfig, setCoachConfig, askGeminiCoach } from './src/geminiCoach.mjs';
-import { getLiveClientSnapshot, importBuildToLolClient, importRunesToLolClient, applySummonerSpellsInChampSelect } from './src/lcuBridge.mjs';
+import { getLiveClientSnapshot, fetchLiveInGameData, importBuildToLolClient, importRunesToLolClient, applySummonerSpellsInChampSelect } from './src/lcuBridge.mjs';
 import { evaluateLiveDraft } from './src/liveDraftEngine.mjs';
+import { computeDiamondCsBenchmark, computeSkillLevelUpPlan, computeTabGoldDiff, computeJungleWardAdvisor } from './src/overlayEngine.mjs';
+
+const overlayStateTracker = {
+  lastGameTimeSec: 0,
+  lastWindowNum: 0,
+  wardScoreAtWindowStart: null,
+  lastJunglerSeenAtSec: null,
+  lastEnemyLaner: '',
+  lastEnemies: [],
+  preview: {
+    active: false,
+    tabHeld: false,
+    championName: 'Yasuo',
+    enemyLaner: 'Jax',
+    position: 'MID',
+    gameTimeSec: 185,
+    cs: 24,
+    level: 3,
+    spent: { Q: 1, W: 0, E: 1, R: 0 },
+    goldDiff: 620,
+    wardScore: 0,
+    enemyJunglerName: 'LeeSin'
+  }
+};
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -164,6 +188,12 @@ const server = http.createServer(async (req, res) => {
 
       let evaluation = null;
       if (snapshot.champSelect) {
+        const myPos = snapshot.champSelect.myPosition || 'MID';
+        const csLaner = (snapshot.champSelect.theirTeam || []).find(e => e.role === myPos && e.name);
+        if (csLaner?.name) overlayStateTracker.lastEnemyLaner = csLaner.name;
+        if ((snapshot.champSelect.theirTeam || []).some(e => e.name)) {
+          overlayStateTracker.lastEnemies = snapshot.champSelect.theirTeam.filter(e => e.name);
+        }
         evaluation = evaluateLiveDraft({
           position: snapshot.champSelect.myPosition || 'MID',
           isBlindPick: snapshot.champSelect.isBlindPick,
@@ -207,7 +237,168 @@ const server = http.createServer(async (req, res) => {
         });
       }
 
+      if (snapshot.inGame) {
+        delete snapshot.inGame.rawActivePlayer;
+        delete snapshot.inGame.rawAllPlayers;
+        delete snapshot.inGame.rawEvents;
+      }
+
       return sendJson(res, 200, { client: snapshot, evaluation });
+    }
+
+    // API: Real-Time Overlays State (Port 2999 Live Game + Preview Simulator)
+    if (req.method === 'GET' && pathname === '/api/overlays/state') {
+      const liveData = await fetchLiveInGameData(800);
+      if (liveData && liveData.activePlayer && Array.isArray(liveData.allPlayers)) {
+        const ap = liveData.activePlayer;
+        const allPlayers = liveData.allPlayers;
+        const me = allPlayers.find(p => p.riotId === ap.riotId || p.summonerName === ap.summonerName) || allPlayers[0] || {};
+        const myTeam = me.team || 'ORDER';
+        const enemies = allPlayers.filter(p => p.team !== myTeam);
+        const myPos = String(me.position || overlayStateTracker.preview.position || 'MID').toUpperCase();
+        const normPos = myPos === 'MIDDLE' ? 'MID' : myPos === 'BOTTOM' ? 'ADC' : myPos === 'UTILITY' ? 'SUP' : myPos === 'JUNGLE' ? 'JGL' : myPos;
+        const directEnemy = enemies.find(e => {
+          const ep = String(e.position || '').toUpperCase();
+          return (ep === 'MIDDLE' ? 'MID' : ep === 'BOTTOM' ? 'ADC' : ep === 'UTILITY' ? 'SUP' : ep === 'JUNGLE' ? 'JGL' : ep) === normPos;
+        }) || enemies[0];
+
+        const enemyJungler = enemies.find(e =>
+          String(e.position || '').toUpperCase() === 'JUNGLE' ||
+          /smite|aplastar/i.test(e.summonerSpells?.summonerSpellOne?.displayName || '') ||
+          /smite|aplastar/i.test(e.summonerSpells?.summonerSpellTwo?.displayName || '')
+        );
+
+        const gameTimeSec = Number(liveData.gameData?.gameTime || 0);
+        if (gameTimeSec < overlayStateTracker.lastGameTimeSec - 15) {
+          overlayStateTracker.lastWindowNum = 0;
+          overlayStateTracker.wardScoreAtWindowStart = null;
+          overlayStateTracker.lastJunglerSeenAtSec = null;
+        }
+        overlayStateTracker.lastGameTimeSec = gameTimeSec;
+
+        const myWardScore = Number(me.scores?.wardScore || 0);
+        const jgName = enemyJungler?.championName || '';
+        const events = liveData.events?.Events || [];
+        for (const ev of events) {
+          if (jgName && (ev.KillerName === enemyJungler?.summonerName || (ev.Assisters || []).includes(enemyJungler?.summonerName))) {
+            if (typeof ev.EventTime === 'number' && (overlayStateTracker.lastJunglerSeenAtSec === null || ev.EventTime > overlayStateTracker.lastJunglerSeenAtSec)) {
+              overlayStateTracker.lastJunglerSeenAtSec = ev.EventTime;
+            }
+          }
+        }
+
+        const preWard = computeJungleWardAdvisor({
+          gameTimeSec,
+          myWardScore,
+          enemyJunglerName: jgName,
+          junglerRecentlySeenAtSec: overlayStateTracker.lastJunglerSeenAtSec,
+          wardScoreAtWindowStart: overlayStateTracker.wardScoreAtWindowStart
+        });
+        if (preWard.windowStart && preWard.rotationNum !== overlayStateTracker.lastWindowNum) {
+          overlayStateTracker.lastWindowNum = preWard.rotationNum;
+          overlayStateTracker.wardScoreAtWindowStart = myWardScore;
+        }
+
+        const ward = computeJungleWardAdvisor({
+          gameTimeSec,
+          myWardScore,
+          enemyJunglerName: jgName,
+          junglerRecentlySeenAtSec: overlayStateTracker.lastJunglerSeenAtSec,
+          wardScoreAtWindowStart: overlayStateTracker.wardScoreAtWindowStart
+        });
+
+        const effectiveEnemyLaner = directEnemy?.championName || overlayStateTracker.lastEnemyLaner || overlayStateTracker.preview.enemyLaner || '';
+        const effectiveEnemies = enemies.length ? enemies : overlayStateTracker.lastEnemies;
+
+        return sendJson(res, 200, {
+          inGame: true,
+          isPreview: false,
+          previewTabHeld: false,
+          gameTimeSec,
+          championName: me.championName || 'Yasuo',
+          enemyLaner: effectiveEnemyLaner,
+          csBenchmark: computeDiamondCsBenchmark({
+            championName: me.championName || 'Yasuo',
+            position: normPos,
+            gameTimeSec,
+            cs: Number(me.scores?.creepScore || 0)
+          }),
+          tabGold: computeTabGoldDiff({ allPlayers, activePlayer: ap, gameTimeSec }),
+          skillPlan: computeSkillLevelUpPlan({
+            championName: me.championName || 'Yasuo',
+            enemyLaner: effectiveEnemyLaner,
+            enemies: effectiveEnemies,
+            abilities: ap.abilities || null,
+            level: Number(ap.level || me.level || 1)
+          }),
+          wardAdvisor: ward
+        });
+      }
+
+      // Offline / Preview Simulator State
+      const p = overlayStateTracker.preview;
+      const simGoldDiff = Number(p.goldDiff || 0);
+      const simAbilities = {
+        Q: { abilityLevel: Number(p.spent?.Q || 0) },
+        W: { abilityLevel: Number(p.spent?.W || 0) },
+        E: { abilityLevel: Number(p.spent?.E || 0) },
+        R: { abilityLevel: Number(p.spent?.R || 0) }
+      };
+      const simWard = computeJungleWardAdvisor({
+        gameTimeSec: Number(p.gameTimeSec || 0),
+        myWardScore: Number(p.wardScore || 0),
+        enemyJunglerName: p.enemyJunglerName || 'LeeSin',
+        junglerRecentlySeenAtSec: null,
+        wardScoreAtWindowStart: 0
+      });
+
+      return sendJson(res, 200, {
+        inGame: false,
+        isPreview: Boolean(p.active),
+        previewTabHeld: Boolean(p.tabHeld),
+        gameTimeSec: Number(p.gameTimeSec || 0),
+        championName: p.championName || 'Yasuo',
+        enemyLaner: p.enemyLaner || 'Jax',
+        csBenchmark: computeDiamondCsBenchmark({
+          championName: p.championName || 'Yasuo',
+          position: p.position || 'MID',
+          gameTimeSec: Number(p.gameTimeSec || 0),
+          cs: Number(p.cs || 0)
+        }),
+        tabGold: {
+          hasEnemy: true,
+          myChampion: p.championName || 'Yasuo',
+          enemyChampion: p.enemyLaner || 'Jax',
+          myGold: 1650 + Math.max(0, simGoldDiff),
+          enemyGold: 1650 + Math.max(0, -simGoldDiff),
+          goldDiff: simGoldDiff,
+          absDiff: Math.abs(simGoldDiff),
+          direction: simGoldDiff >= 0 ? 'me' : 'enemy',
+          itemGoldDiff: simGoldDiff,
+          teamGoldDiff: simGoldDiff * 2,
+          myScoreLine: `2/0/1 · ${p.cs || 0} CS`,
+          enemyScoreLine: `0/2/0 · ${Math.max(0, (p.cs || 0) - 6)} CS`
+        },
+        skillPlan: computeSkillLevelUpPlan({
+          championName: p.championName || 'Yasuo',
+          enemyLaner: p.enemyLaner || 'Jax',
+          enemies: [{ championName: p.enemyLaner || 'Jax' }],
+          abilities: simAbilities,
+          level: Number(p.level || 3)
+        }),
+        wardAdvisor: simWard
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/overlays/preview') {
+      const body = await readJsonBody(req);
+      overlayStateTracker.preview = {
+        ...overlayStateTracker.preview,
+        ...body,
+        spent: body.spent ? { ...overlayStateTracker.preview.spent, ...body.spent } : overlayStateTracker.preview.spent
+      };
+      if (body.enemyLaner) overlayStateTracker.lastEnemyLaner = body.enemyLaner;
+      return sendJson(res, 200, overlayStateTracker.preview);
     }
 
     // API: Real-Time Draft Iteration & 0-10 Scoring Evaluator

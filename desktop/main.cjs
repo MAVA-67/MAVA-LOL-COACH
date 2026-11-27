@@ -2,6 +2,7 @@
 const { app, BrowserWindow, Tray, Menu, ipcMain, screen, shell, nativeImage } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 
 const PORT = Number(process.env.PORT || 4173);
@@ -15,6 +16,7 @@ if (process.platform === 'win32') {
 }
 
 let mainWindow = null;
+let overlayWindow = null;
 let tray = null;
 let isQuitting = false;
 let minimizeToTray = true;
@@ -22,6 +24,51 @@ let isCompactMode = false;
 let savedFullBounds = { width: 1160, height: 740 };
 let lastLolPhase = 'Offline';
 let saveTimer = null;
+let tabHeldState = false;
+let tabWatcherProc = null;
+let lastOverlayPayload = null;
+
+const DEFAULT_OVERLAY_CONFIG = {
+  enabled: true,
+  showTabGold: true,
+  showCsBenchmark: true,
+  showSkillHighlight: true,
+  showJungleWard: true,
+  opacity: 0.94,
+  skillBarBottomPx: 118,
+  skillBarScale: 1.0,
+  csAnchor: 'top-right'
+};
+let overlayConfig = { ...DEFAULT_OVERLAY_CONFIG };
+
+function getOverlayConfigPath() {
+  return path.join(app.getPath('userData'), 'overlay-config.json');
+}
+
+function loadOverlayConfig() {
+  try {
+    const file = getOverlayConfigPath();
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      overlayConfig = { ...DEFAULT_OVERLAY_CONFIG, ...parsed };
+    }
+  } catch { /* ignore */ }
+  return overlayConfig;
+}
+
+function saveOverlayConfig(next) {
+  overlayConfig = { ...overlayConfig, ...next };
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    fs.writeFileSync(getOverlayConfigPath(), JSON.stringify(overlayConfig, null, 2), 'utf8');
+  } catch { /* ignore */ }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('overlay:config-changed', overlayConfig);
+  }
+  pushOverlayState();
+  rebuildTrayMenu();
+  return overlayConfig;
+}
 
 function getWindowStatePath() {
   return path.join(app.getPath('userData'), 'window-state.json');
@@ -165,6 +212,14 @@ function rebuildTrayMenu() {
       }
     },
     {
+      label: '🎯 Overlays In-Game Activos',
+      type: 'checkbox',
+      checked: overlayConfig.enabled,
+      click: () => {
+        saveOverlayConfig({ enabled: !overlayConfig.enabled });
+      }
+    },
+    {
       label: 'Mantener activo en bandeja al cerrar ventana',
       type: 'checkbox',
       checked: minimizeToTray,
@@ -200,6 +255,132 @@ function setupTray() {
     }
   });
   rebuildTrayMenu();
+}
+
+function pushOverlayState() {
+  if (!overlayWindow || overlayWindow.isDestroyed() || !lastOverlayPayload) return;
+  overlayWindow.webContents.send('overlay:state', {
+    state: lastOverlayPayload,
+    config: overlayConfig,
+    tabHeld: tabHeldState
+  });
+}
+
+function startTabKeyWatcher() {
+  if (process.platform !== 'win32' || tabWatcherProc) return;
+  const psScript = `
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class KeyProbe {
+  [DllImport("user32.dll")]
+  public static extern short GetAsyncKeyState(int vKey);
+}
+"@
+$prev = -1
+while ($true) {
+  $down = (([KeyProbe]::GetAsyncKeyState(0x09) -band 0x8000) -ne 0)
+  $val = if ($down) { 1 } else { 0 }
+  if ($val -ne $prev) {
+    [Console]::Out.WriteLine($val)
+    [Console]::Out.Flush()
+    $prev = $val
+  }
+  Start-Sleep -Milliseconds 55
+}
+`;
+  try {
+    tabWatcherProc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore']
+    });
+    tabWatcherProc.stdout.on('data', chunk => {
+      const lines = String(chunk).trim().split(/\r?\n/);
+      const last = lines[lines.length - 1];
+      const next = last === '1';
+      if (next !== tabHeldState) {
+        tabHeldState = next;
+        pushOverlayState();
+      }
+    });
+    tabWatcherProc.on('exit', () => {
+      tabWatcherProc = null;
+      tabHeldState = false;
+    });
+  } catch {
+    tabWatcherProc = null;
+  }
+}
+
+function stopTabKeyWatcher() {
+  if (tabWatcherProc) {
+    try { tabWatcherProc.kill(); } catch { /* ignore */ }
+    tabWatcherProc = null;
+    tabHeldState = false;
+  }
+}
+
+async function createOverlayWindow() {
+  const disp = screen.getPrimaryDisplay().bounds;
+  overlayWindow = new BrowserWindow({
+    x: disp.x,
+    y: disp.y,
+    width: disp.width,
+    height: disp.height,
+    transparent: true,
+    frame: false,
+    skipTaskbar: true,
+    focusable: false,
+    hasShadow: false,
+    resizable: false,
+    movable: false,
+    fullscreenable: false,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'overlay-preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+  overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+  overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+  overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  await overlayWindow.loadFile(path.join(__dirname, 'overlay.html'));
+
+  screen.on('display-metrics-changed', () => {
+    if (!overlayWindow || overlayWindow.isDestroyed()) return;
+    const b = screen.getPrimaryDisplay().bounds;
+    overlayWindow.setBounds(b);
+  });
+}
+
+function startOverlayPollLoop() {
+  setInterval(async () => {
+    try {
+      const res = await fetch(`http://127.0.0.1:${PORT}/api/overlays/state`);
+      if (!res.ok) return;
+      const st = await res.json();
+      lastOverlayPayload = st;
+
+      const shouldShow = Boolean(overlayConfig.enabled && (st.inGame || st.isPreview));
+      if (overlayWindow && !overlayWindow.isDestroyed()) {
+        if (shouldShow) {
+          if (!overlayWindow.isVisible()) {
+            const b = screen.getPrimaryDisplay().bounds;
+            overlayWindow.setBounds(b);
+            overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+            overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+            overlayWindow.showInactive();
+          }
+          startTabKeyWatcher();
+          pushOverlayState();
+        } else {
+          if (overlayWindow.isVisible()) overlayWindow.hide();
+          stopTabKeyWatcher();
+        }
+      }
+    } catch { /* ignore */ }
+  }, 700);
 }
 
 // Background watcher: automatically pops up the Desktop App when League of Legends enters ChampSelect!
@@ -294,8 +475,11 @@ async function createWindow() {
   await mainWindow.loadURL(`http://127.0.0.1:${PORT}/`);
   mainWindow.show();
   mainWindow.focus();
+  loadOverlayConfig();
+  await createOverlayWindow();
   setupTray();
   startChampSelectAutoPopup();
+  startOverlayPollLoop();
 }
 
 ipcMain.handle('win:toggle-pin', () => {
@@ -311,9 +495,16 @@ ipcMain.handle('win:toggle-compact', () => {
 });
 
 ipcMain.handle('win:get-state', () => getWinState());
+ipcMain.handle('overlay:get-config', () => loadOverlayConfig());
+ipcMain.handle('overlay:set-config', (_event, cfg) => saveOverlayConfig(cfg || {}));
+
+app.on('will-quit', () => {
+  stopTabKeyWatcher();
+});
 
 app.whenReady().then(createWindow);
 
 app.on('window-all-closed', () => {
+  stopTabKeyWatcher();
   if (process.platform !== 'darwin') app.quit();
 });
