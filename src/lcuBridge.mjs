@@ -6,6 +6,7 @@ import path from 'node:path';
 import https from 'node:https';
 import crypto from 'node:crypto';
 import { resolveChampImages } from './opggClient.mjs';
+import { CANONICAL_ROLES, getChampionRoleRates, predictTeamRoles } from './rolePredictor.mjs';
 
 const POSSIBLE_LOL_DIRS = [
   process.env.LOL_INSTALL_DIR,
@@ -189,7 +190,7 @@ function normalizePosition(pos = '') {
   return '';
 }
 
-export async function getLiveClientSnapshot(catalog) {
+export async function getLiveClientSnapshot(catalog, roleRates = null) {
   const lolDir = findLolDirectory();
   const lock = readLockfile();
 
@@ -227,27 +228,29 @@ export async function getLiveClientSnapshot(catalog) {
   let champSelect = null;
   if (phase === 'ChampSelect') {
     try {
-      const session = await lcuRequest(lock, 'GET', '/lol-champ-select/v1/session');
+      const [session, rates] = await Promise.all([
+        lcuRequest(lock, 'GET', '/lol-champ-select/v1/session'),
+        roleRates ? Promise.resolve(roleRates) : getChampionRoleRates()
+      ]);
       if (session) {
         const localCellId = session.localPlayerCellId;
         const flatActions = (session.actions || []).flat();
 
-        // Determine turn index of local player vs enemy laners to detect Blind Pick vs Counter Pick
         const myPickAction = flatActions.find(a => a.actorCellId === localCellId && a.type === 'pick');
         const soloPractice = (session.myTeam || []).length === 1;
-        const mapSlot = (player, idx, isAlly) => {
+        const buildRawSlot = (player, isAlly) => {
           const actionChampId = player.cellId === localCellId ? (myPickAction?.championId || 0) : 0;
           const champId = player.championId || actionChampId || (isAlly ? player.championPickIntent : 0) || 0;
           const isHover = !player.championId && Boolean(actionChampId || player.championPickIntent);
           const imgs = champId ? resolveChampImages(catalog, champId, null) : null;
-          const defaultRole = soloPractice && player.cellId === localCellId
-            ? 'MID'
-            : ['TOP', 'JGL', 'MID', 'ADC', 'SUP'][idx % 5];
-          const pos = normalizePosition(player.assignedPosition) || defaultRole;
+          const explicitPos = normalizePosition(player.assignedPosition) || (soloPractice && player.cellId === localCellId ? 'MID' : '');
           return {
             cellId: player.cellId,
             isLocalPlayer: player.cellId === localCellId,
-            role: pos,
+            fixedRole: explicitPos,
+            role: explicitPos,
+            spell1Id: player.spell1Id || 0,
+            spell2Id: player.spell2Id || 0,
             championId: champId,
             isHovered: isHover,
             name: imgs?.name || '',
@@ -256,14 +259,31 @@ export async function getLiveClientSnapshot(catalog) {
           };
         };
 
-        const myTeam = (session.myTeam || []).map((p, i) => mapSlot(p, i, true));
-        const theirTeam = (session.theirTeam || []).map((p, i) => mapSlot(p, i, false));
-        const me = myTeam.find(p => p.isLocalPlayer) || myTeam[2] || { role: 'MID' };
+        const rawMyTeam = (session.myTeam || []).map(p => buildRawSlot(p, true));
+        // For myTeam: Ranked gives assignedPosition on every ally; if absent (Blind/Swiftplay), predict missing ally roles too.
+        const myTeamAllAssigned = rawMyTeam.length > 0 && rawMyTeam.every(p => Boolean(p.fixedRole));
+        const myTeam = myTeamAllAssigned
+          ? rawMyTeam
+          : predictTeamRoles(rawMyTeam, rates, catalog?.champList || []).map(slot => ({
+              ...slot,
+              isLocalPlayer: Boolean(slot.isLocalPlayer || slot.cellId === localCellId)
+            }));
 
-        // Check if enemy laner in our assigned role (or >=3 enemies) has already locked in
-        const enemySameRole = theirTeam.find(e => e.role === me.role && e.championId > 0);
-        const enemiesLockedCount = theirTeam.filter(e => e.championId > 0).length;
-        const isBlindPick = !enemySameRole && enemiesLockedCount <= 2;
+        // For theirTeam: Riot NEVER sends reliable enemy assignedPosition in Ranked Champ Select!
+        // Always predict optimal 5v5 enemy lanes (TOP/JGL/MID/ADC/SUP) by live champion playRates, NOT pick order!
+        const rawTheirPicked = (session.theirTeam || [])
+          .map(p => buildRawSlot(p, false))
+          .filter(p => p.championId > 0);
+        const theirTeam = predictTeamRoles(rawTheirPicked, rates, catalog?.champList || []);
+
+        const me = rawMyTeam.find(p => p.isLocalPlayer) || myTeam.find(p => p.isLocalPlayer) || { role: 'MID' };
+        const myPos = me.role || 'MID';
+
+        const enemySameRole = theirTeam.find(e => e.role === myPos && e.championId > 0);
+        const enemiesLockedCount = rawTheirPicked.length;
+        const timerPhase = String(session.timer?.phase || '');
+        const draftCompleted = enemiesLockedCount >= 5 || timerPhase.toUpperCase() === 'FINALIZATION';
+        const isBlindPick = !enemySameRole && !draftCompleted;
 
         const allBanIds = [
           ...(session.bans?.myTeamBans || []),
@@ -278,7 +298,7 @@ export async function getLiveClientSnapshot(catalog) {
 
         champSelect = {
           localCellId,
-          myPosition: me.role || 'MID',
+          myPosition: myPos,
           myChampionId: me.championId || 0,
           myChampionName: me.name || '',
           myChampionDdKey: me.ddKey || '',
@@ -287,7 +307,9 @@ export async function getLiveClientSnapshot(catalog) {
           isMyTurnNow: Boolean(myPickAction && myPickAction.isInProgress),
           myPickCompleted: Boolean(myPickAction && myPickAction.completed),
           isBlindPick,
-          timerPhase: session.timer?.phase || '',
+          draftCompleted,
+          enemiesPickedCount: enemiesLockedCount,
+          timerPhase,
           myTeam,
           theirTeam,
           bans

@@ -46,6 +46,8 @@ const state = {
     myPick: { championId: 0, name: '', ddKey: '', icon: '', isHovered: false, isMyTurnNow: false, myPickCompleted: false },
     lastSyncedPickKey: '',
     buildMode: 'comp',
+    autoPredictRoles: true,
+    showProvisionalBuilds: false,
     activeTarget: { group: 'enemies', index: 2 },
     selectedLoadoutKey: null,
     evaluation: null,
@@ -1552,10 +1554,13 @@ async function pollLiveLolClient() {
         const cs = data.client.champSelect;
         state.liveDraft.position = cs.myPosition || 'MID';
         state.liveDraft.isBlindPick = cs.isBlindPick;
+        if (cs.enemiesPickedCount === 0 && !cs.draftCompleted) {
+          state.liveDraft.showProvisionalBuilds = false;
+        }
         state.liveDraft.allies = (cs.myTeam || []).filter(p => !p.isLocalPlayer).slice(0, 4);
         const enemyByRole = new Map((cs.theirTeam || []).map(e => [String(e.role || '').toUpperCase(), e]));
-        state.liveDraft.enemies = ['TOP', 'JGL', 'MID', 'ADC', 'SUP'].map((r, idx) =>
-          enemyByRole.get(r) || (cs.theirTeam || [])[idx] || { role: r, name: '', ddKey: '', id: 0, icon: '' }
+        state.liveDraft.enemies = ['TOP', 'JGL', 'MID', 'ADC', 'SUP'].map(r =>
+          enemyByRole.get(r) || { role: r, predictedRole: r, roleConfidence: 0, flexRoles: [], isFlex: false, name: '', ddKey: '', id: 0, icon: '' }
         );
         state.liveDraft.bans = [
           ...(cs.bans || []).slice(0, 6),
@@ -1578,7 +1583,9 @@ async function pollLiveLolClient() {
         state.liveDraft.evaluation = data.evaluation;
         if (badge) {
           badge.classList.add('live-active');
-          badge.textContent = `● CHAMP SELECT · ${cs.myPosition} · ${cs.isBlindPick ? 'BLIND' : 'COUNTER'}`;
+          badge.textContent = cs.draftCompleted
+            ? `● DRAFT COMPLETO · ${cs.myPosition} · BUILDS LISTAS`
+            : `● CHAMP SELECT (${cs.enemiesPickedCount ?? 0}/5) · ${cs.myPosition}`;
         }
         renderLiveDraftBoard();
         renderLiveEvaluationOutput();
@@ -1685,12 +1692,17 @@ async function runLiveDraftEvaluation() {
       enemies: ld.enemies,
       bans: ld.bans.filter(Boolean),
       myPick: ld.myPick,
+      autoPredictRoles: ld.autoPredictRoles,
       riotId,
       region,
       summonerContext: state.summonerBundle
     })
   }).then(r => r.json());
 
+  if (ld.autoPredictRoles && Array.isArray(ev?.context?.predictedEnemies) && ev.context.predictedEnemies.length === 5) {
+    ld.enemies = ev.context.predictedEnemies;
+  }
+  ld.isBlindPick = Boolean(ev?.context?.isBlindPick);
   ld.evaluation = ev;
   renderLiveDraftBoard();
   renderLiveEvaluationOutput();
@@ -1760,7 +1772,13 @@ function renderLivePicker() {
       } else if (group === 'bans') {
         ld.bans[index] = picked;
       } else if (group === 'enemies' && ld.enemies[index]) {
-        ld.enemies[index] = { ...ld.enemies[index], ...picked };
+        ld.enemies[index] = {
+          ...ld.enemies[index],
+          ...picked,
+          fixedRole: ld.autoPredictRoles ? '' : ld.enemies[index].role,
+          predictedRole: '',
+          roleConfidence: 0
+        };
         if (ld.enemies[index].role === ld.position) ld.isBlindPick = false;
       }
       const panel = document.getElementById('livePickerPanel');
@@ -1837,18 +1855,35 @@ function renderLiveDraftBoard() {
     `;
   }).join('');
 
-  // Enemies: 5 roles
+  // Sync Auto-Role toggle button state
+  const autoRoleBtn = document.getElementById('toggleAutoRoleBtn');
+  if (autoRoleBtn) {
+    autoRoleBtn.textContent = ld.autoPredictRoles ? '🤖 Auto-Rol: ON' : '🤖 Auto-Rol: OFF';
+    autoRoleBtn.style.borderColor = ld.autoPredictRoles ? 'var(--emerald)' : 'var(--border)';
+    autoRoleBtn.style.color = ld.autoPredictRoles ? 'var(--emerald)' : 'var(--text-muted)';
+  }
+
+  // Enemies: 5 roles (dynamically placed by Bayesian Role Predictor, NOT pick order!)
   document.getElementById('liveEnemySlots').innerHTML = ld.enemies.map((en, i) => {
     const sel = ld.activeTarget.group === 'enemies' && ld.activeTarget.index === i;
     const isMyMirror = en.role === ld.position;
+    const confPct = Number(en.roleConfidence || 0);
+    const flexList = Array.isArray(en.flexRoles) ? en.flexRoles : [];
+    const flexTip = flexList.length
+      ? `Probabilidades por rol: ${flexList.map(f => `${f.role} ${f.pct}%`).join(' · ')}`
+      : `Rol probable: ${en.role}`;
+    const runnerUp = flexList.find(f => f.role !== en.role);
+    const confPill = en.name && confPct > 0
+      ? `<span class="role-conf-pill ${en.isFlex ? 'is-flex' : ''}" title="${esc(flexTip)}">${en.isFlex && runnerUp ? `FLEX ${confPct}%·${runnerUp.role}` : `${confPct}%`}</span>`
+      : '';
     return `
-      <button class="slot-row enemy-slot-row ${en.name ? 'filled' : ''} ${sel ? 'selected' : ''}" data-dgroup="enemies" data-didx="${i}">
+      <button class="slot-row enemy-slot-row ${en.name ? 'filled' : ''} ${sel ? 'selected' : ''}" data-dgroup="enemies" data-didx="${i}" title="${esc(flexTip)}">
         ${en.icon
           ? `<img src="${esc(en.icon)}" alt="${esc(en.name)}" />`
           : `<div class="slot-placeholder">?</div>`}
         <div class="slot-meta">
-          <span class="slot-role mono" style="${isMyMirror ? 'color: var(--gold);' : ''}">${esc(en.role)}${isMyMirror ? ' · TU LÍNEA' : ''}</span>
-          <span class="slot-name ${en.name ? '' : 'empty'}">${esc(en.name || 'Oculto')}</span>
+          <span class="slot-role mono" style="${isMyMirror ? 'color: var(--gold);' : ''}">${esc(en.role)}${isMyMirror ? ' · TU LÍNEA' : ''}${confPill}</span>
+          <span class="slot-name ${en.name ? '' : 'empty'}">${esc(en.name || 'Por revelar')}</span>
         </div>
       </button>
     `;
@@ -2040,6 +2075,7 @@ function renderLiveEvaluationOutput() {
   });
 
   // Compact Real-Time 3-Build Loadout Card (Comp Optimal vs Early Lane Dominance vs Off-Meta Snowball 1v9)
+  // Gated until Draft is Complete (5 enemies revealed / FINALIZATION / In-Game), unless provisional toggle is enabled
   const c = chosenRec;
   const cPct = typeof c.scorePct === 'number' ? c.scorePct : Math.round(c.score * 10);
   const compB = c.compBuild || c;
@@ -2051,9 +2087,72 @@ function renderLiveEvaluationOutput() {
   const modeBadgeCls = buildMode === 'snowball' ? 'badge-crimson' : buildMode === 'lane' ? 'badge-gold' : 'badge-cyan';
   const modeBadgeTxt = buildMode === 'snowball' ? '🔥 OFF-META 1v9' : buildMode === 'lane' ? '⚔️ DOMINAR LÍNEA' : '🏆 ÓPTIMA VS COMPO';
   const borderCol = buildMode === 'snowball' ? 'var(--crimson)' : buildMode === 'lane' ? 'var(--gold)' : 'var(--emerald)';
+  const draftDone = Boolean(ctx.draftCompleted || ev.liveInGameAdvice);
+  const showBuildsNow = draftDone || Boolean(state.liveDraft.showProvisionalBuilds);
+
+  if (!showBuildsNow) {
+    const enemyCount = Number(ctx.enemiesCount || 0);
+    const pctDone = Math.min(100, Math.round((enemyCount / 5) * 100));
+    const flexList = Array.isArray(ctx.flexAlerts) ? ctx.flexAlerts : [];
+    const previewB = c.compBuild || c;
+
+    document.getElementById('liveLoadoutContainer').innerHTML = `
+      <div class="draft-wait-card">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="badge badge-gold mono">⏳ DRAFT EN CURSO (${enemyCount}/5 RIVALES)</span>
+            <strong style="font-size: 0.86rem;">Esperando a que termine el draft para las Builds Finales</strong>
+          </div>
+          <span class="mono" style="font-size: 0.72rem; color: var(--gold); font-weight: 800;">${pctDone}%</span>
+        </div>
+
+        <div class="pct-bar" style="margin-top: 2px;">
+          <div class="pct-fill" style="width: ${pctDone}%; background: var(--gold);"></div>
+        </div>
+
+        <div style="display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
+          ${ctx.enemyLaner
+            ? `<span class="badge badge-cyan mono">🎯 Rival probable en ${esc(ctx.position)}: ${esc(ctx.enemyLaner)} (${ctx.enemyLanerConfidence}%)</span>`
+            : `<span class="badge badge-emerald mono">🔍 Tu rival en ${esc(ctx.position)} aún está por confirmar</span>`}
+          ${flexList.map(fl => `
+            <span class="badge badge-gold mono" title="${esc(fl.alternatives)}">⚡ Flex ${esc(fl.name)}: ${esc(fl.assignedRole)} ${fl.confidence}% (o ${esc(fl.alternatives)})</span>
+          `).join('')}
+        </div>
+
+        <div style="font-size: 0.72rem; color: var(--text-muted); line-height: 1.4;">
+          Cada rival elegido se coloca automáticamente en su <strong>rol más probable</strong> (sin usar el orden de pick). Cuando se completen los <strong>5 campeones rivales</strong> se generarán automáticamente las 3 Builds definitivas, Top 3 Backs, Situacionales y Super Build Min 40+.
+        </div>
+
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-top: 4px; border-top: 1px solid rgba(148, 163, 184, 0.16);">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <img src="${esc(c.portrait)}" style="width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--cyan);" alt="${esc(c.name)}" />
+            <span style="font-size: 0.72rem;">Pick en vista: <strong>${esc(c.name)}</strong> (${cPct}%) · Runas guía: <span style="color: var(--cyan);">${esc(previewB.runes.keystoneName)}</span></span>
+          </div>
+          <button id="toggleProvisionalBuildsBtn" class="btn btn-gold">👁 Ver builds provisionales (${enemyCount}/5)</button>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('toggleProvisionalBuildsBtn')?.addEventListener('click', () => {
+      state.liveDraft.showProvisionalBuilds = true;
+      renderLiveEvaluationOutput();
+    });
+    return;
+  }
 
   document.getElementById('liveLoadoutContainer').innerHTML = `
     <div class="loadout-card">
+      ${!draftDone ? `
+        <div class="provisional-strip">
+          <span>⚠ <strong>Vista provisional (${ctx.enemiesCount}/5 rivales):</strong> las builds se actualizarán automáticamente al completarse los 5 picks del draft.</span>
+          <button id="hideProvisionalBuildsBtn" class="btn btn-xs">⏳ Esperar a 5/5</button>
+        </div>
+      ` : `
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; flex-wrap: wrap;">
+          <span class="badge badge-emerald mono">✅ DRAFT COMPLETO (5v5) · BUILDS FINALES LISTAS</span>
+          ${ctx.enemyLaner ? `<span class="badge badge-cyan mono">Matchup ${esc(ctx.position)}: vs ${esc(ctx.enemyLaner)} (${ctx.enemyLanerConfidence}%)</span>` : ''}
+        </div>
+      `}
       <div class="loadout-head">
         <div style="display: flex; align-items: center; gap: 8px; min-width: 0;">
           <img src="${esc(c.portrait)}" style="width: 40px; height: 40px; border-radius: 9px; border: 1.5px solid ${borderCol}; flex-shrink: 0;" alt="${esc(c.name)}" />
@@ -2227,6 +2326,11 @@ function renderLiveEvaluationOutput() {
     </div>
   `;
 
+  document.getElementById('hideProvisionalBuildsBtn')?.addEventListener('click', () => {
+    state.liveDraft.showProvisionalBuilds = false;
+    renderLiveEvaluationOutput();
+  });
+
   document.querySelectorAll('[data-buildmode]').forEach(btn => {
     btn.addEventListener('click', () => {
       state.liveDraft.buildMode = btn.dataset.buildmode;
@@ -2315,6 +2419,16 @@ function renderLiveEvaluationOutput() {
 }
 
 function bindLiveDraftEvents() {
+  document.getElementById('toggleAutoRoleBtn')?.addEventListener('click', () => {
+    state.liveDraft.autoPredictRoles = !state.liveDraft.autoPredictRoles;
+    if (state.liveDraft.autoPredictRoles) {
+      state.liveDraft.enemies = state.liveDraft.enemies.map(e => ({ ...e, fixedRole: '', predictedRole: '', roleConfidence: 0 }));
+    } else {
+      state.liveDraft.enemies = state.liveDraft.enemies.map(e => ({ ...e, fixedRole: e.role }));
+    }
+    runLiveDraftEvaluation();
+  });
+
   document.querySelectorAll('#livePosBtns .seg-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       state.liveDraft.position = btn.dataset.lpos;
@@ -2352,7 +2466,11 @@ function bindLiveDraftEvents() {
     } else if (group === 'bans') {
       state.liveDraft.bans[index] = null;
     } else if (group === 'enemies' && state.liveDraft.enemies[index]) {
-      state.liveDraft.enemies[index] = { ...state.liveDraft.enemies[index], name: '', ddKey: '', id: 0, icon: '' };
+      state.liveDraft.enemies[index] = {
+        ...state.liveDraft.enemies[index],
+        name: '', ddKey: '', id: 0, championId: 0, icon: '',
+        fixedRole: '', predictedRole: '', roleConfidence: 0, flexRoles: [], isFlex: false
+      };
     }
     const panel = document.getElementById('livePickerPanel');
     if (panel) panel.hidden = true;
@@ -2375,6 +2493,7 @@ function bindLiveDraftEvents() {
     const sc = e.target.value;
     if (!sc) return;
     state.liveDraft.selectedLoadoutKey = null;
+    state.liveDraft.showProvisionalBuilds = false;
     state.liveDraft.toast = null;
     state.liveDraft.bans = [null, null, null, null, null, null];
     state.liveDraft.myPick = { championId: 0, name: '', ddKey: '', icon: '', isHovered: false, isMyTurnNow: false, myPickCompleted: false };
@@ -2470,6 +2589,7 @@ function bindLiveDraftEvents() {
 
     // Reset
     ld.selectedLoadoutKey = null;
+    ld.showProvisionalBuilds = false;
     ld.toast = null;
     syncAllyRolesForPosition(ld.position);
 

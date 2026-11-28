@@ -7,6 +7,7 @@ import { getSummonerBundle, getMatchDetail, getChampionMeta, getDDragonCatalog }
 import { ITEMS_DB, CHAMPIONS_MATH, TACTICAL_PLAYBOOK, ENEMY_ARCHETYPES } from './src/lolMathData.mjs';
 import { getCoachConfig, setCoachConfig, askGeminiCoach } from './src/geminiCoach.mjs';
 import { getLiveClientSnapshot, fetchLiveInGameData, readLolHudConfig, importBuildToLolClient, importRunesToLolClient, applySummonerSpellsInChampSelect } from './src/lcuBridge.mjs';
+import { getChampionRoleRates } from './src/rolePredictor.mjs';
 import { evaluateLiveDraft } from './src/liveDraftEngine.mjs';
 import { computeDiamondCsBenchmark, computeSkillLevelUpPlan, computeTabGoldDiff, computeJungleWardAdvisor } from './src/overlayEngine.mjs';
 
@@ -176,8 +177,11 @@ const server = http.createServer(async (req, res) => {
 
     // API: Real-Time League Client (LCU + Port 2999 Live Game) Poll
     if (req.method === 'GET' && pathname === '/api/live/state') {
-      const catalog = await getDDragonCatalog();
-      const snapshot = await getLiveClientSnapshot(catalog);
+      const [catalog, roleRates] = await Promise.all([
+        getDDragonCatalog(),
+        getChampionRoleRates()
+      ]);
+      const snapshot = await getLiveClientSnapshot(catalog, roleRates);
       let summonerBundle = null;
       try {
         const riotId = url.searchParams.get('riotId') || 'MAVA#NKP';
@@ -211,11 +215,15 @@ const server = http.createServer(async (req, res) => {
           },
           summonerBundle,
           allChampions: catalog.champList,
+          roleRates,
+          autoPredictRoles: false, // theirTeam already solved via predictTeamRoles in lcuBridge!
+          draftCompleted: Boolean(snapshot.champSelect.draftCompleted),
+          timerPhase: snapshot.champSelect.timerPhase || '',
           inGame: snapshot.inGame
         });
       } else if (snapshot.inGame) {
         evaluation = evaluateLiveDraft({
-          position: 'MID',
+          position: snapshot.inGame.position || 'MID',
           isBlindPick: false,
           allies: [],
           enemies: snapshot.inGame.enemies.map(e => ({ role: e.position, name: e.championName, ddKey: e.championName.replace(/[^A-Za-z]/g, '') })),
@@ -233,6 +241,9 @@ const server = http.createServer(async (req, res) => {
             : null,
           summonerBundle,
           allChampions: catalog.champList,
+          roleRates,
+          autoPredictRoles: false,
+          draftCompleted: true,
           inGame: snapshot.inGame
         });
       }
@@ -418,7 +429,10 @@ const server = http.createServer(async (req, res) => {
     // API: Real-Time Draft Iteration & 0-10 Scoring Evaluator
     if (req.method === 'POST' && pathname === '/api/live/evaluate') {
       const body = await readJsonBody(req);
-      const catalog = await getDDragonCatalog();
+      const [catalog, roleRates] = await Promise.all([
+        getDDragonCatalog(),
+        getChampionRoleRates()
+      ]);
       let summonerBundle = body.summonerContext || null;
       if (!summonerBundle) {
         try {
@@ -435,6 +449,10 @@ const server = http.createServer(async (req, res) => {
         myPick: body.myPick || null,
         summonerBundle,
         allChampions: catalog.champList,
+        roleRates,
+        autoPredictRoles: body.autoPredictRoles !== false,
+        draftCompleted: typeof body.draftCompleted === 'boolean' ? body.draftCompleted : null,
+        timerPhase: body.timerPhase || '',
         inGame: body.inGame || null
       });
       return sendJson(res, 200, evaluation);

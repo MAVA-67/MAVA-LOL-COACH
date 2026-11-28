@@ -4,6 +4,7 @@
 
 import { ITEMS_DB, CHAMPIONS_MATH, ENEMY_ARCHETYPES } from './lolMathData.mjs';
 import { resolveSpell } from './opggClient.mjs';
+import { CANONICAL_ROLES, normalizeRoleCode, predictTeamRoles } from './rolePredictor.mjs';
 
 // Reliable Ally Knockup Champions for Yasuo R (Last Breath)
 const ALLY_KNOCKUPS = {
@@ -104,11 +105,58 @@ export function evaluateLiveDraft({
   myPick = null,
   summonerBundle = null,
   allChampions = [],
+  roleRates = null,
+  autoPredictRoles = true,
+  draftCompleted = null,
+  timerPhase = '',
   inGame = null
 }) {
   const pos = ['MID', 'TOP', 'ADC'].includes(position.toUpperCase()) ? position.toUpperCase() : 'MID';
-  const activeAllies = (allies || []).filter(a => (a.ddKey || a.name) && !a.isLocalPlayer);
-  const activeEnemies = (enemies || []).filter(e => e.ddKey || e.name);
+  const activeAllies = (allies || []).filter(a => a && ((typeof a === 'string' && a.trim()) || a.ddKey || a.name) && !a.isLocalPlayer);
+
+  // Normalize enemy entries (supports strings, raw unroled objects, or already-predicted slots)
+  const normalizeChampInput = raw => {
+    if (!raw) return null;
+    if (typeof raw === 'string') {
+      const clean = raw.trim();
+      if (!clean) return null;
+      const dd = (allChampions || []).find(c =>
+        c.ddKey.toLowerCase() === clean.replace(/[^A-Za-z]/g, '').toLowerCase() ||
+        c.name.toLowerCase() === clean.toLowerCase()
+      );
+      return dd
+        ? { championId: dd.id, name: dd.name, ddKey: dd.ddKey, icon: dd.icon }
+        : { championId: 0, name: clean, ddKey: clean.replace(/[^A-Za-z]/g, ''), icon: '' };
+    }
+    if (!raw.ddKey && !raw.name && !raw.championId) return null;
+    const dd = (allChampions || []).find(c =>
+      (raw.championId && Number(c.id) === Number(raw.championId)) ||
+      (raw.ddKey && c.ddKey.toLowerCase() === String(raw.ddKey).toLowerCase()) ||
+      (raw.name && c.name.toLowerCase() === String(raw.name).toLowerCase())
+    );
+    return {
+      ...raw,
+      championId: Number(raw.championId || raw.id || dd?.id || 0),
+      name: raw.name || dd?.name || '',
+      ddKey: raw.ddKey || dd?.ddKey || '',
+      icon: raw.icon || dd?.icon || ''
+    };
+  };
+
+  const normalizedEnemyInputs = (enemies || []).map(normalizeChampInput).filter(Boolean);
+  const alreadyHasPred = normalizedEnemyInputs.length > 0 && normalizedEnemyInputs.every(e => Boolean(e.predictedRole && e.roleConfidence > 0));
+  const needsRolePrediction = normalizedEnemyInputs.some(e => !normalizeRoleCode(e.role)) || (autoPredictRoles && !alreadyHasPred);
+
+  const predictedEnemySlots = needsRolePrediction
+    ? predictTeamRoles(normalizedEnemyInputs, roleRates, allChampions)
+    : (() => {
+        const slotMap = new Map(CANONICAL_ROLES.map(r => [r, { role: r, predictedRole: r, roleConfidence: 0, flexRoles: [], isFlex: false, name: '', ddKey: '', id: 0, championId: 0, icon: '' }]));
+        const fallback = predictTeamRoles(normalizedEnemyInputs.map(e => ({ ...e, fixedRole: e.fixedRole || e.role })), roleRates, allChampions);
+        for (const s of fallback) slotMap.set(s.role, s);
+        return CANONICAL_ROLES.map(r => slotMap.get(r));
+      })();
+
+  const activeEnemies = predictedEnemySlots.filter(e => e && (e.ddKey || e.name || e.championId > 0));
   const bannedKeys = new Set((bans || []).map(normKey).filter(Boolean));
 
   // Resolve what champion the local player is currently hovering/picking right now (Itero-style)
@@ -149,10 +197,9 @@ export function evaluateLiveDraft({
     ...activeEnemies.map(normKey)
   ].filter(Boolean));
 
-  // Identify enemy laner in our same position if known
-  const enemyLanerObj = activeEnemies.find(e => String(e.role || '').toUpperCase() === pos) ||
-    (!isBlindPick && activeEnemies.length ? activeEnemies[0] : null);
-  const effectiveBlind = isBlindPick && !enemyLanerObj;
+  // Strictly match direct enemy laner by predicted/assigned role (NEVER fall back to activeEnemies[0]!)
+  const enemyLanerObj = activeEnemies.find(e => normalizeRoleCode(e.role) === pos) || null;
+  const effectiveBlind = !enemyLanerObj;
 
   // Analyze Ally Team Composition (AD/AP balance & Knockups)
   let allyAd = 0, allyAp = 0, allyKnockupBonus = 0;
@@ -1206,16 +1253,34 @@ export function evaluateLiveDraft({
   const allyTotalKnown = allyAd + allyAp;
   const allyAdRatio = allyTotalKnown > 0 ? Math.round((allyAd / allyTotalKnown) * 100) : 0;
   const allyDamageSplit = allyTotalKnown > 0 ? `${allyAdRatio}% AD / ${100 - allyAdRatio}% AP` : 'Sin datos';
+  const computedDraftCompleted = Boolean(inGame) ||
+    (typeof draftCompleted === 'boolean' ? draftCompleted : activeEnemies.length >= 5) ||
+    String(timerPhase || '').toUpperCase() === 'FINALIZATION';
+  const flexAlerts = activeEnemies
+    .filter(e => e.isFlex && Array.isArray(e.flexRoles) && e.flexRoles.length > 1)
+    .map(e => ({
+      name: e.name,
+      assignedRole: e.role,
+      confidence: e.roleConfidence,
+      alternatives: e.flexRoles.slice(1).map(f => `${f.role} ${f.pct}%`).join(' / ')
+    }));
 
   return {
     context: {
       position: pos,
       isBlindPick: effectiveBlind,
       enemyLaner: enemyLanerObj?.name || null,
+      enemyLanerConfidence: enemyLanerObj?.roleConfidence || (enemyLanerObj ? 100 : 0),
+      enemyLanerFlex: enemyLanerObj?.flexRoles || [],
       myCurrentPick,
       alliesCount: activeAllies.length,
       enemiesCount: activeEnemies.length,
       teamsCompleted: activeEnemies.length >= 5 && activeAllies.length >= 4,
+      draftCompleted: computedDraftCompleted,
+      buildsReady: computedDraftCompleted,
+      timerPhase: String(timerPhase || ''),
+      predictedEnemies: predictedEnemySlots,
+      flexAlerts,
       allyAdCount: allyAd,
       allyApCount: allyAp,
       allyDamageSplit,
