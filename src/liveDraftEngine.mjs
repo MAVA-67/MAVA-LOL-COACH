@@ -997,15 +997,15 @@ export function evaluateLiveDraft({
       const sbRunes = {
         name: `[MAVA COACH] ${math.name} Off-Meta HoB + Tesoros`,
         keystoneName: 'Lluvia de cuchillas',
-        shortSubLabel: 'HoB · Impacto · Tesoros | Triunfo + Derribado',
+        shortSubLabel: 'HoB · Impacto · Tesoros | Linaje + Derribado',
         keystoneIcon: `${RUNE_IMG_BASE}perk-images/Styles/Domination/HailOfBlades/HailOfBlades.png`,
         primaryStyleIcon: `${RUNE_IMG_BASE}perk-images/Styles/7200_Domination.png`,
         subStyleIcon: `${RUNE_IMG_BASE}perk-images/Styles/7201_Precision.png`,
         primaryStyleId: 8100,
         subStyleId: 8000,
-        // Replaces 9104 (Alacrity/AS) with 9111 (Triumph) — Yun Tal + Gunmetal cover AS cap!
-        selectedPerkIds: [9923, 8143, 8140, 8135, 9111, 8017, 5005, 5008, 5011],
-        summary: 'Lluvia de cuchillas + Impacto repentino + Recuerdo macabro + Cazador de tesoros (+450G) | Triunfo (+20G/reset) + Derribado (Cut Down) — sin Presteza porque Yun Tal + Graves cubren el AS'
+        // Bloodline (9103) + Cut Down (8017): lifesteal + max HP sin AS extra porque Yun Tal + Graves cubren el AS!
+        selectedPerkIds: [9923, 8143, 8140, 8135, 9103, 8017, 5005, 5008, 5011],
+        summary: 'Lluvia de cuchillas + Impacto repentino + Recuerdo macabro + Cazador de tesoros (+450G) | Leyenda: Linaje (Robo de vida) + Derribado (Cut Down) — sin Presteza porque Yun Tal + Graves cubren el AS'
       };
       const sbSummoners = [resolveSpell(14), resolveSpell(4)]; // D = Prender, F = Destello
       const sbSituational = buildYasuoYoneSituational(sbPenKey === 'mortal' ? ['mortal'] : [], 'snowball');
@@ -1032,7 +1032,7 @@ export function evaluateLiveDraft({
         mode: 'snowball',
         label: 'Snowball Off-Meta 1v9 (HoB + Tesoros)',
         selectedRouteName: '★ RUTA OFF-META · LLUVIA DE CUCHILLAS + YUN TAL + ARCOESCUDO → IE',
-        routeReason: 'HoB + Impacto + Cazador de Tesoros (+450G) + Triunfo/Derribado (sin Presteza): Yun Tal + Graves cubren el AS y Arcoescudo → IE → Baile de la Muerte → Lord Dominik cierran 1v9.',
+        routeReason: 'HoB + Impacto + Cazador de Tesoros (+450G) + Linaje (Robo de vida)/Derribado: Yun Tal + Graves cubren el AS y Arcoescudo → IE → Baile de la Muerte → Lord Dominik cierran 1v9.',
         routeMetrics: { dmg: '7.55×+ (All-In HoB)', ehp40: '9,150 EHP (SB + DD)', score: 'Snowball Máximo' },
         totalGold: sbTotalGold,
         starterItem,
@@ -1042,7 +1042,7 @@ export function evaluateLiveDraft({
         situationalPivots: sbSituational,
         superBuild: sbSuperBuild,
         summonerSpells: sbSummoners,
-        spellReason: 'Prender (D) + Destello (F): asegura solo-kill temprana para cobrar Cazador de Tesoros y Triunfo (+20G).',
+        spellReason: 'Prender (D) + Destello (F): asegura solo-kill temprana para cobrar Cazador de Tesoros y escalar Linaje.',
         runes: sbRunes,
         itemSetJson: sbItemSetJson
       };
