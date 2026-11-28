@@ -1584,6 +1584,89 @@ table.tactical-table th {
   margin-top: 8px;
 }
 
+.loadout-section-panel {
+  background: var(--bg-base);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 10px;
+  margin: 7px 0;
+}
+
+.backs-3-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+
+@media (max-width: 820px) {
+  .backs-3-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.back-tier-card {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.back-tier-card.rank-1 {
+  border-color: rgba(52, 211, 153, 0.5);
+  background: rgba(52, 211, 153, 0.06);
+}
+
+.sit-organized-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+
+@media (max-width: 780px) {
+  .sit-organized-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.sit-pivot-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.7);
+}
+
+.sit-pivot-card.is-applied {
+  border-color: rgba(52, 211, 153, 0.55);
+  background: rgba(52, 211, 153, 0.08);
+}
+
+.sit-pivot-card img {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--border-bright);
+  flex-shrink: 0;
+}
+
+.superbuild-box {
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.09), rgba(15, 23, 42, 0.85) 75%);
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  border-radius: 9px;
+  padding: 8px 10px;
+  margin: 7px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
 .toast-banner {
   margin-top: 8px;
   padding: 7px 10px;

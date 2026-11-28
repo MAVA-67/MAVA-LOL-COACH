@@ -1949,7 +1949,7 @@ function renderLiveEvaluationOutput() {
         <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap;">
           ${ctx.teamsCompleted
             ? `<span class="badge badge-emerald mono">✓ EQUIPOS COMPLETOS (5v5) · VEREDICTO FINAL</span>`
-            : `<span class="badge badge-gold mono">Draft ${ctx.alliesCount + 1}/5 vs ${ctx.enemiesCount}/5 · Dual Build</span>`}
+            : `<span class="badge badge-gold mono">Draft ${ctx.alliesCount + 1}/5 vs ${ctx.enemiesCount}/5 · 3 Builds</span>`}
         </div>
       </div>
     `;
@@ -2110,7 +2110,7 @@ function renderLiveEvaluationOutput() {
         </button>
       </div>
 
-      <div class="loadout-subgrid">
+      <div class="loadout-subgrid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
         <div class="loadout-mini-box">
           <div class="kpi-label">SUMMONERS (D + F)</div>
           <div class="icon-row">
@@ -2125,52 +2125,101 @@ function renderLiveEvaluationOutput() {
           <div class="kpi-label">RUNAS (${esc(activeB.runes.keystoneName)})</div>
           <div class="icon-row">
             ${activeB.runes.keystoneIcon ? `<img class="ico-30" src="${esc(activeB.runes.keystoneIcon)}" alt="${esc(activeB.runes.keystoneName)}" />` : ''}
-            ${activeB.runes.subStyleIcon ? `<img class="ico-18" src="${esc(activeB.runes.subStyleIcon)}" alt="Valor" />` : ''}
+            ${activeB.runes.subStyleIcon ? `<img class="ico-18" src="${esc(activeB.runes.subStyleIcon)}" alt="Secundarias" />` : ''}
             <span style="font-size: 0.71rem; font-weight: 700; color: var(--cyan);">${esc(activeB.runes.shortSubLabel || (activeB.runes.keystoneName + ' + Valor'))}</span>
           </div>
         </div>
-
-        <div class="loadout-mini-box">
-          <div class="kpi-label">INICIO (${activeB.starterItem.gold}G) → 1.ER BACK (${activeB.firstBackCart.scoreLane}%)</div>
-          <div class="icon-row">
-            <img class="ico-30" src="${esc(activeB.starterItem.icon)}" title="${esc(activeB.starterItem.name)} (${activeB.starterItem.gold}G)" alt="${esc(activeB.starterItem.name)}" />
-            <span style="color: var(--text-dim);">→</span>
-            ${activeB.firstBackCart.resolvedItems.map(it => `<img class="ico-30" src="${esc(it.icon)}" title="${esc(it.name)}" alt="${esc(it.name)}" />`).join('')}
-          </div>
-        </div>
       </div>
 
-      <div class="item-ico-row">
-        ${activeB.buildItems.map(it => `
-          <div class="item-ico" title="${it.slot}.º ${esc(it.name)} · ${it.gold}G · ${esc(it.note)}">
-            <span class="item-ico-ord">${it.slot}</span>
-            <img src="${esc(it.icon)}" alt="${esc(it.name)}" />
+      ${(() => {
+        const backs = Array.isArray(activeB.bestBacks) && activeB.bestBacks.length ? activeB.bestBacks : [activeB.firstBackCart];
+        return `
+          <div class="loadout-section-panel">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;">
+              <span class="kpi-label">INICIO (${esc(activeB.starterItem.name)} ${activeB.starterItem.gold}G) → TOP ${backs.length} MEJORES BACKS DE ESTA BUILD</span>
+              <div class="icon-row">
+                <img class="ico-18" src="${esc(activeB.starterItem.icon)}" title="Inicio: ${esc(activeB.starterItem.name)}" alt="${esc(activeB.starterItem.name)}" />
+                <span style="font-size: 0.67rem; color: var(--text-muted);">${esc(activeB.starterItem.name)}</span>
+              </div>
+            </div>
+            <div class="backs-3-grid">
+              ${backs.map((bk, bIdx) => `
+                <div class="back-tier-card ${bIdx === 0 ? 'rank-1' : ''}" title="${esc(bk.desc || bk.name)}">
+                  <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
+                    <span class="badge ${bIdx === 0 ? 'badge-emerald' : 'badge-cyan'} mono">#${bIdx + 1} · ${bk.gold}G</span>
+                    ${bk.scoreLane ? `<span class="mono" style="font-size: 0.64rem; color: var(--text-dim);">${bk.scoreLane}%</span>` : ''}
+                  </div>
+                  <div class="icon-row">
+                    ${(bk.resolvedItems || []).map(it => `<img class="ico-30" src="${esc(it.icon)}" title="${esc(it.name)} (${it.gold}G)" alt="${esc(it.name)}" />`).join('')}
+                  </div>
+                  <div style="font-size: 0.67rem; font-weight: 700; color: var(--text-main); line-height: 1.2;">${esc(bk.name.replace(/★\s*/g, ''))}</div>
+                </div>
+              `).join('')}
+            </div>
           </div>
-        `).join('')}
+        `;
+      })()}
+
+      <div class="loadout-section-panel">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; margin-bottom: 5px;">
+          <span class="kpi-label">BUILD CORE EN ORDEN (1→6)</span>
+          <span class="mono" style="font-size: 0.69rem; color: var(--emerald);">Total ${esc(activeB.totalGold)} · ${esc(activeB.routeMetrics.dmg)} · ${esc(activeB.routeMetrics.ehp40)}</span>
+        </div>
+        <div class="item-ico-row" style="margin: 2px 0;">
+          ${activeB.buildItems.map(it => `
+            <div class="item-ico" title="${it.slot}.º ${esc(it.name)} · ${it.gold}G · ${esc(it.note)}">
+              <span class="item-ico-ord">${it.slot}</span>
+              <img src="${esc(it.icon)}" alt="${esc(it.name)}" />
+            </div>
+          `).join('')}
+        </div>
       </div>
 
       ${Array.isArray(activeB.situationalPivots) && activeB.situationalPivots.length ? `
-        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0;">
-          <span class="kpi-label">Situacionales:</span>
-          ${activeB.situationalPivots.map(pv => `
-            <span class="factor-chip ${pv.applied ? 'pos' : ''}" style="display: inline-flex; align-items: center; gap: 4px; max-width: none;" title="${esc(pv.reason)}">
-              <img src="${esc(pv.icon)}" style="width: 18px; height: 18px; border-radius: 4px;" alt="${esc(pv.name)}" />
-              <span>${esc(pv.name)}${pv.applied ? ' ✓' : ''}</span>
-            </span>
-          `).join('')}
+        <div class="loadout-section-panel">
+          <div class="kpi-label">SITUACIONALES ORGANIZADOS (${esc(modeBadgeTxt)})</div>
+          <div class="sit-organized-grid">
+            ${activeB.situationalPivots.map(pv => `
+              <div class="sit-pivot-card ${pv.applied ? 'is-applied' : ''}">
+                <img src="${esc(pv.icon)}" alt="${esc(pv.name)}" />
+                <div style="min-width: 0;">
+                  <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">
+                    <strong style="font-size: 0.71rem; color: var(--text-main);">${esc(pv.name)}</strong>
+                    ${pv.tag ? `<span class="badge ${pv.applied ? 'badge-emerald' : 'badge-gold'} mono" style="font-size: 0.58rem; padding: 1px 4px;">${esc(pv.tag)}${pv.applied ? ' ✓' : ''}</span>` : ''}
+                  </div>
+                  <div style="font-size: 0.65rem; color: var(--text-muted); line-height: 1.25; margin-top: 2px;">${esc(pv.reason)}</div>
+                </div>
+              </div>
+            `).join('')}
+          </div>
         </div>
       ` : ''}
 
-      <div class="mono" style="font-size: 0.71rem; color: var(--emerald);">
-        Inicio: ${esc(activeB.starterItem.name)} (${activeB.starterItem.gold}G) · Daño ${esc(activeB.routeMetrics.dmg)} · EHP 40% GW ${esc(activeB.routeMetrics.ehp40)} · Total ${esc(activeB.totalGold)}
-      </div>
+      ${activeB.superBuild ? `
+        <div class="superbuild-box">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;">
+            <span class="badge badge-gold mono">SUPER BUILD MIN 40+ (SIN BOTAS · ${esc(modeBadgeTxt)})</span>
+            <span class="mono" style="font-size: 0.66rem; color: var(--gold);">${esc(activeB.superBuild.metrics)}</span>
+          </div>
+          <div style="font-size: 0.72rem; font-weight: 800; color: var(--text-main);">${esc(activeB.superBuild.title)}</div>
+          <div class="item-ico-row" style="margin: 2px 0;">
+            ${(activeB.superBuild.resolvedItems || []).map((it, sIdx) => `
+              <div class="item-ico" title="${sIdx + 1}.º ${esc(it.name)} (${it.gold}G)">
+                <span class="item-ico-ord">${sIdx + 1}</span>
+                <img src="${esc(it.icon)}" alt="${esc(it.name)}" />
+              </div>
+            `).join('')}
+          </div>
+          <div style="font-size: 0.66rem; color: var(--text-muted); line-height: 1.28;">${esc(activeB.superBuild.desc)}</div>
+        </div>
+      ` : ''}
 
       <div class="loadout-actions">
-        <button id="importAllClientBtn" class="btn btn-primary" title="Importa 1 único Set con las 3 builds (Compo + Matchup + Off-Meta 1v9) + Runas + Summoners">⬇ Importar Set (3 en 1) + Runas + F/D</button>
-        <button id="importBuildClientBtn" class="btn" title="Importar 1 Set único con las 3 builds">📥 Build (3 en 1)</button>
+        <button id="importAllClientBtn" class="btn btn-primary" title="Importa SOLO esta build seleccionada (con sus 3 backs, situacionales y Super Build) + Runas + Summoners">⬇ Importar SOLO ${esc(modeBadgeTxt)} + Runas + F/D</button>
+        <button id="importBuildClientBtn" class="btn" title="Importar SOLO el Set de objetos de esta build al Cliente LoL">📥 Solo Set (${esc(modeBadgeTxt)})</button>
         <button id="importRunesClientBtn" class="btn" title="Importar solo Runas al Cliente LoL">⚡ Runas</button>
         <button id="applySpellsClientBtn" class="btn" title="Equipar Summoners en Champ Select">🔥 Summoners</button>
-        <button id="copyItemSetJsonBtn" class="btn" title="Copiar JSON de Objetos">📋 JSON</button>
+        <button id="copyItemSetJsonBtn" class="btn" title="Copiar JSON de esta build">📋 JSON</button>
         <button id="askGeminiLiveDraftBtn" class="btn" title="Abrir Plan Oleadas 1-4 con Coach IA">🧠 Plan IA</button>
       </div>
 

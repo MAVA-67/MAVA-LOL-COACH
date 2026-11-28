@@ -450,9 +450,9 @@ export async function importBuildToLolClient({ itemSet, champDdKey }) {
   }
 
   if (results.lcuSynced) {
-    results.message = '¡Set único (Compo + Matchup) sincronizado en tu Cliente de LoL sin duplicados!';
+    results.message = `¡Build única «${itemSet.title}» sincronizada en tu Cliente de LoL sin duplicados!`;
   } else if (results.configFileSaved) {
-    results.message = `Set único guardado en (${results.configFilePath}). Cuando abras el cliente tendrás las 2 builds juntas.`;
+    results.message = `Build «${itemSet.title}» guardada en (${results.configFilePath}). Al abrir el cliente verás tus 3 backs, situacionales y Super Build.`;
   } else {
     results.message = 'JSON oficial generado. Abre el Cliente de LoL para sincronización directa o pégalo en Colección → Objetos → Importar.';
   }
