@@ -1621,12 +1621,12 @@ table.tactical-table th {
 
 .dual-build-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   margin: 8px 0;
 }
 
-@media (max-width: 780px) {
+@media (max-width: 960px) {
   .dual-build-grid {
     grid-template-columns: 1fr;
   }
@@ -1660,6 +1660,12 @@ table.tactical-table th {
   border-color: var(--gold);
   background: rgba(245, 158, 11, 0.08);
   box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.25);
+}
+
+.dual-build-card.active-snowball {
+  border-color: var(--crimson);
+  background: rgba(251, 113, 133, 0.09);
+  box-shadow: 0 0 0 1px rgba(251, 113, 133, 0.28);
 }
 
 .dual-build-mini-items {

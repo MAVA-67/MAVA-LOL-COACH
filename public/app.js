@@ -2039,25 +2039,29 @@ function renderLiveEvaluationOutput() {
     });
   });
 
-  // Compact Real-Time Dual-Build Loadout Card (Comp Optimal vs Early Lane Dominance)
+  // Compact Real-Time 3-Build Loadout Card (Comp Optimal vs Early Lane Dominance vs Off-Meta Snowball 1v9)
   const c = chosenRec;
   const cPct = typeof c.scorePct === 'number' ? c.scorePct : Math.round(c.score * 10);
   const compB = c.compBuild || c;
   const laneB = c.laneBuild || c;
-  const buildMode = state.liveDraft.buildMode === 'lane' ? 'lane' : 'comp';
-  const activeB = buildMode === 'lane' ? laneB : compB;
+  const snowB = c.snowballBuild || c;
+  const buildMode = ['lane', 'snowball'].includes(state.liveDraft.buildMode) ? state.liveDraft.buildMode : 'comp';
+  const activeB = buildMode === 'lane' ? laneB : buildMode === 'snowball' ? snowB : compB;
   const shortRoute = (activeB.selectedRouteName || c.selectedRouteName).replace(/★\s*/g, '').split('(')[0].trim();
+  const modeBadgeCls = buildMode === 'snowball' ? 'badge-crimson' : buildMode === 'lane' ? 'badge-gold' : 'badge-cyan';
+  const modeBadgeTxt = buildMode === 'snowball' ? '🔥 OFF-META 1v9' : buildMode === 'lane' ? '⚔️ DOMINAR LÍNEA' : '🏆 ÓPTIMA VS COMPO';
+  const borderCol = buildMode === 'snowball' ? 'var(--crimson)' : buildMode === 'lane' ? 'var(--gold)' : 'var(--emerald)';
 
   document.getElementById('liveLoadoutContainer').innerHTML = `
     <div class="loadout-card">
       <div class="loadout-head">
         <div style="display: flex; align-items: center; gap: 8px; min-width: 0;">
-          <img src="${esc(c.portrait)}" style="width: 40px; height: 40px; border-radius: 9px; border: 1.5px solid ${buildMode === 'lane' ? 'var(--gold)' : 'var(--emerald)'}; flex-shrink: 0;" alt="${esc(c.name)}" />
+          <img src="${esc(c.portrait)}" style="width: 40px; height: 40px; border-radius: 9px; border: 1.5px solid ${borderCol}; flex-shrink: 0;" alt="${esc(c.name)}" />
           <div style="min-width: 0;">
             <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
               <strong style="font-size: 0.94rem;">${esc(c.name)}</strong>
               <span class="badge badge-emerald mono">${cPct}%</span>
-              <span class="badge ${buildMode === 'lane' ? 'badge-gold' : 'badge-cyan'}">${buildMode === 'lane' ? '⚔️ DOMINAR LÍNEA' : '🏆 ÓPTIMA VS COMPO'}</span>
+              <span class="badge ${modeBadgeCls}">${modeBadgeTxt}</span>
               <span class="badge badge-gold">${esc(shortRoute)}</span>
             </div>
             <div style="font-size: 0.71rem; color: var(--text-muted); margin-top: 2px;">${esc(activeB.routeReason)}</div>
@@ -2068,20 +2072,20 @@ function renderLiveEvaluationOutput() {
       <div class="dual-build-grid">
         <button type="button" class="dual-build-card ${buildMode === 'comp' ? 'active-comp' : ''}" data-buildmode="comp">
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
-            <strong style="font-size: 0.76rem; color: var(--emerald);">🏆 1. ÓPTIMA VS COMPO ENEMIGA</strong>
-            ${ctx.teamsCompleted ? `<span class="badge badge-emerald mono">VEREDICTO</span>` : ''}
+            <strong style="font-size: 0.74rem; color: var(--emerald);">🏆 1. VS COMPO</strong>
+            ${ctx.teamsCompleted ? `<span class="badge badge-emerald mono">FINAL</span>` : ''}
           </div>
           <div class="dual-build-mini-items">
             <img src="${esc(compB.starterItem.icon)}" title="Inicio: ${esc(compB.starterItem.name)} (${compB.starterItem.gold}G)" alt="${esc(compB.starterItem.name)}" />
             <span style="color: var(--text-dim); font-size: 0.7rem;">→</span>
             ${compB.buildItems.map(it => `<img src="${esc(it.icon)}" title="${esc(it.name)}" alt="${esc(it.name)}" />`).join('')}
           </div>
-          <div style="font-size: 0.68rem; color: var(--text-muted); line-height: 1.3;">${esc(compB.routeReason)}</div>
+          <div style="font-size: 0.67rem; color: var(--text-muted); line-height: 1.3;">${esc(compB.routeReason)}</div>
         </button>
 
         <button type="button" class="dual-build-card ${buildMode === 'lane' ? 'active-lane' : ''}" data-buildmode="lane">
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
-            <strong style="font-size: 0.76rem; color: var(--gold);">⚔️ 2. DOMINAR LÍNEA ${ctx.enemyLaner ? `(VS ${esc(ctx.enemyLaner.toUpperCase())})` : '(EARLY)'}</strong>
+            <strong style="font-size: 0.74rem; color: var(--gold);">⚔️ 2. LÍNEA ${ctx.enemyLaner ? `(${esc(ctx.enemyLaner)})` : '(EARLY)'}</strong>
             <span class="badge badge-gold mono">${esc(laneB.summonerSpells.find(s => s.id !== 4)?.name || laneB.summonerSpells[0].name)}</span>
           </div>
           <div class="dual-build-mini-items">
@@ -2089,7 +2093,20 @@ function renderLiveEvaluationOutput() {
             <span style="color: var(--text-dim); font-size: 0.7rem;">→</span>
             ${laneB.buildItems.map(it => `<img src="${esc(it.icon)}" title="${esc(it.name)}" alt="${esc(it.name)}" />`).join('')}
           </div>
-          <div style="font-size: 0.68rem; color: var(--text-muted); line-height: 1.3;">${esc(laneB.routeReason)}</div>
+          <div style="font-size: 0.67rem; color: var(--text-muted); line-height: 1.3;">${esc(laneB.routeReason)}</div>
+        </button>
+
+        <button type="button" class="dual-build-card ${buildMode === 'snowball' ? 'active-snowball' : ''}" data-buildmode="snowball">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
+            <strong style="font-size: 0.74rem; color: var(--crimson);">🔥 3. OFF-META 1v9</strong>
+            <span class="badge badge-crimson mono">${esc(snowB.runes.keystoneName)}</span>
+          </div>
+          <div class="dual-build-mini-items">
+            <img src="${esc(snowB.starterItem.icon)}" title="Inicio: ${esc(snowB.starterItem.name)} (${snowB.starterItem.gold}G)" alt="${esc(snowB.starterItem.name)}" />
+            <span style="color: var(--text-dim); font-size: 0.7rem;">→</span>
+            ${snowB.buildItems.map(it => `<img src="${esc(it.icon)}" title="${esc(it.name)}" alt="${esc(it.name)}" />`).join('')}
+          </div>
+          <div style="font-size: 0.67rem; color: var(--text-muted); line-height: 1.3;">${esc(snowB.routeReason)}</div>
         </button>
       </div>
 
@@ -2149,8 +2166,8 @@ function renderLiveEvaluationOutput() {
       </div>
 
       <div class="loadout-actions">
-        <button id="importAllClientBtn" class="btn btn-primary" title="Importa 1 único Set con AMBAS builds (Equipo + Matchup) + Runas + Summoners">⬇ Importar Set Dual + Runas + F/D</button>
-        <button id="importBuildClientBtn" class="btn" title="Importar 1 Set único con ambas builds (Equipo + Matchup)">📥 Build (2 en 1)</button>
+        <button id="importAllClientBtn" class="btn btn-primary" title="Importa 1 único Set con las 3 builds (Compo + Matchup + Off-Meta 1v9) + Runas + Summoners">⬇ Importar Set (3 en 1) + Runas + F/D</button>
+        <button id="importBuildClientBtn" class="btn" title="Importar 1 Set único con las 3 builds">📥 Build (3 en 1)</button>
         <button id="importRunesClientBtn" class="btn" title="Importar solo Runas al Cliente LoL">⚡ Runas</button>
         <button id="applySpellsClientBtn" class="btn" title="Equipar Summoners en Champ Select">🔥 Summoners</button>
         <button id="copyItemSetJsonBtn" class="btn" title="Copiar JSON de Objetos">📋 JSON</button>

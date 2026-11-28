@@ -706,7 +706,103 @@ export function evaluateLiveDraft({
     }));
     const laneSummoners = [resolveSpell(laneSpell2Id), resolveSpell(4)]; // D = Ignite/Exhaust, F = Flash
 
-    // Build ONE single unified Riot Item Set containing BOTH builds (Comp + Lane Matchup)
+    // ==================== 6. BUILD #3: OFF-META SNOWBALL 1v9 (LLUVIA DE CUCHILLAS / CAZATESOROS) ====================
+    let snowballBuild;
+    if (cKey === 'yasuo' || cKey === 'yone') {
+      const sbPenKey = highEnemyHeal ? 'mortal' : 'ldr';
+      const sbItemKeys = ['yuntal', 'gunmetal', 'collector', 'ie', 'hubris', sbPenKey];
+      const sbNotes = [
+        '1.º Rush: +50 AD + 45% AS + 50% Crit escalable + Ráfaga 30% AS',
+        'Nv.11: +45% AS + Robo de vida (cubre cap Q sin BORK)',
+        '100% Crit con Yun Tal + +10 Letalidad + +25G por kill + Ejecución',
+        'Multiplicador Crítico masivo en HoB + E-Q-R',
+        'AD infinito tras cada derribo + +18 Letalidad',
+        highEnemyHeal ? '40% Cortacuras + Penetración' : '+40% Penetración Armadura para rematar tanques'
+      ];
+      const sbBackCart = {
+        name: '★ Espadón (Yun Tal 1.º)',
+        gold: 1300,
+        items: ['bfsword'],
+        scoreLane: 485,
+        resolvedItems: [ITEMS_DB.bfsword]
+      };
+      const sbRunes = {
+        name: `[MAVA COACH] ${math.name} Off-Meta HoB + Tesoros`,
+        keystoneName: 'Lluvia de cuchillas',
+        shortSubLabel: 'HoB · Impacto · Tesoros | Presteza + Derribado',
+        keystoneIcon: `${RUNE_IMG_BASE}perk-images/Styles/Domination/HailOfBlades/HailOfBlades.png`,
+        primaryStyleIcon: `${RUNE_IMG_BASE}perk-images/Styles/7200_Domination.png`,
+        subStyleIcon: `${RUNE_IMG_BASE}perk-images/Styles/7201_Precision.png`,
+        primaryStyleId: 8100,
+        subStyleId: 8000,
+        selectedPerkIds: [9923, 8143, 8140, 8135, 9104, 8017, 5005, 5008, 5011],
+        summary: 'Lluvia de cuchillas + Impacto repentino + Recuerdo macabro + Cazador de tesoros (+450G) | Leyenda: Presteza (+18% AS) + Derribado (Cut Down)'
+      };
+      const sbSummoners = [resolveSpell(14), resolveSpell(4)]; // D = Prender, F = Destello
+      snowballBuild = {
+        mode: 'snowball',
+        label: 'Snowball Off-Meta 1v9 (HoB + Tesoros)',
+        selectedRouteName: '★ RUTA OFF-META · LLUVIA DE CUCHILLAS + YUN TAL + RECAUDADORA',
+        routeReason: 'HoB + Impacto Repentino + Cazador de Tesoros (+450G) + Presteza/Derribado: máximo burst Nv.1–6 y 100% Crit explosivo a 2 ítems.',
+        routeMetrics: { dmg: '7.45×+ (Burst 1v9)', ehp40: '6,850 EHP (Glass Cannon)', score: 'Snowball Máximo' },
+        totalGold: '18,200G',
+        starterItem,
+        firstBackCart: sbBackCart,
+        buildItems: sbItemKeys.map((k, idx) => ({ slot: idx + 1, key: k, ...ITEMS_DB[k], note: sbNotes[idx] })),
+        situationalPivots,
+        summonerSpells: sbSummoners,
+        spellReason: 'Prender (D) + Destello (F): asegura kill temprano para activar Cazador de Tesoros y Soberbia.',
+        runes: sbRunes
+      };
+    } else {
+      // Akali Snowball 1v9 (Electrocutar + Impacto + Cazador de Tesoros | Claridad Mental + Derribado)
+      const sbItemKeys = ['stormsurge', 'spellslingers', 'mejai', 'shadowflame', 'voidstaff', 'rabadon'];
+      const sbNotes = [
+        '1.º Rush barato (2,800G): +90 AP + 15 MPen + +6% MS + Descarga',
+        'Nv.11: +20 MPen + 8% MPen (daño casi verdadero)',
+        'Snowball 1v9 (1,500G): hasta +145 AP + +10% MS',
+        'Críticos mágicos <40% HP para borrar en E1-E2-Q',
+        '+40% Pen Mágica obligatoria en mid/late',
+        '+30% AP Total (techo >850 AP con Mejai)'
+      ];
+      const sbBackCart = {
+        name: '★ Alternador Hextech + Sello Oscuro',
+        gold: 1450,
+        items: ['alternator', 'darkseal'],
+        scoreLane: 492,
+        resolvedItems: [ITEMS_DB.alternator, ITEMS_DB.darkseal]
+      };
+      const sbRunes = {
+        name: '[MAVA COACH] Akali Off-Meta 1v9 Tesoros + Mejai',
+        keystoneName: 'Electrocutar',
+        shortSubLabel: 'Electrocutar · Impacto · Tesoros | Claridad + Derribado',
+        keystoneIcon: `${RUNE_IMG_BASE}perk-images/Styles/Domination/Electrocute/Electrocute.png`,
+        primaryStyleIcon: `${RUNE_IMG_BASE}perk-images/Styles/7200_Domination.png`,
+        subStyleIcon: `${RUNE_IMG_BASE}perk-images/Styles/7201_Precision.png`,
+        primaryStyleId: 8100,
+        subStyleId: 8000,
+        selectedPerkIds: [8112, 8143, 8140, 8135, 8009, 8017, 5008, 5008, 5011],
+        summary: 'Electrocutar + Impacto repentino + Recuerdo macabro + Cazador de tesoros (+450G) | Claridad mental + Derribado (Cut Down +8%)'
+      };
+      const sbSummoners = [resolveSpell(14), resolveSpell(4)]; // D = Prender, F = Destello
+      snowballBuild = {
+        mode: 'snowball',
+        label: 'Snowball Off-Meta 1v9 (Tesoros + Mejai)',
+        selectedRouteName: '★ RUTA OFF-META · TORMENTA + MEJAI + LLAMASOMBRÍA',
+        routeReason: 'Electrocutar + Impacto + Cazador de Tesoros (+450G) + Claridad Mental/Derribado: aceleración extrema con Mejai y +16% MS para carrilear solo.',
+        routeMetrics: { dmg: '4.35×+ (7,800+ R)', ehp40: '5,650 EHP (Asesina 1v9)', score: 'Snowball Máximo' },
+        totalGold: '16,800G',
+        starterItem,
+        firstBackCart: sbBackCart,
+        buildItems: sbItemKeys.map((k, idx) => ({ slot: idx + 1, key: k, ...ITEMS_DB[k], note: sbNotes[idx] })),
+        situationalPivots,
+        summonerSpells: sbSummoners,
+        spellReason: 'Prender (D) + Destello (F): máxima presión de solo-kill en Nv.3–6 para cargar Sello Oscuro y Cazador de Tesoros.',
+        runes: sbRunes
+      };
+    }
+
+    // Build ONE single unified Riot Item Set containing ALL 3 builds (Comp + Lane Matchup + Off-Meta Snowball)
     const dedupIds = list => list.filter((v, i, arr) => arr.findIndex(x => x.id === v.id) === i);
     const baseSit = cKey === 'akali'
       ? [
@@ -729,12 +825,13 @@ export function evaluateLiveDraft({
       { id: '2003', count: 1 },
       ...firstBackCart.items.map(k => ({ id: ITEMS_DB[k].id, count: 1 })),
       ...laneCart.items.map(k => ({ id: ITEMS_DB[k].id, count: 1 })),
+      ...snowballBuild.firstBackCart.items.map(k => ({ id: ITEMS_DB[k].id, count: 1 })),
       ...laneExtraEarlyItems,
       { id: '2055', count: 1 }
     ]);
 
     const unifiedItemSetJson = {
-      title: `[MAVA COACH] ${math.name} (${pos}) · Compo + Matchup 26.23`,
+      title: `[MAVA COACH] ${math.name} (${pos}) · Compo + Matchup + 1v9 26.23`,
       associatedChampions: [math.id],
       associatedMaps: [11],
       preferredItemSlots: cKey === 'akali'
@@ -742,7 +839,7 @@ export function evaluateLiveDraft({
         : [{ id: '3140', preferredSlot: 1 }, { id: '3139', preferredSlot: 1 }],
       blocks: [
         {
-          type: `1. Inicio (${starterItem.name} 400G) + 1.er Back (${firstBackCart.name.replace(/★\s*/g, '')}${laneCart.name !== firstBackCart.name ? ' / ' + laneCart.name.replace(/★\s*/g, '') : ''})`,
+          type: `1. Inicio (${starterItem.name} 400G) + 1.er Back (Compo / Línea / Off-Meta)`,
           items: backItemsCombined
         },
         {
@@ -754,12 +851,17 @@ export function evaluateLiveDraft({
           items: resolvedLaneItems.map(it => ({ id: it.id, count: 1 }))
         },
         {
-          type: `4. Pivotes Situacionales & Super Build Min 40+ (${math.superBuilds[0].metrics.split('·')[1]?.trim() || 'Techo'})`,
+          type: `4. Off-Meta Snowball 1v9 (${cKey === 'akali' ? 'Tormenta + Mejai' : 'HoB + Yun Tal + Recaudadora'})`,
+          items: snowballBuild.buildItems.map(it => ({ id: it.id, count: 1 }))
+        },
+        {
+          type: `5. Pivotes Situacionales & Super Build Min 40+ (${math.superBuilds[0].metrics.split('·')[1]?.trim() || 'Techo'})`,
           items: dedupIds([...mergedSit, ...math.superBuilds[0].items.map(k => ({ id: ITEMS_DB[k].id, count: 1 }))])
         }
       ]
     };
     compBuild.itemSetJson = unifiedItemSetJson;
+    snowballBuild.itemSetJson = unifiedItemSetJson;
 
     const laneBuild = {
       mode: 'lane',
@@ -815,7 +917,8 @@ export function evaluateLiveDraft({
       runes: runePayload,
       itemSetJson: unifiedItemSetJson,
       compBuild,
-      laneBuild
+      laneBuild,
+      snowballBuild
     };
   });
 
