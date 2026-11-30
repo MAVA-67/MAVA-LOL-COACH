@@ -72,6 +72,16 @@ function attachDrag(el, onCommit) {
   });
 }
 
+function tierCssClass(tier = 'B') {
+  const t = String(tier || 'B').toUpperCase();
+  if (t === 'S+') return 'tier-splus';
+  if (t === 'S') return 'tier-s';
+  if (t === 'A') return 'tier-a';
+  if (t === 'B') return 'tier-b';
+  if (t === 'C') return 'tier-c';
+  return 'tier-d';
+}
+
 function renderOverlay(payload) {
   if (isDragging) return;
   if (!payload || !payload.state || !payload.config) {
@@ -89,18 +99,23 @@ function renderOverlay(payload) {
   root.style.opacity = String(config.opacity ?? 0.95);
 
   const parts = [];
+  const winW = window.innerWidth || state.hudConfig?.width || 1920;
+  const winH = window.innerHeight || state.hudConfig?.height || 1080;
+  const resScale = winH / 1080;
+  const autoSync = config.autoHudSync !== false;
+  const isTabActive = Boolean(tabHeld || state.previewTabHeld || editMode);
 
   if (editMode) {
     parts.push(`
       <div class="edit-toolbar">
-        <span>✋ Arrastra el Contador de CS, la Barra TAB, Q/W/E/R o la Alerta de Ward adonde quieras</span>
+        <span>✋ Arrastra CS, TAB, Q/W/E/R, Badges Mayhem o Builds Mayhem adonde quieras</span>
         <button id="ovSaveLockBtn" class="edit-save-btn">🔒 Guardar y Bloquear</button>
       </div>
     `);
   }
 
   // 1. Champion-Specific CS/min vs Diamond+ (Movable X/Y!)
-  if (config.showCsBenchmark && state.csBenchmark) {
+  if (config.showCsBenchmark && state.csBenchmark && !state.mayhem?.activeMode) {
     const cs = state.csBenchmark;
     const diffTxt = cs.csDiff >= 0 ? `+${cs.csDiff}` : `${cs.csDiff}`;
     const csX = Number(config.csX ?? 1470);
@@ -114,8 +129,8 @@ function renderOverlay(payload) {
     `);
   }
 
-  // 2. Jungle Rotation Ward Alert
-  if (config.showJungleWard && (state.wardAdvisor?.active || editMode)) {
+  // 2. Jungle Rotation Ward Alert (hidden in ARAM Mayhem)
+  if (config.showJungleWard && !state.mayhem?.activeMode && (state.wardAdvisor?.active || editMode)) {
     const w = state.wardAdvisor?.active
       ? state.wardAdvisor
       : { title: '⚠️ WARDEA · Jungla Rotación #1 (~3:00)', message: 'Pon ward en río / picuchillos si no viste al jungla.' };
@@ -136,11 +151,7 @@ function renderOverlay(payload) {
   }
 
   // 3. TAB Gold Diff (Exact Inventory Item Gold + Resolution/Window-Locked HUD Match; TAB does NOT scale with GlobalScale)
-  const isTabActive = Boolean(tabHeld || state.previewTabHeld || editMode);
-  const autoSync = config.autoHudSync !== false;
-  const winH = window.innerHeight || state.hudConfig?.height || 1080;
   const gs = Number(state.hudConfig?.globalScale ?? 0);
-  const resScale = winH / 1080;
   const mirrored = Boolean(state.hudConfig?.mirroredScoreboard);
 
   if (config.showTabGold && isTabActive && state.tabGold) {
@@ -227,6 +238,82 @@ function renderOverlay(payload) {
     `);
   }
 
+  // 5. ARAM Mayhem Augment Tier Badges (S+ / S / A / B / C / D directly underneath each card)
+  const mayhem = state.mayhem;
+  const mayhemScale = Number((Number(config.mayhemScale ?? 1.0) * (autoSync ? resScale : 1)).toFixed(3));
+  const champLabel = mayhem?.champion?.name || state.championName || 'Campeón';
+  const mayhemCards = Array.isArray(mayhem?.offeredCards) ? mayhem.offeredCards : [];
+  const cardsToRender = mayhemCards.length
+    ? mayhemCards
+    : (editMode ? [
+        { id: 1, nameEs: 'Aumento Izquierda', rarityEs: 'Prismático', tier: 'A', rank: 14, winRatePct: 56.4, fx: 0.276, fy: 0.415, isBestChoice: false, recommendationTag: 'VIABLE' },
+        { id: 2, nameEs: 'Aumento Centro (Ejemplo)', rarityEs: 'Prismático', tier: 'S+', rank: 1, winRatePct: 68.9, fx: 0.500, fy: 0.415, isBestChoice: true, recommendationTag: '★ MEJOR ELECCIÓN' },
+        { id: 3, nameEs: 'Aumento Derecha', rarityEs: 'Oro', tier: 'D', rank: 112, winRatePct: 45.2, fx: 0.724, fy: 0.415, isBestChoice: false, recommendationTag: '🎲 REROLL / EVITAR' }
+      ] : []);
+
+  if (config.showMayhemAugments !== false && cardsToRender.length) {
+    cardsToRender.forEach((card, idx) => {
+      const cardX = Math.round(Number(card.fx ?? 0.5) * winW) + Number(config.mayhemOffsetX ?? 0);
+      const badgeTop = Math.round((Number(card.fy ?? 0.415) + 0.325) * winH) + Math.round(Number(config.mayhemCardOffsetY ?? 0) * resScale);
+      const tCls = tierCssClass(card.tier);
+
+      if (!state.inGame && (state.isPreview || editMode)) {
+        const ghostBottomY = badgeTop - 10;
+        parts.push(`
+          <div class="ov-mayhem-ghost-card" style="left: ${cardX}px; top: ${ghostBottomY}px;">
+            ${card.icon ? `<img src="${esc(card.icon)}" alt="${esc(card.nameEs)}" />` : ''}
+            <div class="ov-mayhem-ghost-title">${esc(card.nameEs)}</div>
+            <div class="ov-mayhem-ghost-sub">${esc(card.rarityEs || 'Aumento')} · Carta simulada</div>
+          </div>
+        `);
+      }
+
+      parts.push(`
+        <div class="ov-mayhem-card-badge ov-draggable ${tCls} ${card.isBestChoice ? 'best-pick' : ''}" data-mayhem-card="${idx}" style="left: ${cardX}px; top: ${badgeTop}px; transform: translateX(-50%) scale(${mayhemScale});">
+          ${card.isBestChoice ? `<div class="mayhem-best-ribbon">★ MEJOR PARA ${esc(champLabel.toUpperCase())}</div>` : ''}
+          <div class="mayhem-badge-main">
+            <div class="mayhem-tier-box num">${esc(card.tier)}</div>
+            <div class="mayhem-badge-info">
+              <div class="mayhem-badge-name">${esc(card.nameEs)}</div>
+              <div class="mayhem-badge-meta num">
+                <span>#${card.rank || '-'} ${esc(champLabel)}</span>
+                <span>·</span>
+                <span>${card.winRatePct ?? '-'}% WR</span>
+              </div>
+              <div class="mayhem-badge-rec">${esc(card.recommendationTag || '')}</div>
+            </div>
+          </div>
+        </div>
+      `);
+    });
+  }
+
+  // 6. ARAM Mayhem Top 3 Builds Mini-HUD (Best #1 -> Worst #3)
+  const mayhemBuilds = Array.isArray(mayhem?.builds) ? mayhem.builds : [];
+  if (config.showMayhemBuildsHud !== false && mayhemBuilds.length && (mayhemCards.length || isTabActive || state.isPreview || editMode)) {
+    const bx = Number(config.mayhemBuildsX ?? 18);
+    const by = Number(config.mayhemBuildsY ?? 140);
+    parts.push(`
+      <div id="ovMayhemBuildsWidget" class="ov-mayhem-builds-hud ov-draggable" style="left: ${bx}px; top: ${by}px; transform: scale(${mayhemScale});">
+        <div class="mayhem-hud-head">
+          <span>🎲 ${esc(champLabel)} · Top 3 Builds Mayhem</span>
+          <span class="num">Mejor → Peor</span>
+        </div>
+        ${mayhemBuilds.slice(0, 3).map((b, i) => `
+          <div class="mayhem-hud-row ${i === 0 ? 'top-1' : ''}">
+            <div class="mayhem-hud-row-top">
+              <span style="color: ${i === 0 ? '#6ee7b7' : i === 1 ? '#7dd3fc' : '#fde68a'};">${esc(b.rankLabel)} · ${esc(b.archetypeLabel)}</span>
+              <span class="num" style="color: #cbd5e1;">[${esc(b.tier)}] ${b.winRatePct}%</span>
+            </div>
+            <div class="mayhem-hud-items">
+              ${(b.fullItems || []).slice(0, 6).map(it => `<img src="${esc(it.icon)}" title="${esc(it.name)}" alt="${esc(it.name)}" />`).join('')}
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    `);
+  }
+
   root.innerHTML = parts.join('');
 
   if (editMode) {
@@ -255,6 +342,21 @@ function renderOverlay(payload) {
       const curOffX = Number(config.skillBarOffsetX ?? -68);
       const curOffY = Number(config.skillBarOffsetY ?? 0);
       await window.mavaOverlay?.savePositions({ skillBarOffsetY: curOffY - dy, skillBarOffsetX: curOffX + dx });
+    });
+
+    document.querySelectorAll('.ov-mayhem-card-badge').forEach(el => {
+      attachDrag(el, async ({ dx, dy }) => {
+        const curOffY = Number(config.mayhemCardOffsetY ?? 0);
+        const curOffX = Number(config.mayhemOffsetX ?? 0);
+        await window.mavaOverlay?.savePositions({
+          mayhemCardOffsetY: curOffY + Math.round(dy / resScale),
+          mayhemOffsetX: curOffX + dx
+        });
+      });
+    });
+
+    attachDrag(document.getElementById('ovMayhemBuildsWidget'), async ({ newLeft, newTop }) => {
+      await window.mavaOverlay?.savePositions({ mayhemBuildsX: newLeft, mayhemBuildsY: newTop });
     });
   }
 }

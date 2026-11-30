@@ -10,6 +10,13 @@ import { getLiveClientSnapshot, fetchLiveInGameData, readLolHudConfig, importBui
 import { getChampionRoleRates } from './src/rolePredictor.mjs';
 import { evaluateLiveDraft } from './src/liveDraftEngine.mjs';
 import { computeDiamondCsBenchmark, computeSkillLevelUpPlan, computeTabGoldDiff, computeJungleWardAdvisor } from './src/overlayEngine.mjs';
+import {
+  getMayhemChampionGuide,
+  getMayhemRankingSummary,
+  matchMayhemAugmentCards,
+  buildSimulatedMayhemOffer,
+  warmMayhemCatalog
+} from './src/aramMayhemEngine.mjs';
 
 const overlayStateTracker = {
   lastGameTimeSec: 0,
@@ -18,9 +25,15 @@ const overlayStateTracker = {
   lastJunglerSeenAtSec: null,
   lastEnemyLaner: '',
   lastEnemies: [],
+  mayhemOcr: {
+    phrases: [],
+    updatedAt: 0
+  },
   preview: {
     active: false,
     tabHeld: false,
+    mayhemSimActive: false,
+    mayhemShowBuilds: true,
     championName: 'Yasuo',
     enemyLaner: 'Jax',
     position: 'MID',
@@ -322,6 +335,34 @@ const server = http.createServer(async (req, res) => {
         const effectiveEnemies = enemies.length ? enemies : overlayStateTracker.lastEnemies;
         const catalog = await getDDragonCatalog();
 
+        const gameMode = String(liveData.gameData?.gameMode || 'CLASSIC').toUpperCase();
+        const isMayhemMode = ['KIWI', 'CHERRY', 'ARAM'].includes(gameMode);
+        const isDead = Boolean(me.isDead);
+        if (isMayhemMode) {
+          ward.active = false;
+          ward.urgent = false;
+        }
+
+        const freshOcr = (Date.now() - overlayStateTracker.mayhemOcr.updatedAt) < 7500;
+        let mayhem = null;
+        if (isMayhemMode || (freshOcr && overlayStateTracker.mayhemOcr.phrases.length > 0)) {
+          const champLookup = String(me.rawChampionName || '').split('_').pop() || me.championName || 'Yasuo';
+          const guide = await getMayhemChampionGuide(champLookup, catalog);
+          const matchedCards = freshOcr ? matchMayhemAugmentCards(overlayStateTracker.mayhemOcr.phrases, guide) : [];
+          const offeredCards = (matchedCards.length >= 2 || (matchedCards.length === 1 && (isDead || gameTimeSec < 115)))
+            ? matchedCards
+            : [];
+          mayhem = {
+            activeMode: isMayhemMode,
+            isSimulated: false,
+            gameMode,
+            isDead,
+            champion: guide.champion,
+            offeredCards,
+            builds: guide.builds
+          };
+        }
+
         return sendJson(res, 200, {
           inGame: true,
           isPreview: false,
@@ -344,7 +385,8 @@ const server = http.createServer(async (req, res) => {
             abilities: ap.abilities || null,
             level: Number(ap.level || me.level || 1)
           }),
-          wardAdvisor: ward
+          wardAdvisor: ward,
+          mayhem
         });
       }
 
@@ -364,6 +406,9 @@ const server = http.createServer(async (req, res) => {
         junglerRecentlySeenAtSec: null,
         wardScoreAtWindowStart: 0
       });
+      const simMayhem = p.mayhemSimActive
+        ? await buildSimulatedMayhemOffer(p.championName || 'Yasuo', await getDDragonCatalog())
+        : null;
 
       return sendJson(res, 200, {
         inGame: false,
@@ -411,8 +456,33 @@ const server = http.createServer(async (req, res) => {
           abilities: simAbilities,
           level: Number(p.level || 3)
         }),
-        wardAdvisor: simWard
+        wardAdvisor: simWard,
+        mayhem: simMayhem
       });
+    }
+
+    // API: ARAM Mayhem Summary & Per-Champion Tier List + Top 3 Builds
+    if (req.method === 'GET' && pathname === '/api/mayhem/summary') {
+      const catalog = await getDDragonCatalog();
+      const summary = await getMayhemRankingSummary(catalog);
+      return sendJson(res, 200, summary);
+    }
+
+    if (req.method === 'GET' && pathname === '/api/mayhem/champion') {
+      const champion = url.searchParams.get('champion') || 'Yasuo';
+      const catalog = await getDDragonCatalog();
+      const guide = await getMayhemChampionGuide(champion, catalog);
+      return sendJson(res, 200, guide);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/mayhem/ocr') {
+      const body = await readJsonBody(req);
+      const phrases = body?.clear ? [] : (Array.isArray(body?.phrases) ? body.phrases : []);
+      overlayStateTracker.mayhemOcr = {
+        phrases,
+        updatedAt: Date.now()
+      };
+      return sendJson(res, 200, { ok: true, count: phrases.length });
     }
 
     if (req.method === 'POST' && pathname === '/api/overlays/preview') {
@@ -531,6 +601,7 @@ export function startCoachServer(preferredPort = PORT) {
     server.listen(preferredPort, () => {
       server.removeListener('error', onError);
       console.log(`MAVA#NKP High-Elo LoL Coach running at http://localhost:${preferredPort}`);
+      warmMayhemCatalog().catch(() => {});
       resolve({ port: preferredPort, reused: false, server });
     });
   });

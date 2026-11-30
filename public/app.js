@@ -153,9 +153,10 @@ async function init() {
     console.error('Error loading static data:', err);
   }
 
-    await loadSummonerData(false);
+  await loadSummonerData(false);
   await runLiveDraftEvaluation();
   initOverlaysTab();
+  initMayhemTab();
   pollLiveLolClient();
   setInterval(pollLiveLolClient, 2500);
 }
@@ -1589,6 +1590,7 @@ async function pollLiveLolClient() {
         }
         renderLiveDraftBoard();
         renderLiveEvaluationOutput();
+        handleLiveMayhemClientUpdate(data.client);
       } else if (data.evaluation?.liveInGameAdvice) {
         const ig = data.evaluation.liveInGameAdvice;
         if (document.getElementById('autoSyncLcuCheck')?.checked) {
@@ -1617,7 +1619,9 @@ async function pollLiveLolClient() {
           badge.textContent = `● EN PARTIDA · ${ig.championName} (${ig.gameTimeFormatted})`;
         }
         renderInGameBanner(ig);
+        handleLiveMayhemClientUpdate(data.client);
       } else {
+        handleLiveMayhemClientUpdate(data.client);
         if (badge) {
           badge.classList.remove('live-active');
           badge.textContent = 'SIMULADOR';
@@ -1627,6 +1631,7 @@ async function pollLiveLolClient() {
         }
       }
     } else {
+      handleLiveMayhemClientUpdate(null);
       dot.classList.remove('online');
       lbl.textContent = 'LoL: Cerrado';
       if (badge) {
@@ -2682,6 +2687,8 @@ const overlayUiState = {
     showCsBenchmark: true,
     showSkillHighlight: true,
     showJungleWard: true,
+    showMayhemAugments: true,
+    showMayhemBuildsHud: true,
     opacity: 0.95,
     csX: 1550,
     csY: 31,
@@ -2696,7 +2703,12 @@ const overlayUiState = {
     skillBarBottomPx: 40,
     skillBarOffsetX: -68,
     skillBarOffsetY: 8,
-    skillBarScale: 1.0
+    skillBarScale: 1.0,
+    mayhemCardOffsetY: 0,
+    mayhemOffsetX: 0,
+    mayhemScale: 1.0,
+    mayhemBuildsX: 18,
+    mayhemBuildsY: 140
   },
   screenPreview: false,
   editMode: false
@@ -2714,6 +2726,8 @@ function syncOverlayControlsFromConfig() {
   setChk('ovCsBenchCheck', cfg.showCsBenchmark);
   setChk('ovSkillCheck', cfg.showSkillHighlight);
   setChk('ovWardCheck', cfg.showJungleWard);
+  setChk('ovMayhemAugCheck', cfg.showMayhemAugments !== false);
+  setChk('ovMayhemBuildsCheck', cfg.showMayhemBuildsHud !== false);
 
   setVal('ovCsXRange', cfg.csX ?? 1550);
   setVal('ovCsYRange', cfg.csY ?? 31);
@@ -2724,6 +2738,8 @@ function syncOverlayControlsFromConfig() {
   setVal('ovSkillBottomRange', cfg.skillBarBottomPx ?? 40);
   setVal('ovSkillOffXRange', cfg.skillBarOffsetX ?? -68);
   setVal('ovSkillScaleRange', cfg.skillBarScale ?? 1.0);
+  setVal('ovMayhemOffYRange', cfg.mayhemCardOffsetY ?? 0);
+  setVal('ovMayhemScaleRange', cfg.mayhemScale ?? 1.0);
   setVal('ovOpacityRange', cfg.opacity ?? 0.95);
 
   setTxt('ovCsXLbl', `${cfg.csX ?? 1550}px`);
@@ -2735,6 +2751,8 @@ function syncOverlayControlsFromConfig() {
   setTxt('ovSkillBottomLbl', `${cfg.skillBarBottomPx ?? 40}px`);
   setTxt('ovSkillOffXLbl', `${cfg.skillBarOffsetX ?? -68}px`);
   setTxt('ovSkillScaleLbl', `${Number(cfg.skillBarScale ?? 1.0).toFixed(2)}×`);
+  setTxt('ovMayhemOffYLbl', `${cfg.mayhemCardOffsetY ?? 0}px`);
+  setTxt('ovMayhemScaleLbl', `${Number(cfg.mayhemScale ?? 1.0).toFixed(2)}×`);
   setTxt('ovOpacityLbl', `${Math.round(Number(cfg.opacity ?? 0.95) * 100)}%`);
 }
 
@@ -2766,6 +2784,7 @@ async function refreshOverlaysPreview() {
   const goldDiff = Number(document.getElementById('ovSimGoldRange')?.value || 620);
   const cs = Number(document.getElementById('ovSimCsRange')?.value || 24);
   const tabHeld = Boolean(document.getElementById('ovSimTabCheck')?.checked);
+  const mayhemSimActive = Boolean(document.getElementById('ovSimMayhemCheck')?.checked);
 
   const gLbl = document.getElementById('ovSimGoldLbl');
   const cLbl = document.getElementById('ovSimCsLbl');
@@ -2779,6 +2798,7 @@ async function refreshOverlaysPreview() {
       body: JSON.stringify({
         active: overlayUiState.screenPreview,
         tabHeld,
+        mayhemSimActive,
         championName: champ,
         enemyLaner: enemy,
         position: 'MID',
@@ -2874,6 +2894,33 @@ function renderInlineOverlayStage(st, tabHeld) {
         </div>
       </div>
     ` : ''}
+
+    ${cfg.showMayhemAugments !== false && st.mayhem?.offeredCards?.length ? `
+      <div>
+        <div class="mono" style="font-size: 0.68rem; color: #f472b6; font-weight: 800; margin-bottom: 4px;">
+          🎲 ARAM MAYHEM · ${esc(st.mayhem.champion?.name || st.championName)} (Tier debajo de cada aumento)
+        </div>
+        <div class="ov-inline-mayhem-row">
+          ${st.mayhem.offeredCards.map(c => {
+            const tBg = c.tier === 'S+' ? 'linear-gradient(135deg,#f472b6,#fde047,#38bdf8);color:#080c14;'
+              : c.tier === 'S' ? 'background:rgba(16,185,129,0.28);color:#6ee7b7;'
+              : c.tier === 'A' ? 'background:rgba(56,189,248,0.25);color:#7dd3fc;'
+              : c.tier === 'B' ? 'background:rgba(245,158,11,0.24);color:#fde68a;'
+              : c.tier === 'C' ? 'background:rgba(251,146,60,0.24);color:#fed7aa;'
+              : 'background:rgba(239,68,68,0.25);color:#fecaca;';
+            return `
+              <div class="ov-inline-mayhem-card ${c.isBestChoice ? 'best' : ''}">
+                <div class="ov-inline-mayhem-tier mono" style="background: ${tBg}">${esc(c.tier)}</div>
+                <div style="min-width: 0; flex: 1;">
+                  <div style="font-size: 0.71rem; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${esc(c.nameEs)}</div>
+                  <div class="mono" style="font-size: 0.64rem; color: ${c.isBestChoice ? '#34d399' : 'var(--text-muted)'};">#${c.rank} · ${c.winRatePct}% · ${esc(c.recommendationTag)}</div>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    ` : ''}
   `;
 
   if (strip && sp?.order18) {
@@ -2913,6 +2960,8 @@ async function initOverlaysTab() {
   document.getElementById('ovCsBenchCheck')?.addEventListener('change', e => pushOverlayConfig({ showCsBenchmark: e.target.checked }));
   document.getElementById('ovSkillCheck')?.addEventListener('change', e => pushOverlayConfig({ showSkillHighlight: e.target.checked }));
   document.getElementById('ovWardCheck')?.addEventListener('change', e => pushOverlayConfig({ showJungleWard: e.target.checked }));
+  document.getElementById('ovMayhemAugCheck')?.addEventListener('change', e => pushOverlayConfig({ showMayhemAugments: e.target.checked }));
+  document.getElementById('ovMayhemBuildsCheck')?.addEventListener('change', e => pushOverlayConfig({ showMayhemBuildsHud: e.target.checked }));
 
   document.getElementById('ovCsXRange')?.addEventListener('input', e => pushOverlayConfig({ csX: Number(e.target.value) }));
   document.getElementById('ovCsYRange')?.addEventListener('input', e => pushOverlayConfig({ csY: Number(e.target.value) }));
@@ -2923,7 +2972,20 @@ async function initOverlaysTab() {
   document.getElementById('ovSkillBottomRange')?.addEventListener('input', e => pushOverlayConfig({ skillBarBottomPx: Number(e.target.value) }));
   document.getElementById('ovSkillOffXRange')?.addEventListener('input', e => pushOverlayConfig({ skillBarOffsetX: Number(e.target.value) }));
   document.getElementById('ovSkillScaleRange')?.addEventListener('input', e => pushOverlayConfig({ skillBarScale: Number(e.target.value) }));
+  document.getElementById('ovMayhemOffYRange')?.addEventListener('input', e => pushOverlayConfig({ mayhemCardOffsetY: Number(e.target.value) }));
+  document.getElementById('ovMayhemScaleRange')?.addEventListener('input', e => pushOverlayConfig({ mayhemScale: Number(e.target.value) }));
   document.getElementById('ovOpacityRange')?.addEventListener('input', e => pushOverlayConfig({ opacity: Number(e.target.value) }));
+
+  // Populate #ovSimChamp with all 173 champions (core pool pinned at top)
+  const simChampEl = document.getElementById('ovSimChamp');
+  if (simChampEl && state.staticData?.allChampions?.length) {
+    const pinned = ['Yasuo', 'Yone', 'Akali'];
+    const rest = state.staticData.allChampions.filter(c => !pinned.includes(c.ddKey));
+    simChampEl.innerHTML = [
+      ...pinned.map(k => `<option value="${k}">${k}</option>`),
+      ...rest.map(c => `<option value="${esc(c.ddKey)}">${esc(c.name)}</option>`)
+    ].join('');
+  }
 
   const editBtn = document.getElementById('ovEditModeBtn');
   const applyEditUi = active => {
@@ -2960,11 +3022,16 @@ async function initOverlaysTab() {
       skillBarBottomPx: 40,
       skillBarOffsetX: -68,
       skillBarOffsetY: 8,
-      skillBarScale: 1.0
+      skillBarScale: 1.0,
+      mayhemCardOffsetY: 0,
+      mayhemOffsetX: 0,
+      mayhemScale: 1.0,
+      mayhemBuildsX: 18,
+      mayhemBuildsY: 140
     });
   });
 
-  ['ovSimChamp', 'ovSimEnemy', 'ovSimLevel', 'ovSimTime', 'ovSimGoldRange', 'ovSimCsRange', 'ovSimTabCheck'].forEach(id => {
+  ['ovSimChamp', 'ovSimEnemy', 'ovSimLevel', 'ovSimTime', 'ovSimGoldRange', 'ovSimCsRange', 'ovSimTabCheck', 'ovSimMayhemCheck'].forEach(id => {
     document.getElementById(id)?.addEventListener('input', refreshOverlaysPreview);
     document.getElementById(id)?.addEventListener('change', refreshOverlaysPreview);
   });
@@ -2980,6 +3047,346 @@ async function initOverlaysTab() {
   });
 
   refreshOverlaysPreview();
+}
+
+// ==================== TAB: ARAM MAYHEM (TIER LIST S+..D + TOP 3 BUILDS) ====================
+const mayhemUiState = {
+  champKey: 'Yasuo',
+  guide: null,
+  summaryById: new Map(),
+  rarityFilter: 'ALL',
+  searchQuery: '',
+  toast: null,
+  lastAutoChampKey: '',
+  benchChampions: []
+};
+
+function tierBadgeClass(tier = 'B') {
+  const t = String(tier || 'B').toUpperCase();
+  if (t === 'S+') return 't-splus';
+  if (t === 'S') return 't-s';
+  if (t === 'A') return 't-a';
+  if (t === 'B') return 't-b';
+  if (t === 'C') return 't-c';
+  return 't-d';
+}
+
+function handleLiveMayhemClientUpdate(client) {
+  const badge = document.getElementById('mayhemLiveStatusBadge');
+  if (!client || !client.lcuConnected) {
+    if (badge) {
+      badge.classList.remove('live-active');
+      badge.textContent = 'ARAM: MAYHEM · MANUAL';
+    }
+    mayhemUiState.benchChampions = [];
+    renderMayhemBench();
+    return;
+  }
+
+  const isModeMayhem = Boolean(client.isMayhem || client.isAram || client.inGame?.isMayhem);
+  if (badge) {
+    badge.classList.toggle('live-active', isModeMayhem);
+    if (client.inGame?.isMayhem) {
+      badge.textContent = `● ARAM MAYHEM EN PARTIDA · ${client.inGame.championName}`;
+    } else if (client.phase === 'ChampSelect' && isModeMayhem) {
+      badge.textContent = `● ARAM MAYHEM CHAMP SELECT`;
+    } else {
+      badge.textContent = 'ARAM: MAYHEM · LISTO';
+    }
+  }
+
+  mayhemUiState.benchChampions = isModeMayhem && client.champSelect?.benchChampions
+    ? client.champSelect.benchChampions
+    : [];
+  renderMayhemBench();
+
+  const liveChampKey = client.inGame?.isMayhem
+    ? (client.inGame.championDdKey || client.inGame.championName)
+    : (isModeMayhem ? (client.champSelect?.myChampionDdKey || client.champSelect?.myChampionName) : '');
+
+  if (liveChampKey && liveChampKey !== mayhemUiState.lastAutoChampKey) {
+    mayhemUiState.lastAutoChampKey = liveChampKey;
+    const sel = document.getElementById('mayhemChampSelect');
+    if (sel) sel.value = liveChampKey;
+    loadMayhemChampionGuide(liveChampKey);
+  }
+}
+
+function renderMayhemBench() {
+  const el = document.getElementById('mayhemBenchStrip');
+  if (!el) return;
+  const list = mayhemUiState.benchChampions || [];
+  if (!list.length) {
+    el.hidden = true;
+    el.innerHTML = '';
+    return;
+  }
+  el.hidden = false;
+  el.innerHTML = `
+    <div class="mayhem-bench-row">
+      <span class="mono" style="font-size: 0.7rem; color: var(--cyan); font-weight: 800;">BANQUILLO EN VIVO:</span>
+      ${list.map(b => {
+        const meta = mayhemUiState.summaryById.get(Number(b.championId));
+        return `
+          <button class="mayhem-bench-chip" data-bench-champ="${esc(b.ddKey || b.name)}">
+            <img src="${esc(b.icon)}" alt="${esc(b.name)}" />
+            <span>${esc(b.name)}</span>
+            ${meta ? `<span class="mono" style="color: ${meta.tier === 'S' ? '#34d399' : meta.tier === 'A' ? '#38bdf8' : '#fbbf24'};">[${esc(meta.tier)} · ${meta.winRatePct}%]</span>` : ''}
+          </button>
+        `;
+      }).join('')}
+    </div>
+  `;
+  el.querySelectorAll('[data-bench-champ]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.benchChamp;
+      const sel = document.getElementById('mayhemChampSelect');
+      if (sel) sel.value = key;
+      loadMayhemChampionGuide(key);
+    });
+  });
+}
+
+async function loadMayhemChampionGuide(champKey) {
+  mayhemUiState.champKey = champKey || 'Yasuo';
+  const buildsEl = document.getElementById('mayhemBuildsGrid');
+  if (buildsEl) buildsEl.innerHTML = `<div class="text-muted">Cargando builds y tier list de ARAM Mayhem para ${esc(mayhemUiState.champKey)}...</div>`;
+  try {
+    const guide = await fetch(`/api/mayhem/champion?champion=${encodeURIComponent(mayhemUiState.champKey)}`).then(r => r.json());
+    if (guide?.error) throw new Error(guide.error);
+    mayhemUiState.guide = guide;
+    renderMayhemTab();
+  } catch (err) {
+    if (buildsEl) buildsEl.innerHTML = `<div style="color: var(--crimson);">Error cargando datos de ARAM Mayhem: ${esc(err.message)}</div>`;
+  }
+}
+
+async function importMayhemItemSet(itemSet, champDdKey) {
+  const toastEl = document.getElementById('mayhemToastBanner');
+  try {
+    const res = await fetch('/api/live/import-build', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ itemSet, champDdKey })
+    }).then(r => r.json());
+    if (res.error) throw new Error(res.error);
+    if (toastEl) {
+      toastEl.hidden = false;
+      toastEl.textContent = `✓ ${res.message}`;
+    }
+  } catch (err) {
+    if (toastEl) {
+      toastEl.hidden = false;
+      toastEl.textContent = `✕ Error al importar build: ${err.message}`;
+    }
+  }
+}
+
+function renderMayhemTab() {
+  const g = mayhemUiState.guide;
+  if (!g) return;
+  const ch = g.champion || {};
+
+  const bannerEl = document.getElementById('mayhemChampBanner');
+  if (bannerEl) {
+    bannerEl.innerHTML = `
+      <div class="mayhem-champ-header">
+        <div style="display: flex; align-items: center; gap: 11px;">
+          <img src="${esc(ch.icon)}" style="width: 48px; height: 48px; border-radius: 10px; border: 1.5px solid var(--border-bright);" alt="${esc(ch.name)}" />
+          <div>
+            <div style="display: flex; align-items: center; gap: 7px; flex-wrap: wrap;">
+              <strong style="font-size: 1.05rem;">${esc(ch.name)}</strong>
+              <span class="badge badge-cyan mono">Tier ${esc(ch.tier)} · #${ch.rank || '-'}</span>
+              <span class="badge badge-emerald mono">${ch.winRatePct}% WR</span>
+              <span class="badge badge-gold mono">Parche ${esc(g.patch)}</span>
+            </div>
+            <div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 2px;">
+              Muestra analizada: <strong class="mono">${Number(ch.games || 0).toLocaleString('es-ES')}</strong> partidas de ${esc(ch.name)} en ARAM Mayhem (${Number(g.totalMatches || 0).toLocaleString('es-ES')} totales)
+            </div>
+          </div>
+        </div>
+        <div class="mono" style="font-size: 0.72rem; color: #f472b6;">
+          Overlay OCR in-game: Lee 3 cartas y muestra <strong>S+ / S / A / B / C / D</strong> debajo de cada aumento
+        </div>
+      </div>
+    `;
+  }
+
+  // Render Top 3 Builds (Best -> Worst)
+  const buildsEl = document.getElementById('mayhemBuildsGrid');
+  if (buildsEl) {
+    buildsEl.innerHTML = (g.builds || []).map(b => `
+      <div class="mayhem-build-card rank-${b.rank}">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
+          <span class="badge ${b.rank === 1 ? 'badge-emerald' : b.rank === 2 ? 'badge-cyan' : 'badge-gold'} mono">${esc(b.rankLabel)}</span>
+          <span class="mono" style="font-size: 0.74rem; font-weight: 800; color: var(--text-main);">[${esc(b.tier)}] ${b.winRatePct}% WR · ${b.pickRatePct}% PR</span>
+        </div>
+        <div style="display: flex; align-items: baseline; justify-content: space-between;">
+          <strong style="font-size: 0.92rem;">${esc(b.archetypeLabel)}</strong>
+          <span class="mono" style="font-size: 0.68rem; color: var(--text-muted);">${Number(b.games || 0).toLocaleString('es-ES')} partidas</span>
+        </div>
+
+        ${b.starters?.length ? `
+          <div style="display: flex; align-items: center; gap: 5px; font-size: 0.7rem; color: var(--text-muted);">
+            <span>Inicio:</span>
+            ${b.starters.map(it => `<img src="${esc(it.icon)}" title="${esc(it.name)} (${it.gold}G)" style="width: 24px; height: 24px; border-radius: 5px; border: 1px solid var(--border);" />`).join('')}
+            ${b.bootsSkipped ? `<span class="mono" style="color: var(--gold); margin-left: 4px;">(Sin botas)</span>` : ''}
+          </div>
+        ` : ''}
+
+        <div class="mayhem-items-strip">
+          ${(b.fullItems || []).map((it, idx) => `
+            <div class="mayhem-item-tile" title="${idx + 1}.º ${esc(it.name)} (${it.gold}G)">
+              <span class="mayhem-item-ord mono">${idx + 1}</span>
+              <img src="${esc(it.icon)}" alt="${esc(it.name)}" />
+            </div>
+            ${idx < (b.fullItems || []).length - 1 ? '<span style="color: var(--text-dim); font-size: 0.72rem;">→</span>' : ''}
+          `).join('')}
+        </div>
+
+        ${b.situationalItems?.length ? `
+          <div style="display: flex; align-items: center; gap: 5px; font-size: 0.69rem; color: var(--text-muted);">
+            <span>Situacional:</span>
+            ${b.situationalItems.map(it => `<img src="${esc(it.icon)}" title="${esc(it.name)} (${it.gold}G)" style="width: 22px; height: 22px; border-radius: 4px; border: 1px solid var(--border);" />`).join('')}
+          </div>
+        ` : ''}
+
+        <button class="btn btn-xs mayhem-import-single-btn" data-build-rank="${b.rank}" style="margin-top: auto; align-self: flex-start;">📥 Importar Build #${b.rank} al LoL</button>
+      </div>
+    `).join('');
+
+    buildsEl.querySelectorAll('.mayhem-import-single-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const rank = Number(btn.dataset.buildRank);
+        const target = (g.builds || []).find(x => x.rank === rank);
+        if (target?.itemSetJson) importMayhemItemSet(target.itemSetJson, ch.ddKey);
+      });
+    });
+  }
+
+  // Render Tier List S+ -> D
+  const tierEl = document.getElementById('mayhemTierListContainer');
+  if (tierEl) {
+    const q = mayhemUiState.searchQuery.trim().toLowerCase();
+    const rar = mayhemUiState.rarityFilter;
+    const tiers = ['S+', 'S', 'A', 'B', 'C', 'D'];
+    tierEl.innerHTML = tiers.map(t => {
+      const items = (g.augments || []).filter(a => {
+        if (a.tier !== t) return false;
+        if (rar !== 'ALL' && a.rarity !== rar) return false;
+        if (q && !a.nameEs.toLowerCase().includes(q) && !a.nameEn.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      if (!items.length) return '';
+      return `
+        <div class="mayhem-tier-row">
+          <div class="mayhem-tier-label ${tierBadgeClass(t)} mono">${esc(t)}</div>
+          <div class="mayhem-aug-chips">
+            ${items.map(a => `
+              <div class="mayhem-aug-chip rarity-${esc(a.rarity)}" title="${esc(a.nameEs)} (${esc(a.nameEn)}) · ${esc(a.rarityEs)} · #${a.rank} · ${a.winRatePct}% WR (${a.games} partidas)">
+                ${a.icon ? `<img src="${esc(a.icon)}" loading="lazy" alt="${esc(a.nameEs)}" />` : ''}
+                <div style="min-width: 0;">
+                  <div style="font-size: 0.75rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 155px;">${esc(a.nameEs)}</div>
+                  <div class="mono" style="font-size: 0.65rem; color: var(--text-muted);">#${a.rank} · <strong style="color: ${a.winRatePct >= ch.winRatePct ? 'var(--emerald)' : 'var(--text-muted)'};">${a.winRatePct}%</strong> · ${esc(a.rarityEs)}</div>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    }).join('') || `<div class="text-muted">No hay aumentos que coincidan con el filtro actual.</div>`;
+  }
+
+  // Combos
+  const combosEl = document.getElementById('mayhemCombosStrip');
+  if (combosEl) {
+    const combos = g.combos || [];
+    combosEl.innerHTML = combos.length ? `
+      <div style="font-size: 0.76rem; font-weight: 700; color: var(--gold); margin-bottom: 6px;">🔥 Mejores Combos de 2 Aumentos en ${esc(ch.name)}:</div>
+      <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+        ${combos.slice(0, 6).map(c => `
+          <div style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 8px; background: var(--bg-base); border: 1px solid var(--border-bright); font-size: 0.72rem;">
+            ${c.augments.map(a => `<span style="font-weight: 700;">${esc(a.nameEs)}</span>`).join(' <span style="color:var(--gold);">+</span> ')}
+            <span class="mono" style="color: var(--emerald); font-weight: 800;">${c.winRatePct}% WR</span>
+          </div>
+        `).join('')}
+      </div>
+    ` : '';
+  }
+}
+
+function populateMayhemChampSelect(filter = '') {
+  const sel = document.getElementById('mayhemChampSelect');
+  if (!sel || !state.staticData?.allChampions) return;
+  const q = filter.trim().toLowerCase();
+  const list = state.staticData.allChampions.filter(c =>
+    !q || c.name.toLowerCase().includes(q) || c.ddKey.toLowerCase().includes(q)
+  );
+  sel.innerHTML = list.map(c =>
+    `<option value="${esc(c.ddKey)}" ${c.ddKey.toLowerCase() === mayhemUiState.champKey.toLowerCase() ? 'selected' : ''}>${esc(c.name)}</option>`
+  ).join('');
+}
+
+async function initMayhemTab() {
+  populateMayhemChampSelect();
+
+  fetch('/api/mayhem/summary').then(r => r.json()).then(sum => {
+    for (const c of sum?.champions || []) {
+      mayhemUiState.summaryById.set(Number(c.id), c);
+    }
+    renderMayhemBench();
+  }).catch(() => {});
+
+  document.getElementById('mayhemChampSearch')?.addEventListener('input', e => {
+    populateMayhemChampSelect(e.target.value);
+    const sel = document.getElementById('mayhemChampSelect');
+    if (sel && sel.options.length === 1) {
+      loadMayhemChampionGuide(sel.value);
+    }
+  });
+
+  document.getElementById('mayhemChampSelect')?.addEventListener('change', e => {
+    loadMayhemChampionGuide(e.target.value);
+  });
+
+  document.getElementById('mayhemAugSearchInput')?.addEventListener('input', e => {
+    mayhemUiState.searchQuery = e.target.value;
+    renderMayhemTab();
+  });
+
+  document.querySelectorAll('#mayhemRarityFilter .seg-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      mayhemUiState.rarityFilter = btn.dataset.rarity || 'ALL';
+      document.querySelectorAll('#mayhemRarityFilter .seg-btn').forEach(b => b.classList.toggle('active', b === btn));
+      renderMayhemTab();
+    });
+  });
+
+  document.getElementById('mayhemImportAllBuildsBtn')?.addEventListener('click', () => {
+    const g = mayhemUiState.guide;
+    if (g?.combinedItemSet) importMayhemItemSet(g.combinedItemSet, g.champion.ddKey);
+  });
+
+  document.getElementById('mayhemProjectOverlayBtn')?.addEventListener('click', async () => {
+    overlayUiState.screenPreview = !overlayUiState.screenPreview;
+    const simChamp = document.getElementById('ovSimChamp');
+    if (simChamp) simChamp.value = mayhemUiState.guide?.champion?.ddKey || mayhemUiState.champKey;
+    const simMayhem = document.getElementById('ovSimMayhemCheck');
+    if (simMayhem) simMayhem.checked = true;
+    const screenBtn = document.getElementById('ovScreenPreviewBtn');
+    if (screenBtn) {
+      screenBtn.textContent = overlayUiState.screenPreview ? '👁 Proyectar: ON' : '👁 Proyectar: OFF';
+      screenBtn.classList.toggle('btn-emerald', overlayUiState.screenPreview);
+    }
+    const projBtn = document.getElementById('mayhemProjectOverlayBtn');
+    if (projBtn) {
+      projBtn.textContent = overlayUiState.screenPreview ? '👁 Ocultar Overlay Simulado' : '👁 Simular Overlay en Pantalla';
+      projBtn.classList.toggle('btn-emerald', overlayUiState.screenPreview);
+    }
+    await refreshOverlaysPreview();
+  });
+
+  await loadMayhemChampionGuide(mayhemUiState.champKey);
 }
 
 init();

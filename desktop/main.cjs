@@ -27,6 +27,8 @@ let saveTimer = null;
 let tabHeldState = false;
 let oToggleState = false;
 let tabWatcherProc = null;
+let mayhemOcrProc = null;
+let mayhemOcrBusy = false;
 let lastOverlayPayload = null;
 let overlayEditMode = false;
 let lolWindowBounds = null;
@@ -38,6 +40,8 @@ const DEFAULT_OVERLAY_CONFIG = {
   showCsBenchmark: true,
   showSkillHighlight: true,
   showJungleWard: true,
+  showMayhemAugments: true,
+  showMayhemBuildsHud: true,
   opacity: 0.95,
   csX: 1550,
   csY: 31,
@@ -52,7 +56,12 @@ const DEFAULT_OVERLAY_CONFIG = {
   skillBarBottomPx: 40,
   skillBarOffsetX: -68,
   skillBarOffsetY: 8,
-  skillBarScale: 1.0
+  skillBarScale: 1.0,
+  mayhemCardOffsetY: 0,
+  mayhemOffsetX: 0,
+  mayhemScale: 1.0,
+  mayhemBuildsX: 18,
+  mayhemBuildsY: 140
 };
 let overlayConfig = { ...DEFAULT_OVERLAY_CONFIG };
 
@@ -429,6 +438,242 @@ function stopTabKeyWatcher() {
   }
 }
 
+function startMayhemOcrWatcher() {
+  if (process.platform !== 'win32' || mayhemOcrProc) return;
+  const psScript = `
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+Add-Type -AssemblyName System.Drawing
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Foundation, ContentType = WindowsRuntime]
+
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class MayhemWinProbe {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+}
+"@
+
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+  $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation\`1'
+})[0]
+function Await-WinRT($op, [Type]$resType) {
+  $t = $asTaskGeneric.MakeGenericMethod($resType).Invoke($null, @($op))
+  $t.Wait(-1) | Out-Null
+  return $t.Result
+}
+
+$eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+if (-not $eng) {
+  $lang = [Windows.Globalization.Language]::new('en-US')
+  $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+}
+if (-not $eng) { exit 0 }
+
+function Get-BandSig([System.Drawing.Bitmap]$bmp) {
+  $cols = 48; $rows = 10
+  $sb = New-Object System.Text.StringBuilder
+  for ($r = 0; $r -lt $rows; $r++) {
+    $py = [int](($r + 0.5) * $bmp.Height / $rows)
+    for ($c = 0; $c -lt $cols; $c++) {
+      $px = [int](($c + 0.5) * $bmp.Width / $cols)
+      $col = $bmp.GetPixel($px, $py)
+      $lum = [int](($col.R + $col.G + $col.B) / 48)
+      $null = $sb.Append($lum.ToString('x'))
+    }
+  }
+  return $sb.ToString()
+}
+
+$prevSig = ""
+$reuseCount = 0
+
+while ($true) {
+  Start-Sleep -Milliseconds 450
+  $hwnd = [MayhemWinProbe]::FindWindow($null, "League of Legends (TM) Client")
+  if ($hwnd -eq [IntPtr]::Zero -or [MayhemWinProbe]::IsIconic($hwnd)) { continue }
+  $rc = New-Object MayhemWinProbe+RECT
+  $pt = New-Object MayhemWinProbe+POINT
+  $pt.X = 0; $pt.Y = 0
+  if (-not ([MayhemWinProbe]::GetClientRect($hwnd, [ref]$rc) -and [MayhemWinProbe]::ClientToScreen($hwnd, [ref]$pt))) { continue }
+  $cw = $rc.Right - $rc.Left
+  $ch = $rc.Bottom - $rc.Top
+  if ($cw -lt 400 -or $ch -lt 300) { continue }
+
+  $cropX = [int]($pt.X + $cw * 0.08)
+  $cropY = [int]($pt.Y + $ch * 0.28)
+  $cropW = [int]($cw * 0.84)
+  $cropH = [int]($ch * 0.30)
+
+  $bmp = New-Object System.Drawing.Bitmap($cropW, $cropH)
+  try {
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.CopyFromScreen($cropX, $cropY, 0, 0, (New-Object System.Drawing.Size($cropW, $cropH)))
+    $g.Dispose()
+
+    $sig = Get-BandSig $bmp
+    if ($sig -eq $prevSig -and $reuseCount -lt 6) {
+      $reuseCount++
+      continue
+    }
+    $prevSig = $sig
+    $reuseCount = 0
+
+    $scale = 1.0
+    $ocrBmp = $bmp
+    if ($cropH -lt 240) {
+      $scale = 1.4
+      $nw = [int]($cropW * $scale)
+      $nh = [int]($cropH * $scale)
+      $ocrBmp = New-Object System.Drawing.Bitmap($nw, $nh)
+      $sg = [System.Drawing.Graphics]::FromImage($ocrBmp)
+      $sg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+      $sg.DrawImage($bmp, 0, 0, $nw, $nh)
+      $sg.Dispose()
+    }
+
+    try {
+      $ms = New-Object System.IO.MemoryStream
+      $ocrBmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Bmp)
+      $bytes = $ms.ToArray()
+      $ms.Dispose()
+
+      $ras = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+      $outStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForWrite($ras)
+      $outStream.Write($bytes, 0, $bytes.Length)
+      $outStream.Flush()
+      $ras.Seek(0)
+
+      $dec = Await-WinRT ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)) ([Windows.Graphics.Imaging.BitmapDecoder])
+      $sbmp = Await-WinRT ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+      $res = Await-WinRT ($eng.RecognizeAsync($sbmp)) ([Windows.Media.Ocr.OcrResult])
+      $ras.Dispose()
+
+      $words = New-Object System.Collections.ArrayList
+      foreach ($line in $res.Lines) {
+        foreach ($w in $line.Words) {
+          $r = $w.BoundingRect
+          $null = $words.Add([PSCustomObject]@{
+            Text = $w.Text
+            X = [double]$r.X
+            Y = [double]$r.Y
+            W = [double]$r.Width
+            H = [double]$r.Height
+            Right = [double]($r.X + $r.Width)
+            Cy = [double]($r.Y + $r.Height * 0.5)
+          })
+        }
+      }
+
+      $phrases = New-Object System.Collections.ArrayList
+      if ($words.Count -gt 0) {
+        $avgH = ($words | Measure-Object -Property H -Average).Average
+        if (-not $avgH -or $avgH -lt 8) { $avgH = 16.0 }
+        $sorted = $words | Sort-Object @{Expression={ [Math]::Round($_.Cy / ($avgH * 0.75)) }}, X
+        $gapLimit = [Math]::Max($avgH * 1.8, $ocrBmp.Width * 0.042)
+
+        $curText = ""
+        $curX0 = 0.0; $curX1 = 0.0; $curCySum = 0.0; $curCount = 0; $prevCy = -999.0; $prevRight = -999.0
+        foreach ($wd in $sorted) {
+          $sameRow = ($curCount -gt 0) -and ([Math]::Abs($wd.Cy - $prevCy) -le ($avgH * 0.85))
+          $nearX = ($curCount -gt 0) -and (($wd.X - $prevRight) -le $gapLimit)
+          if ($sameRow -and $nearX) {
+            $curText += " " + $wd.Text
+            if ($wd.Right -gt $curX1) { $curX1 = $wd.Right }
+            $curCySum += $wd.Cy
+            $curCount++
+          } else {
+            if ($curCount -gt 0) {
+              $cx = ($curX0 + $curX1) * 0.5
+              $cy = $curCySum / $curCount
+              $fx = [Math]::Round((0.08 * $cw + ($cx / $scale)) / $cw, 4)
+              $fy = [Math]::Round((0.28 * $ch + ($cy / $scale)) / $ch, 4)
+              $null = $phrases.Add([PSCustomObject]@{ text = $curText.Trim(); fx = $fx; fy = $fy })
+            }
+            $curText = $wd.Text
+            $curX0 = $wd.X; $curX1 = $wd.Right; $curCySum = $wd.Cy; $curCount = 1
+          }
+          $prevCy = $wd.Cy
+          $prevRight = $wd.Right
+        }
+        if ($curCount -gt 0) {
+          $cx = ($curX0 + $curX1) * 0.5
+          $cy = $curCySum / $curCount
+          $fx = [Math]::Round((0.08 * $cw + ($cx / $scale)) / $cw, 4)
+          $fy = [Math]::Round((0.28 * $ch + ($cy / $scale)) / $ch, 4)
+          $null = $phrases.Add([PSCustomObject]@{ text = $curText.Trim(); fx = $fx; fy = $fy })
+        }
+      }
+
+      $payload = [PSCustomObject]@{ phrases = @($phrases) } | ConvertTo-Json -Compress -Depth 3
+      [Console]::Out.WriteLine($payload)
+      [Console]::Out.Flush()
+    } finally {
+      if ($ocrBmp -ne $bmp) { $ocrBmp.Dispose() }
+    }
+  } finally {
+    $bmp.Dispose()
+  }
+}
+`;
+  try {
+    const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+    mayhemOcrProc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore']
+    });
+    let buf = '';
+    mayhemOcrProc.stdout.on('data', async chunk => {
+      buf += chunk.toString('utf8');
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() || '';
+      const last = [...lines].reverse().find(l => l.trim().startsWith('{'));
+      if (!last || mayhemOcrBusy) return;
+      mayhemOcrBusy = true;
+      try {
+        const parsed = JSON.parse(last);
+        const phrases = Array.isArray(parsed?.phrases) ? parsed.phrases : [];
+        await fetch(`http://127.0.0.1:${PORT}/api/mayhem/ocr`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phrases })
+        });
+        if (phrases.length > 0) {
+          const stRes = await fetch(`http://127.0.0.1:${PORT}/api/overlays/state`);
+          if (stRes.ok) {
+            lastOverlayPayload = await stRes.json();
+            pushOverlayState();
+          }
+        }
+      } catch { /* ignore transient OCR JSON/fetch errors */ }
+      finally {
+        mayhemOcrBusy = false;
+      }
+    });
+    mayhemOcrProc.on('exit', () => {
+      mayhemOcrProc = null;
+      mayhemOcrBusy = false;
+    });
+  } catch {
+    mayhemOcrProc = null;
+  }
+}
+
+function stopMayhemOcrWatcher() {
+  if (mayhemOcrProc) {
+    try { mayhemOcrProc.kill(); } catch { /* ignore */ }
+    mayhemOcrProc = null;
+    mayhemOcrBusy = false;
+  }
+}
+
 async function createOverlayWindow() {
   const disp = screen.getPrimaryDisplay().bounds;
   overlayWindow = new BrowserWindow({
@@ -472,6 +717,15 @@ function startOverlayPollLoop() {
       lastOverlayPayload = st;
 
       const shouldShow = Boolean(overlayConfig.enabled && (st.inGame || st.isPreview || overlayEditMode));
+      const wantsMayhemOcr = Boolean(
+        overlayConfig.enabled &&
+        overlayConfig.showMayhemAugments !== false &&
+        st.inGame &&
+        st.mayhem?.activeMode
+      );
+      if (wantsMayhemOcr) startMayhemOcrWatcher();
+      else stopMayhemOcrWatcher();
+
       if (overlayWindow && !overlayWindow.isDestroyed()) {
         if (shouldShow) {
           const targetBounds = (st.inGame && lolWindowBounds) ? lolWindowBounds : screen.getPrimaryDisplay().bounds;
@@ -612,11 +866,13 @@ ipcMain.handle('overlay:set-edit-mode', (_event, enable) => setOverlayEditMode(e
 
 app.on('will-quit', () => {
   stopTabKeyWatcher();
+  stopMayhemOcrWatcher();
 });
 
 app.whenReady().then(createWindow);
 
 app.on('window-all-closed', () => {
   stopTabKeyWatcher();
+  stopMayhemOcrWatcher();
   if (process.platform !== 'darwin') app.quit();
 });

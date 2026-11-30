@@ -1,0 +1,921 @@
+// ARAM: Mayhem Augment Tier Engine (S+ / S / A / B / C / D), Top-3 Builds (Best -> Worst) & OCR Card Matcher
+import fs from 'node:fs';
+import path from 'node:path';
+
+const CDRAGON_BASE = 'https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global';
+const ARAMKIT_BASE = 'https://data.aramkit.com';
+const CACHE_DIR = path.resolve(process.cwd(), '.cache', 'aram-mayhem');
+
+const TTL_STATIC_MS = 24 * 60 * 60 * 1000;
+const TTL_INDEX_MS = 30 * 60 * 1000;
+const TTL_CHAMP_MS = 6 * 60 * 60 * 1000;
+
+const memCache = new Map();
+const inFlight = new Map();
+
+export const MAYHEM_TIERS = ['S+', 'S', 'A', 'B', 'C', 'D'];
+export const TIER_ORDER = { 'S+': 0, S: 1, A: 2, B: 3, C: 4, D: 5 };
+
+const ARCHETYPE_LABELS_ES = {
+  crit: 'Crítico Letal',
+  bruiser: 'Bruiser / Duelo',
+  on_hit: 'Efectos de Impacto (On-Hit)',
+  ap: 'AP Explosivo',
+  ad: 'AD / Daño Físico',
+  lethality: 'Letalidad / Poke',
+  tank: 'Tanque Inmortal',
+  utility: 'Utilidad / Escudos',
+  enchanter: 'Encantador / Curaciones',
+  hybrid: 'Híbrido',
+  attack_speed: 'Velocidad de Ataque',
+  ability_haste: 'Spam de Habilidades'
+};
+
+const CONSUMABLE_IDS = new Set([2003, 2031, 2033, 2055, 2138, 2139, 2140, 2051, 2052]);
+
+const OCR_NOISE_COMPACT = new Set([
+  'plata', 'oro', 'prismatico', 'prismatica', 'silver', 'gold', 'prismatic',
+  'reroll', 'cambiar', 'elegir', 'selecciona', 'seleccionar', 'aumento',
+  'aumentos', 'augment', 'augments', 'volveratirar', 'tirar', 'nuevo',
+  'mejor', 'bloqueado', 'elegido', 'eligeunaumento', 'eligeun', 'chooseanaugment'
+]);
+
+function cdragonAssetUrl(assetPath = '') {
+  const rest = String(assetPath || '').replace(/^\/lol-game-data\/assets\//i, '').toLowerCase();
+  return rest ? `${CDRAGON_BASE}/default/${rest}` : '';
+}
+
+function normalizeText(str = '') {
+  const spaced = String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  const compact = spaced.replace(/\s+/g, '');
+  return { spaced, compact };
+}
+
+function mapRarity(raw = '') {
+  const r = String(raw || '').toLowerCase();
+  if (r.includes('prismatic')) return { rarity: 'Prismatic', rarityEs: 'Prismático' };
+  if (r.includes('gold')) return { rarity: 'Gold', rarityEs: 'Oro' };
+  return { rarity: 'Silver', rarityEs: 'Plata' };
+}
+
+function readDiskCache(key, ttlMs, allowStale = false) {
+  const file = path.join(CACHE_DIR, `${key}.json`);
+  try {
+    if (!fs.existsSync(file)) return null;
+    const stat = fs.statSync(file);
+    if (!allowStale && Date.now() - stat.mtimeMs > ttlMs) return null;
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function writeDiskCache(key, data) {
+  try {
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+    fs.writeFileSync(path.join(CACHE_DIR, `${key}.json`), JSON.stringify(data), 'utf8');
+  } catch { /* ignore disk write failures */ }
+}
+
+async function fetchJsonCached(rawKey, url, ttlMs) {
+  const key = rawKey.replace(/[^a-zA-Z0-9_.-]/g, '_');
+  const mem = memCache.get(key);
+  if (mem && Date.now() - mem.ts < ttlMs) return mem.data;
+
+  const disk = readDiskCache(key, ttlMs, false);
+  if (disk) {
+    memCache.set(key, { ts: Date.now(), data: disk });
+    return disk;
+  }
+
+  if (inFlight.has(key)) return inFlight.get(key);
+
+  const task = (async () => {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(12_000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status} (${url})`);
+      const data = await res.json();
+      memCache.set(key, { ts: Date.now(), data });
+      writeDiskCache(key, data);
+      return data;
+    } catch (err) {
+      const stale = readDiskCache(key, ttlMs, true);
+      if (stale) {
+        memCache.set(key, { ts: Date.now() - ttlMs + 60_000, data: stale });
+        return stale;
+      }
+      throw err;
+    } finally {
+      inFlight.delete(key);
+    }
+  })();
+
+  inFlight.set(key, task);
+  return task;
+}
+
+/** Load CommunityDragon ARAM Mayhem augments (ES + EN) and full item metadata (including 6-digit Mayhem items). */
+export async function getMayhemStaticCatalog() {
+  const mem = memCache.get('static_catalog_built');
+  if (mem && Date.now() - mem.ts < TTL_STATIC_MS) return mem.data;
+
+  const [augEsRaw, augEnRaw, itemsEsRaw] = await Promise.all([
+    fetchJsonCached('cdragon_aug_es', `${CDRAGON_BASE}/es_es/v1/cherry-augments.json`, TTL_STATIC_MS),
+    fetchJsonCached('cdragon_aug_en', `${CDRAGON_BASE}/default/v1/cherry-augments.json`, TTL_STATIC_MS),
+    fetchJsonCached('cdragon_items_es', `${CDRAGON_BASE}/es_es/v1/items.json`, TTL_STATIC_MS)
+  ]);
+
+  const enById = new Map();
+  for (const a of Array.isArray(augEnRaw) ? augEnRaw : []) {
+    if (a?.id) enById.set(Number(a.id), a);
+  }
+
+  const augmentsById = new Map();
+  const augmentsList = [];
+  for (const a of Array.isArray(augEsRaw) ? augEsRaw : []) {
+    const id = Number(a?.id || 0);
+    if (!id) continue;
+    const en = enById.get(id);
+    const nameEs = String(a.nameTRA || en?.nameTRA || a.augmentNameId || `Aumento ${id}`).trim();
+    const nameEn = String(en?.nameTRA || a.nameTRA || a.augmentNameId || `Augment ${id}`).trim();
+    const { rarity, rarityEs } = mapRarity(a.rarity || en?.rarity);
+    const nEs = normalizeText(nameEs);
+    const nEn = normalizeText(nameEn);
+    const entry = {
+      id,
+      apiName: a.augmentNameId || '',
+      nameEs,
+      nameEn,
+      rarity,
+      rarityEs,
+      icon: cdragonAssetUrl(a.augmentLargeIconPath || a.augmentSmallIconPath || en?.augmentLargeIconPath),
+      normSpacedEs: nEs.spaced,
+      normCompactEs: nEs.compact,
+      normSpacedEn: nEn.spaced,
+      normCompactEn: nEn.compact
+    };
+    augmentsById.set(id, entry);
+    augmentsList.push(entry);
+  }
+
+  const itemsById = new Map();
+  for (const it of Array.isArray(itemsEsRaw) ? itemsEsRaw : []) {
+    const id = Number(it?.id || 0);
+    if (!id) continue;
+    itemsById.set(id, {
+      id,
+      nameEs: String(it.name || `Objeto ${id}`),
+      gold: Number(it.priceTotal || 0),
+      icon: cdragonAssetUrl(it.iconPath),
+      categories: Array.isArray(it.categories) ? it.categories : []
+    });
+  }
+
+  const built = { augmentsById, augmentsList, itemsById };
+  memCache.set('static_catalog_built', { ts: Date.now(), data: built });
+  return built;
+}
+
+/** Load AramKit patch index and per-champion rankings. */
+export async function getMayhemIndex() {
+  const versions = await fetchJsonCached('aramkit_versions', `${ARAMKIT_BASE}/data/versions.json`, TTL_INDEX_MS);
+  const latest = versions?.latest;
+  const verObj = (versions?.versions || []).find(v => v.version === latest) || versions?.versions?.[0];
+  if (!verObj?.dataPath) throw new Error('AramKit versions index sin dataPath');
+
+  const ranks = await fetchJsonCached(
+    `aramkit_ranks_${verObj.version}`,
+    `${ARAMKIT_BASE}/${verObj.dataPath}/stats/all/champion-rankings.json`,
+    TTL_INDEX_MS
+  );
+
+  const byChampId = new Map();
+  for (const r of ranks?.rows || []) {
+    const id = Number(r?.id || 0);
+    if (!id) continue;
+    byChampId.set(id, {
+      id,
+      rank: Number(r.rank || 0),
+      tier: String(r.tier || 'B'),
+      winRate: Number(r.winRate || 0.5),
+      winRatePct: Number((Number(r.winRate || 0.5) * 100).toFixed(1)),
+      pickRatePct: Number((Number(r.pickRate || 0) * 100).toFixed(1)),
+      sampleCount: Number(r.sampleCount || 0)
+    });
+  }
+
+  return {
+    patch: String(verObj.version || '16.23'),
+    dataPath: verObj.dataPath,
+    totalMatches: Number(verObj.allMatches || 0),
+    byChampId
+  };
+}
+
+export async function getMayhemRankingSummary(ddragonCatalog) {
+  const index = await getMayhemIndex();
+  const list = [];
+  for (const [id, row] of index.byChampId.entries()) {
+    const ch = ddragonCatalog?.champById?.[id];
+    list.push({
+      ...row,
+      name: ch?.name || `Champ ${id}`,
+      ddKey: ch?.ddKey || '',
+      icon: ch?.icon || ''
+    });
+  }
+  list.sort((a, b) => (a.rank || 999) - (b.rank || 999));
+  return {
+    patch: index.patch,
+    totalMatches: index.totalMatches,
+    champions: list
+  };
+}
+
+function resolveChampionEntry(champInput, ddragonCatalog) {
+  if (!champInput) return ddragonCatalog?.champById?.[157] || { id: 157, ddKey: 'Yasuo', name: 'Yasuo', tags: ['Fighter', 'Assassin'], icon: '' };
+  const raw = String(champInput).trim();
+  const num = Number(raw);
+  if (Number.isInteger(num) && num > 0 && ddragonCatalog?.champById?.[num]) {
+    return ddragonCatalog.champById[num];
+  }
+  const clean = raw.split('_').pop().toLowerCase();
+  const byName = ddragonCatalog?.champByName?.[clean] || ddragonCatalog?.champByName?.[raw.toLowerCase()];
+  if (byName) return byName;
+
+  const norm = clean.replace(/[^a-z0-9]/g, '');
+  const list = ddragonCatalog?.champList || [];
+  const fuzzy = list.find(c =>
+    c.ddKey.toLowerCase().replace(/[^a-z0-9]/g, '') === norm ||
+    c.name.toLowerCase().replace(/[^a-z0-9]/g, '') === norm
+  );
+  return fuzzy || ddragonCatalog?.champById?.[157] || { id: 157, ddKey: 'Yasuo', name: 'Yasuo', tags: ['Fighter', 'Assassin'], icon: '' };
+}
+
+function resolveItem(itemId, staticCatalog, ddragonCatalog) {
+  const id = Number(itemId || 0);
+  if (!id) return null;
+  const cd = staticCatalog?.itemsById?.get(id);
+  const dd = ddragonCatalog?.items?.[String(id)];
+  return {
+    id,
+    name: cd?.nameEs || dd?.nameEs || dd?.nameEn || `Objeto ${id}`,
+    gold: cd?.gold || dd?.gold || 0,
+    icon: cd?.icon || dd?.icon || `https://ddragon.leagueoflegends.com/cdn/${ddragonCatalog?.version || '16.23.1'}/img/item/${id}.png`
+  };
+}
+
+function bayesianWinRate(winRate, games, priorMean = 0.5, priorWeight = 350) {
+  const g = Math.max(0, Number(games || 0));
+  const wr = Number(winRate || priorMean);
+  return (wr * g + priorMean * priorWeight) / (g + priorWeight);
+}
+
+/** Compute S+ / S / A / B / C / D tier for every augment on this champion. */
+function buildChampionAugmentTiers(rawAugments, champWinRate, staticCatalog) {
+  const list = Array.isArray(rawAugments) ? rawAugments : [];
+  const sItems = list.filter(a => String(a?.tier || '').toUpperCase() === 'S');
+  const sPlusRankCutoff = Math.max(3, Math.ceil(sItems.length * 0.4));
+
+  const graded = [];
+  for (const a of list) {
+    const id = Number(a?.id || 0);
+    const meta = staticCatalog.augmentsById.get(id);
+    if (!id || !meta) continue;
+
+    const baseTier = String(a.tier || 'C').toUpperCase();
+    const rank = Number(a.rank || 999);
+    const winRate = Number(a.winRate || 0.5);
+    const games = Number(a.sampleCount || 0);
+    const pickRate = Number(a.pickRate || 0);
+
+    let tier = ['S', 'A', 'B', 'C', 'D'].includes(baseTier) ? baseTier : 'C';
+    if (tier === 'S' && (rank <= sPlusRankCutoff || (winRate - champWinRate) >= 0.055)) {
+      tier = 'S+';
+    }
+
+    const tierIdx = TIER_ORDER[tier] ?? 4;
+    const wrBonus = Math.max(0, Math.min(14, (winRate - 0.44) * 45));
+    const score = Math.max(5, Math.min(99, Math.round((5 - tierIdx) * 16 + wrBonus + 6)));
+
+    graded.push({
+      id,
+      nameEs: meta.nameEs,
+      nameEn: meta.nameEn,
+      normCompactEs: meta.normCompactEs,
+      normCompactEn: meta.normCompactEn,
+      rarity: meta.rarity,
+      rarityEs: meta.rarityEs,
+      icon: meta.icon,
+      tier,
+      tierOrder: tierIdx,
+      rank,
+      score,
+      winRate,
+      winRatePct: Number((winRate * 100).toFixed(1)),
+      pickRatePct: Number((pickRate * 100).toFixed(1)),
+      games,
+      availableStages: Array.isArray(a.availableStages) ? a.availableStages : [1, 2, 3, 4]
+    });
+  }
+
+  graded.sort((a, b) => a.tierOrder - b.tierOrder || a.rank - b.rank || b.winRate - a.winRate);
+  return graded;
+}
+
+function pickDistinctTop3Builds(rawDetails, champ, champWinRate, staticCatalog, ddragonCatalog) {
+  const candidates = [];
+  const seenCoreKey = new Set();
+
+  const archGroups = [
+    ...(rawDetails?.builds?.filtered?.archetypes || []),
+    ...(rawDetails?.builds?.unfiltered?.archetypes || [])
+  ];
+
+  for (const arch of archGroups) {
+    const archKey = String(arch?.key || 'standard').toLowerCase();
+    for (const prof of arch?.profiles || []) {
+      const route = prof?.routes?.[0];
+      const purchaseIds = (route?.purchaseOrder || prof?.itemSet || []).map(x => Number(x?.id || x)).filter(id => id > 0);
+      if (purchaseIds.length < 2) continue;
+
+      const coreSig = [...purchaseIds].sort((a, b) => a - b).join('-');
+      if (seenCoreKey.has(coreSig)) continue;
+      seenCoreKey.add(coreSig);
+
+      const games = Number(route?.sampleCount || prof?.sampleCount || 0);
+      const winRate = Number(route?.winRate || prof?.winRate || champWinRate);
+      const pickRate = Number(prof?.pickRate || 0);
+      const bayesWr = bayesianWinRate(winRate, games, champWinRate, 350);
+
+      candidates.push({
+        archKey,
+        archLabel: ARCHETYPE_LABELS_ES[archKey] || archKey.toUpperCase(),
+        games,
+        winRate,
+        pickRate,
+        bayesWr,
+        route,
+        purchaseIds
+      });
+    }
+  }
+
+  const validPool = candidates.filter(c => c.games >= 100);
+  const pool = validPool.length >= 3 ? validPool : candidates;
+  pool.sort((a, b) => b.bayesWr - a.bayesWr || b.winRate - a.winRate || b.games - a.games);
+
+  const selected = [];
+  const usedArchs = new Set();
+
+  // Pass 1: Best profile per distinct archetype
+  for (const c of pool) {
+    if (selected.length >= 3) break;
+    if (!usedArchs.has(c.archKey)) {
+      usedArchs.add(c.archKey);
+      selected.push(c);
+    }
+  }
+
+  // Pass 2: Distinct core items (<= 1 overlap, then <= 2 overlap)
+  for (const maxOverlap of [1, 2, 3]) {
+    if (selected.length >= 3) break;
+    for (const c of pool) {
+      if (selected.length >= 3) break;
+      if (selected.includes(c)) continue;
+      const cSet = new Set(c.purchaseIds);
+      const tooSimilar = selected.some(s => s.purchaseIds.filter(id => cSet.has(id)).length > maxOverlap);
+      if (!tooSimilar) selected.push(c);
+    }
+  }
+
+  // Pass 3: Fallback synthesis from slot items if a champ has <3 profiles in data
+  if (selected.length < 3) {
+    const slots = rawDetails?.items?.filtered?.slots || rawDetails?.items?.unfiltered?.slots || {};
+    const slotIds = [1, 2, 3, 4, 5, 6].map(n =>
+      (slots[String(n)] || []).map(x => Number(x?.item?.id || x?.id || 0)).filter(id => id > 0)
+    );
+    let idx = selected.length;
+    while (selected.length < 3) {
+      const pick = slotIds.map(arr => arr[Math.min(idx, Math.max(0, arr.length - 1))] || arr[0]).filter(Boolean);
+      const uniq = [...new Set(pick)].slice(0, 3);
+      if (uniq.length < 2) break;
+      selected.push({
+        archKey: `alt_${idx + 1}`,
+        archLabel: idx === 0 ? 'Estándar Meta' : idx === 1 ? 'Alternativa Situacional' : 'Variante Off-Meta',
+        games: 150,
+        winRate: Math.max(0.45, champWinRate - idx * 0.025),
+        pickRate: 0.05,
+        bayesWr: Math.max(0.45, champWinRate - idx * 0.025),
+        route: null,
+        purchaseIds: uniq
+      });
+      idx++;
+    }
+  }
+
+  // Strict Best -> Worst ordering
+  selected.sort((a, b) => b.bayesWr - a.bayesWr || b.winRate - a.winRate || b.games - a.games);
+
+  const slotsFallback = rawDetails?.items?.filtered?.slots || {};
+  const globalLaterPool = [4, 5, 6].flatMap(n =>
+    (slotsFallback[String(n)] || []).map(x => Number(x?.item?.id || 0)).filter(id => id > 0 && !CONSUMABLE_IDS.has(id))
+  );
+
+  const RANK_LABELS = ['#1 MEJOR BUILD', '#2 ALTERNATIVA', '#3 3.ª OPCIÓN'];
+
+  return selected.slice(0, 3).map((b, idx) => {
+    const route = b.route || {};
+    const starterEntry = (route.starters || [])[0];
+    const starters = (starterEntry?.items || [])
+      .map(x => resolveItem(Number(x?.id || x), staticCatalog, ddragonCatalog))
+      .filter(Boolean);
+
+    const bootsRows = Array.isArray(route.boots) ? route.boots : [];
+    const topBootRow = bootsRows[0];
+    const bootsSkipped = Boolean(topBootRow && Number(topBootRow?.item?.id || 0) === 0 && Number(topBootRow?.pickRate || 0) >= 0.5);
+    const bestBootObj = bootsRows.find(br => Number(br?.item?.id || 0) > 0);
+    const boots = bestBootObj ? resolveItem(bestBootObj.item.id, staticCatalog, ddragonCatalog) : null;
+
+    const coreItems = b.purchaseIds.map(id => resolveItem(id, staticCatalog, ddragonCatalog)).filter(Boolean);
+    const usedIds = new Set(coreItems.map(it => it.id));
+    if (boots) usedIds.add(boots.id);
+
+    const laterCandidates = [...(route.laterItems || [])]
+      .filter(li => {
+        const id = Number(li?.item?.id || 0);
+        return id > 0 && !CONSUMABLE_IDS.has(id) && !usedIds.has(id);
+      })
+      .sort((a, c) => {
+        const aOk = Number(a.sampleCount || 0) >= 100 ? 1 : 0;
+        const cOk = Number(c.sampleCount || 0) >= 100 ? 1 : 0;
+        if (aOk !== cOk) return cOk - aOk;
+        return Number(c.sampleCount || 0) - Number(a.sampleCount || 0);
+      })
+      .map(li => Number(li.item.id));
+
+    for (const gid of globalLaterPool) {
+      if (!usedIds.has(gid) && !laterCandidates.includes(gid)) laterCandidates.push(gid);
+    }
+
+    const resolvedLater = [];
+    for (const lid of laterCandidates) {
+      if (usedIds.has(lid)) continue;
+      const item = resolveItem(lid, staticCatalog, ddragonCatalog);
+      if (item) {
+        usedIds.add(lid);
+        resolvedLater.push(item);
+      }
+    }
+
+    const fullItems = [];
+    if (boots && !bootsSkipped) fullItems.push({ ...boots, isBoots: true });
+    for (const ci of coreItems) {
+      if (fullItems.length < 6) fullItems.push(ci);
+    }
+    for (const li of resolvedLater) {
+      if (fullItems.length < 6) fullItems.push(li);
+    }
+
+    const situationalItems = resolvedLater.slice(Math.max(0, 6 - (coreItems.length + (boots && !bootsSkipped ? 1 : 0)))).slice(0, 3);
+
+    const rank = idx + 1;
+    const tier = idx === 0 ? 'S+' : idx === 1 ? 'S' : (b.winRate >= 0.52 ? 'A' : 'B');
+    const singleItemSet = buildMayhemSingleItemSet(champ, {
+      rank,
+      rankLabel: RANK_LABELS[idx],
+      archLabel: b.archLabel,
+      winRatePct: Number((b.winRate * 100).toFixed(1)),
+      starters,
+      boots,
+      coreItems,
+      fullItems,
+      situationalItems
+    });
+
+    return {
+      rank,
+      rankLabel: RANK_LABELS[idx],
+      tier,
+      archetypeKey: b.archKey,
+      archetypeLabel: b.archLabel,
+      winRate: b.winRate,
+      winRatePct: Number((b.winRate * 100).toFixed(1)),
+      pickRatePct: Number((b.pickRate * 100).toFixed(1)),
+      games: b.games,
+      bootsSkipped,
+      starters,
+      boots,
+      coreItems,
+      fullItems,
+      situationalItems,
+      itemSetJson: singleItemSet
+    };
+  });
+}
+
+function buildMayhemSingleItemSet(champ, b) {
+  const toEntries = arr => (arr || []).filter(Boolean).map(it => ({ id: String(it.id), count: 1 }));
+  const blocks = [];
+  if (b.starters?.length) {
+    blocks.push({ type: 'Compra Inicial (ARAM Mayhem)', items: toEntries(b.starters) });
+  }
+  blocks.push({
+    type: `${b.rankLabel} · ${b.archLabel} (${b.winRatePct}% WR)`,
+    items: toEntries(b.fullItems)
+  });
+  if (b.situationalItems?.length) {
+    blocks.push({ type: 'Situacionales', items: toEntries(b.situationalItems) });
+  }
+  return {
+    uidSuffix: `mayhem-${b.rank}`,
+    title: `[MAVA MAYHEM] ${champ.name} · #${b.rank} ${b.archLabel}`,
+    associatedChampions: [champ.id],
+    associatedMaps: [],
+    map: 'any',
+    blocks
+  };
+}
+
+function buildMayhemCombinedItemSet(champ, builds) {
+  const toEntries = arr => (arr || []).filter(Boolean).map(it => ({ id: String(it.id), count: 1 }));
+  const blocks = [];
+  if (builds[0]?.starters?.length) {
+    blocks.push({ type: 'Compra Inicial Recomendada', items: toEntries(builds[0].starters) });
+  }
+  for (const b of builds) {
+    blocks.push({
+      type: `${b.rankLabel} · ${b.archetypeLabel} (${b.winRatePct}% WR)`,
+      items: toEntries(b.fullItems)
+    });
+  }
+  return {
+    uidSuffix: 'mayhem',
+    title: `[MAVA MAYHEM] ${champ.name} · Top 3 Builds (Mejor → Peor)`,
+    associatedChampions: [champ.id],
+    associatedMaps: [],
+    map: 'any',
+    blocks
+  };
+}
+
+function buildOfflineMayhemFallback(champ, staticCatalog, ddragonCatalog) {
+  const tags = champ?.tags || [];
+  const isMage = tags.includes('Mage') || tags.includes('Support');
+  const isTank = tags.includes('Tank');
+  const augments = staticCatalog.augmentsList.slice(0, 60).map((a, idx) => {
+    const tier = idx < 4 ? 'S+' : idx < 12 ? 'S' : idx < 26 ? 'A' : idx < 42 ? 'B' : idx < 52 ? 'C' : 'D';
+    return {
+      ...a,
+      tier,
+      tierOrder: TIER_ORDER[tier],
+      rank: idx + 1,
+      score: Math.max(15, 96 - idx),
+      winRate: 0.56 - idx * 0.003,
+      winRatePct: Number(((0.56 - idx * 0.003) * 100).toFixed(1)),
+      pickRatePct: 8.0,
+      games: 1000,
+      availableStages: [1, 2, 3, 4]
+    };
+  });
+
+  const presetIds = isTank
+    ? [[3084, 3068, 3075, 3065, 3143, 3047], [2502, 3068, 3193, 3075, 3111, 3065], [6665, 3084, 3110, 3190, 3047, 3065]]
+    : isMage
+      ? [[6655, 3089, 3135, 4645, 3157, 3020], [6653, 3116, 4633, 3135, 3089, 3020], [3115, 3089, 3135, 3157, 4645, 3020]]
+      : [[3153, 3031, 6673, 3036, 6333, 3006], [3078, 3053, 6333, 3065, 3071, 3111], [6672, 3124, 3091, 3153, 3036, 3006]];
+
+  const builds = presetIds.map((ids, idx) => {
+    const fullItems = ids.map(id => resolveItem(id, staticCatalog, ddragonCatalog)).filter(Boolean);
+    const rank = idx + 1;
+    const winRatePct = Number((58.5 - idx * 3.1).toFixed(1));
+    const b = {
+      rank,
+      rankLabel: ['#1 MEJOR BUILD', '#2 ALTERNATIVA', '#3 3.ª OPCIÓN'][idx],
+      tier: idx === 0 ? 'S+' : idx === 1 ? 'S' : 'A',
+      archetypeKey: isTank ? 'tank' : isMage ? 'ap' : ['crit', 'bruiser', 'on_hit'][idx],
+      archetypeLabel: isTank ? 'Tanque Inmortal' : isMage ? 'AP Explosivo' : ['Crítico Letal', 'Bruiser / Duelo', 'On-Hit'][idx],
+      winRate: winRatePct / 100,
+      winRatePct,
+      pickRatePct: Number((22 - idx * 6).toFixed(1)),
+      games: 1200 - idx * 300,
+      bootsSkipped: false,
+      starters: [],
+      boots: fullItems[fullItems.length - 1] || null,
+      coreItems: fullItems.slice(0, 3),
+      fullItems,
+      situationalItems: []
+    };
+    return { ...b, itemSetJson: buildMayhemSingleItemSet(champ, b) };
+  });
+
+  return {
+    patch: '16.23',
+    source: 'offline-fallback',
+    totalMatches: 0,
+    champion: {
+      id: champ.id,
+      name: champ.name,
+      ddKey: champ.ddKey,
+      icon: champ.icon,
+      tier: 'A',
+      rank: 0,
+      winRate: 0.5,
+      winRatePct: 50.0,
+      pickRatePct: 0,
+      games: 0
+    },
+    augments,
+    combos: [],
+    builds,
+    combinedItemSet: buildMayhemCombinedItemSet(champ, builds)
+  };
+}
+
+/** Full ARAM Mayhem Guide for a champion: Tier List (S+..D) + Top 3 Builds (Best -> Worst) + Combos. */
+export async function getMayhemChampionGuide(champInput, ddragonCatalog) {
+  const champ = resolveChampionEntry(champInput, ddragonCatalog);
+  const staticCatalog = await getMayhemStaticCatalog();
+
+  const memKey = `guide_built_${champ.id}`;
+  const mem = memCache.get(memKey);
+  if (mem && Date.now() - mem.ts < TTL_CHAMP_MS) return mem.data;
+
+  try {
+    const index = await getMayhemIndex();
+    const rawDetails = await fetchJsonCached(
+      `aramkit_champ_${index.patch}_${champ.id}`,
+      `${ARAMKIT_BASE}/${index.dataPath}/stats/all/champion-details/${champ.id}.json`,
+      TTL_CHAMP_MS
+    );
+
+    const row = index.byChampId.get(champ.id);
+    const champStats = rawDetails?.champion?.stats || {};
+    const champWinRate = Number(champStats.winRate || row?.winRate || 0.5);
+    const augments = buildChampionAugmentTiers(rawDetails?.augments?.all, champWinRate, staticCatalog);
+    const builds = pickDistinctTop3Builds(rawDetails, champ, champWinRate, staticCatalog, ddragonCatalog);
+
+    const augById = new Map(augments.map(a => [a.id, a]));
+    const combos = (rawDetails?.augmentCombinations || []).slice(0, 8).map(c => ({
+      rank: Number(c.rank || 0),
+      winRatePct: Number((Number(c.winRate || 0) * 100).toFixed(1)),
+      games: Number(c.sampleCount || 0),
+      augments: (c.augmentIds || []).map(id => augById.get(Number(id)) || staticCatalog.augmentsById.get(Number(id))).filter(Boolean)
+    })).filter(c => c.augments.length >= 2);
+
+    const guide = {
+      patch: index.patch,
+      source: 'aramkit-live',
+      totalMatches: index.totalMatches,
+      champion: {
+        id: champ.id,
+        name: champ.name,
+        ddKey: champ.ddKey,
+        icon: champ.icon,
+        tier: String(rawDetails?.champion?.tier || row?.tier || 'A'),
+        rank: Number(rawDetails?.champion?.rank || row?.rank || 0),
+        winRate: champWinRate,
+        winRatePct: Number((champWinRate * 100).toFixed(1)),
+        pickRatePct: Number((Number(champStats.pickRate || row?.pickRatePct / 100 || 0) * 100).toFixed(1)),
+        games: Number(champStats.sampleCount || row?.sampleCount || 0)
+      },
+      augments,
+      combos,
+      builds,
+      combinedItemSet: buildMayhemCombinedItemSet(champ, builds)
+    };
+
+    memCache.set(memKey, { ts: Date.now(), data: guide });
+    return guide;
+  } catch (err) {
+    console.warn(`Mayhem guide fallback for ${champ.name}:`, err.message);
+    return buildOfflineMayhemFallback(champ, staticCatalog, ddragonCatalog);
+  }
+}
+
+function levenshtein(a, b) {
+  if (a === b) return 0;
+  const m = a.length;
+  const n = b.length;
+  if (!m) return n;
+  if (!n) return m;
+  const dp = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const tmp = dp[j];
+      dp[j] = a[i - 1] === b[j - 1]
+        ? prev
+        : 1 + Math.min(prev, dp[j], dp[j - 1]);
+      prev = tmp;
+    }
+  }
+  return dp[n];
+}
+
+function similarity(a, b) {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const maxLen = Math.max(a.length, b.length);
+  if (Math.abs(a.length - b.length) > Math.ceil(maxLen * 0.35)) return 0;
+  return 1 - levenshtein(a, b) / maxLen;
+}
+
+function scoreAugmentMatch(compactQuery, augEntry) {
+  if (!compactQuery || compactQuery.length < 3) return 0;
+  const es = augEntry.normCompactEs || normalizeText(augEntry.nameEs).compact;
+  const en = augEntry.normCompactEn || normalizeText(augEntry.nameEn).compact;
+  if (compactQuery === es || compactQuery === en) return 1.0;
+
+  let best = Math.max(
+    similarity(compactQuery, es),
+    similarity(compactQuery, en)
+  );
+  if (compactQuery.length >= 6) {
+    if (es && (es.includes(compactQuery) || compactQuery.includes(es))) {
+      const ratio = Math.min(compactQuery.length, es.length) / Math.max(compactQuery.length, es.length);
+      best = Math.max(best, 0.72 + ratio * 0.25);
+    }
+    if (en && (en.includes(compactQuery) || compactQuery.includes(en))) {
+      const ratio = Math.min(compactQuery.length, en.length) / Math.max(compactQuery.length, en.length);
+      best = Math.max(best, 0.72 + ratio * 0.25);
+    }
+  }
+  return best;
+}
+
+function cardSlotOf(fx) {
+  if (fx < 0.39) return 0;
+  if (fx <= 0.61) return 1;
+  return 2;
+}
+
+function recommendationTagFor(card, isBest) {
+  if (isBest) return '★ MEJOR ELECCIÓN';
+  if (card.tier === 'S+' || card.tier === 'S') return 'MUY BUENA';
+  if (card.tier === 'A' || card.tier === 'B') return 'VIABLE';
+  return '🎲 REROLL / EVITAR';
+}
+
+/** Fuzzy-match OCR phrases to 1-3 offered augment cards and enrich with champion tiers. */
+export function matchMayhemAugmentCards(phrases = [], guide) {
+  if (!Array.isArray(phrases) || !phrases.length || !guide?.augments?.length) return [];
+
+  const cleanPhrases = phrases
+    .map(p => {
+      const { spaced, compact } = normalizeText(p?.text || '');
+      return {
+        text: String(p?.text || '').trim(),
+        spaced,
+        compact,
+        fx: Number(p?.fx ?? 0.5),
+        fy: Number(p?.fy ?? 0.415)
+      };
+    })
+    .filter(p => p.compact.length >= 3 && p.fx >= 0.12 && p.fx <= 0.88 && !OCR_NOISE_COMPACT.has(p.compact));
+
+  // Build single-line + two-line merged candidates per card column (e.g., wrapped 2-line titles)
+  const candidates = cleanPhrases.map(p => ({ ...p, weight: 1 }));
+  for (let i = 0; i < cleanPhrases.length; i++) {
+    for (let j = 0; j < cleanPhrases.length; j++) {
+      if (i === j) continue;
+      const a = cleanPhrases[i];
+      const b = cleanPhrases[j];
+      if (Math.abs(a.fx - b.fx) < 0.08 && b.fy > a.fy && (b.fy - a.fy) < 0.09) {
+        candidates.push({
+          text: `${a.text} ${b.text}`,
+          spaced: `${a.spaced} ${b.spaced}`,
+          compact: `${a.compact}${b.compact}`,
+          fx: (a.fx + b.fx) / 2,
+          fy: (a.fy + b.fy) / 2,
+          weight: 1.03
+        });
+      }
+    }
+  }
+
+  const slotBest = new Map();
+  for (const cand of candidates) {
+    const minConf = cand.compact.length === 3 ? 1.0 : cand.compact.length === 4 ? 0.85 : 0.78;
+    let bestAug = null;
+    let bestConf = 0;
+
+    for (const aug of guide.augments) {
+      const s = scoreAugmentMatch(cand.compact, aug);
+      if (s >= minConf && s > bestConf) {
+        bestConf = s;
+        bestAug = aug;
+      }
+    }
+    if (!bestAug) continue;
+
+    const weightedConf = bestConf * cand.weight;
+    const slot = cardSlotOf(cand.fx);
+    const prev = slotBest.get(slot);
+    if (!prev || weightedConf > prev.weightedConf) {
+      slotBest.set(slot, {
+        ...bestAug,
+        fx: cand.fx,
+        fy: cand.fy,
+        slot,
+        confidence: Number(Math.min(1, bestConf).toFixed(2)),
+        weightedConf
+      });
+    }
+  }
+
+  // Deduplicate same augment matched twice across neighboring slots
+  const byAugId = new Map();
+  for (const hit of slotBest.values()) {
+    const prev = byAugId.get(hit.id);
+    if (!prev || hit.weightedConf > prev.weightedConf) byAugId.set(hit.id, hit);
+  }
+
+  const cards = [...byAugId.values()].sort((a, b) => a.fx - b.fx);
+  if (!cards.length) return [];
+
+  let bestScore = -1;
+  let bestId = null;
+  for (const c of cards) {
+    if (c.score > bestScore) {
+      bestScore = c.score;
+      bestId = c.id;
+    }
+  }
+
+  return cards.map(c => {
+    const isBestChoice = cards.length >= 2 && c.id === bestId;
+    return {
+      id: c.id,
+      nameEs: c.nameEs,
+      nameEn: c.nameEn,
+      rarity: c.rarity,
+      rarityEs: c.rarityEs,
+      icon: c.icon,
+      tier: c.tier,
+      tierOrder: c.tierOrder,
+      rank: c.rank,
+      score: c.score,
+      winRatePct: c.winRatePct,
+      pickRatePct: c.pickRatePct,
+      games: c.games,
+      fx: c.fx,
+      fy: c.fy,
+      confidence: c.confidence,
+      isBestChoice,
+      recommendationTag: recommendationTagFor(c, isBestChoice)
+    };
+  });
+}
+
+/** Build a 3-card simulated augment offer for the Overlay preview & desktop stage. */
+export async function buildSimulatedMayhemOffer(champInput, ddragonCatalog) {
+  const guide = await getMayhemChampionGuide(champInput, ddragonCatalog);
+  const augs = guide.augments || [];
+  const pickOne = (tiers, skipIds) =>
+    augs.find(a => tiers.includes(a.tier) && !skipIds.has(a.id)) || augs.find(a => !skipIds.has(a.id));
+
+  const used = new Set();
+  const c1 = pickOne(['S+', 'S'], used);
+  if (c1) used.add(c1.id);
+  const c2 = pickOne(['A', 'B'], used);
+  if (c2) used.add(c2.id);
+  const c3 = pickOne(['C', 'D', 'B'], used);
+  if (c3) used.add(c3.id);
+
+  // Place best in center/left realistically so user sees all tiers
+  const rawCards = [c2, c1, c3].filter(Boolean);
+  const xs = [0.276, 0.500, 0.724];
+  const bestId = rawCards.reduce((acc, cur) => (!acc || cur.score > acc.score ? cur : acc), null)?.id;
+
+  const offeredCards = rawCards.map((c, idx) => {
+    const isBestChoice = c.id === bestId;
+    return {
+      ...c,
+      fx: xs[idx] ?? 0.5,
+      fy: 0.415,
+      confidence: 1,
+      isBestChoice,
+      recommendationTag: recommendationTagFor(c, isBestChoice)
+    };
+  });
+
+  return {
+    activeMode: true,
+    isSimulated: true,
+    gameMode: 'KIWI',
+    champion: guide.champion,
+    offeredCards,
+    builds: guide.builds
+  };
+}
+
+export async function warmMayhemCatalog() {
+  await Promise.all([getMayhemStaticCatalog(), getMayhemIndex()]);
+}

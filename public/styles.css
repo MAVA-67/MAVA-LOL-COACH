@@ -1941,3 +1941,213 @@ body.compact-companion .build-slots-grid {
   color: #fde68a;
 }
 
+/* ==================== ARAM MAYHEM TAB ==================== */
+.mayhem-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.mayhem-champ-select-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mayhem-champ-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(244, 114, 182, 0.08), rgba(13, 19, 34, 0.96));
+  border: 1px solid rgba(244, 114, 182, 0.35);
+}
+.mayhem-bench-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--bg-base);
+  border: 1px solid var(--border);
+}
+.mayhem-bench-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-bright);
+  color: var(--text-main);
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.mayhem-bench-chip:hover {
+  border-color: var(--cyan);
+}
+.mayhem-bench-chip img {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+}
+
+.mayhem-builds-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 1080px) {
+  .mayhem-builds-grid { grid-template-columns: 1fr; }
+}
+.mayhem-build-card {
+  background: var(--bg-base);
+  border: 1px solid var(--border-bright);
+  border-radius: 11px;
+  padding: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mayhem-build-card.rank-1 {
+  border-color: rgba(52, 211, 153, 0.65);
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.09), var(--bg-base));
+}
+.mayhem-build-card.rank-2 {
+  border-color: rgba(56, 189, 248, 0.48);
+}
+.mayhem-build-card.rank-3 {
+  border-color: rgba(245, 158, 11, 0.4);
+}
+.mayhem-items-strip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.mayhem-item-tile {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+}
+.mayhem-item-tile img {
+  width: 38px;
+  height: 38px;
+  border-radius: 7px;
+  border: 1px solid var(--border-bright);
+}
+.mayhem-item-ord {
+  position: absolute;
+  top: -4px;
+  left: -4px;
+  width: 15px;
+  height: 15px;
+  border-radius: 99px;
+  background: #0a0f1c;
+  border: 1px solid var(--border-bright);
+  font-size: 9px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #cbd5e1;
+}
+
+.mayhem-tier-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mayhem-tier-row {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  background: var(--bg-base);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.mayhem-tier-label {
+  width: 56px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.05rem;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+}
+.mayhem-tier-label.t-splus {
+  background: linear-gradient(160deg, #f472b6, #fde047, #38bdf8);
+  color: #080c14;
+}
+.mayhem-tier-label.t-s { background: rgba(16, 185, 129, 0.25); color: #6ee7b7; border-right: 1px solid rgba(52, 211, 153, 0.45); }
+.mayhem-tier-label.t-a { background: rgba(56, 189, 248, 0.2); color: #7dd3fc; border-right: 1px solid rgba(56, 189, 248, 0.4); }
+.mayhem-tier-label.t-b { background: rgba(245, 158, 11, 0.2); color: #fde68a; border-right: 1px solid rgba(245, 158, 11, 0.4); }
+.mayhem-tier-label.t-c { background: rgba(251, 146, 60, 0.2); color: #fed7aa; border-right: 1px solid rgba(251, 146, 60, 0.4); }
+.mayhem-tier-label.t-d { background: rgba(239, 68, 68, 0.22); color: #fecaca; border-right: 1px solid rgba(239, 68, 68, 0.45); }
+
+.mayhem-aug-chips {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px;
+}
+.mayhem-aug-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-bright);
+  min-width: 175px;
+}
+.mayhem-aug-chip.rarity-Prismatic { border-color: rgba(244, 114, 182, 0.65); }
+.mayhem-aug-chip.rarity-Gold { border-color: rgba(251, 191, 36, 0.6); }
+.mayhem-aug-chip.rarity-Silver { border-color: rgba(148, 163, 184, 0.45); }
+.mayhem-aug-chip img {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.ov-inline-mayhem-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+.ov-inline-mayhem-card {
+  background: rgba(7, 12, 24, 0.92);
+  border: 1.5px solid rgba(148, 163, 184, 0.4);
+  border-radius: 8px;
+  padding: 6px 8px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.ov-inline-mayhem-card.best { border-color: #34d399; box-shadow: 0 0 12px rgba(52, 211, 153, 0.28); }
+.ov-inline-mayhem-tier {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 900;
+  font-size: 0.78rem;
+  flex-shrink: 0;
+}
+
+

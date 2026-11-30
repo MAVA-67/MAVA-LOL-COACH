@@ -180,6 +180,21 @@ export function fetchLiveInGameData(timeoutMs = 1000) {
   });
 }
 
+export const MAYHEM_QUEUE_IDS = new Set([2400, 2401, 2403, 2405, 2410, 2450, 3240, 3270, 3280]);
+export const ARAM_QUEUE_IDS = new Set([65, 100, 450, 720, ...MAYHEM_QUEUE_IDS]);
+
+export function isMayhemQueue(queueId = 0, gameMode = '') {
+  const q = Number(queueId || 0);
+  const gm = String(gameMode || '').toUpperCase();
+  return MAYHEM_QUEUE_IDS.has(q) || gm === 'KIWI' || gm === 'CHERRY';
+}
+
+export function isAramQueue(queueId = 0, gameMode = '') {
+  const q = Number(queueId || 0);
+  const gm = String(gameMode || '').toUpperCase();
+  return ARAM_QUEUE_IDS.has(q) || gm === 'ARAM' || gm === 'KIWI';
+}
+
 function normalizePosition(pos = '') {
   const p = String(pos).toLowerCase();
   if (p === 'middle' || p === 'mid') return 'MID';
@@ -208,10 +223,12 @@ export async function getLiveClientSnapshot(catalog, roleRates = null) {
 
   let phase = 'None';
   let currentSummoner = null;
+  let gameflowSession = null;
   try {
-    [phase, currentSummoner] = await Promise.all([
+    [phase, currentSummoner, gameflowSession] = await Promise.all([
       lcuRequest(lock, 'GET', '/lol-gameflow/v1/gameflow-phase').catch(() => 'None'),
-      lcuRequest(lock, 'GET', '/lol-summoner/v1/current-summoner').catch(() => null)
+      lcuRequest(lock, 'GET', '/lol-summoner/v1/current-summoner').catch(() => null),
+      lcuRequest(lock, 'GET', '/lol-gameflow/v1/session').catch(() => null)
     ]);
   } catch {
     return {
@@ -224,6 +241,9 @@ export async function getLiveClientSnapshot(catalog, roleRates = null) {
       inGame: null
     };
   }
+
+  const queueId = Number(gameflowSession?.gameData?.queue?.id || 0);
+  const queueGameMode = String(gameflowSession?.gameData?.queue?.gameMode || '');
 
   let champSelect = null;
   if (phase === 'ChampSelect') {
@@ -296,6 +316,13 @@ export async function getLiveClientSnapshot(catalog, roleRates = null) {
           return { id, name: imgs.name, ddKey: imgs.ddKey, icon: imgs.icon };
         });
 
+        const benchChampions = (session.benchChampions || []).map(bc => {
+          const cid = Number(bc?.championId || bc || 0);
+          if (!cid) return null;
+          const imgs = resolveChampImages(catalog, cid, null);
+          return { championId: cid, name: imgs.name, ddKey: imgs.ddKey, icon: imgs.icon };
+        }).filter(Boolean);
+
         champSelect = {
           localCellId,
           myPosition: myPos,
@@ -310,6 +337,8 @@ export async function getLiveClientSnapshot(catalog, roleRates = null) {
           draftCompleted,
           enemiesPickedCount: enemiesLockedCount,
           timerPhase,
+          benchEnabled: Boolean(session.benchEnabled),
+          benchChampions,
           myTeam,
           theirTeam,
           bans
@@ -349,10 +378,16 @@ export async function getLiveClientSnapshot(catalog, roleRates = null) {
       );
       const directEnemyRow = enemies.find(e => e.position === myPos) || enemies[0] || null;
 
+      const effectiveMode = String(liveData.gameData?.gameMode || queueGameMode || 'CLASSIC');
+      const rawChampAlias = String(meRow.rawChampionName || '').split('_').pop() || '';
       inGame = {
         gameTimeSec,
         gameTimeFormatted: `${Math.floor(gameTimeSec / 60)}:${String(Math.floor(gameTimeSec % 60)).padStart(2, '0')}`,
+        gameMode: effectiveMode,
+        isMayhem: isMayhemQueue(queueId, effectiveMode),
+        isDead: Boolean(meRow.isDead),
         championName: meRow.championName || '',
+        championDdKey: rawChampAlias,
         position: myPos,
         level: ap.level || meRow.level || 1,
         abilities: ap.abilities || null,
@@ -379,6 +414,10 @@ export async function getLiveClientSnapshot(catalog, roleRates = null) {
     lolInstalled: true,
     lolDir: lock.lolDir,
     phase,
+    queueId,
+    gameMode: inGame?.gameMode || queueGameMode,
+    isMayhem: Boolean(inGame?.isMayhem || isMayhemQueue(queueId, queueGameMode)),
+    isAram: Boolean(isAramQueue(queueId, inGame?.gameMode || queueGameMode)),
     summoner: currentSummoner ? {
       summonerId: currentSummoner.summonerId,
       accountId: currentSummoner.accountId,
@@ -398,16 +437,18 @@ export async function importBuildToLolClient({ itemSet, champDdKey }) {
     message: ''
   };
 
+  const uidSuffix = String(itemSet.uidSuffix || 'optimal').toLowerCase();
+  const isMayhemSet = uidSuffix.startsWith('mayhem');
   const fullSet = {
-    uid: `mava-coach-${champDdKey.toLowerCase()}-optimal`,
+    uid: `mava-coach-${champDdKey.toLowerCase()}-${uidSuffix}`,
     title: itemSet.title,
     associatedChampions: itemSet.associatedChampions,
-    associatedMaps: [11],
+    associatedMaps: Array.isArray(itemSet.associatedMaps) ? itemSet.associatedMaps : [11],
     blocks: itemSet.blocks,
-    map: 'SR',
+    map: itemSet.map || 'SR',
     mode: 'any',
     preferredItemSlots: itemSet.preferredItemSlots || [],
-    sortrank: 1,
+    sortrank: isMayhemSet ? 2 : 1,
     startedFrom: 'blank',
     type: 'custom'
   };
@@ -428,7 +469,13 @@ export async function importBuildToLolClient({ itemSet, champDdKey }) {
           const title = String(s.title || '');
           const uid = String(s.uid || '');
           const assoc = Array.isArray(s.associatedChampions) ? s.associatedChampions : [];
-          const isSameCoachSet = uid === fullSet.uid || uid.startsWith(uidPrefix) ||
+          if (isMayhemSet) {
+            const isSameMayhemSet = uid === fullSet.uid || uid.startsWith(`${uidPrefix}-mayhem`) ||
+              title.startsWith(`[MAVA MAYHEM] ${champDdKey}`) ||
+              (champId > 0 && assoc.includes(champId) && title.startsWith('[MAVA MAYHEM]'));
+            return !isSameMayhemSet;
+          }
+          const isSameCoachSet = uid === fullSet.uid || (uid.startsWith(uidPrefix) && !uid.startsWith(`${uidPrefix}-mayhem`)) ||
             title.startsWith(`[MAVA COACH] ${champDdKey}`) ||
             (champId > 0 && assoc.includes(champId) && title.startsWith('[MAVA COACH]'));
           return !isSameCoachSet;
@@ -450,18 +497,19 @@ export async function importBuildToLolClient({ itemSet, champDdKey }) {
   if (lolDir) {
     try {
       const recDir = path.join(lolDir, 'Config', 'Champions', champDdKey, 'Recommended');
+      const filePrefix = isMayhemSet ? /^MAVA_Mayhem_/i : /^MAVA_Coach_/i;
       if (results.lcuSynced) {
-        // Delete any local MAVA_Coach files for this champ so the shop only shows the 1 LCU set!
         if (fs.existsSync(recDir)) {
           for (const fname of fs.readdirSync(recDir)) {
-            if (/^MAVA_Coach_/i.test(fname) && fname.endsWith('.json')) {
+            if (filePrefix.test(fname) && fname.endsWith('.json')) {
               fs.unlinkSync(path.join(recDir, fname));
             }
           }
         }
       } else {
         fs.mkdirSync(recDir, { recursive: true });
-        const filePath = path.join(recDir, `MAVA_Coach_${champDdKey}_26_23.json`);
+        const fileName = isMayhemSet ? `MAVA_Mayhem_${champDdKey}_26_23.json` : `MAVA_Coach_${champDdKey}_26_23.json`;
+        const filePath = path.join(recDir, fileName);
         fs.writeFileSync(filePath, JSON.stringify(fullSet, null, 2), 'utf8');
         results.configFileSaved = true;
         results.configFilePath = filePath;
