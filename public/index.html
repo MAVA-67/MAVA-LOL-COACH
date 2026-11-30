@@ -104,6 +104,7 @@
               <option value="clear">✕ Vaciar draft</option>
             </select>
             <button id="liveRandomDraftBtn" class="btn btn-gold" title="Generar composiciones aleatorias coherentes por rol para probar la herramienta">🎲 Aleatorio</button>
+            <button id="liveScoutLobbyBtn" class="btn btn-xs" style="border-color: var(--cyan); color: var(--cyan);" title="Ver Scouting OP.GG de los 10 jugadores (Dúos/Tríos, OTP/Main, Fortalezas y Debilidades)">🔎 Scouting Lobby (10 OP.GG)</button>
             <button id="toggleAutoRoleBtn" class="btn btn-xs" style="border-color: var(--emerald); color: var(--emerald);" title="Asigna automáticamente a cada rival su rol más probable (TOP/JGL/MID/ADC/SUP) en vez de seguir el orden de pick">🤖 Auto-Rol: ON</button>
             <label class="switch" title="Sincronizar automáticamente con Champ Select abierto">
               <input type="checkbox" id="autoSyncLcuCheck" checked />
@@ -111,6 +112,8 @@
               <span class="switch-lbl">Auto-sync</span>
             </label>
           </div>
+
+          <div id="liveLoadingScoutPanel" class="panel-card" hidden style="margin-bottom: 10px;"></div>
 
           <div class="live-grid">
             <div class="card draft-card">
@@ -549,6 +552,14 @@
               </div>
               <input type="checkbox" id="ovMayhemBuildsCheck" checked />
             </label>
+
+            <label class="ov-toggle-row">
+              <div>
+                <div style="font-weight: 700; font-size: 0.82rem;">🔎 Pantalla de Carga: Scouting OP.GG de los 10 Jugadores (al pulsar <code>TAB</code> / <code>O</code>)</div>
+                <div style="font-size: 0.72rem; color: var(--text-muted);">Esconde los overlays de partida durante la carga y muestra en cada tarjeta Dúo/Trío, OTP/Main/1.ª Vez, App OP.GG, Fortalezas (verde) y Debilidades (rojo).</div>
+              </div>
+              <input type="checkbox" id="ovLoadingScoutCheck" checked />
+            </label>
           </div>
 
           <div style="margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 10px;">
@@ -595,6 +606,22 @@
             <div>
               <div class="kpi-label">Escala Mayhem (<span id="ovMayhemScaleLbl" class="mono">1.00×</span>)</div>
               <input id="ovMayhemScaleRange" type="range" min="0.65" max="1.35" step="0.02" value="1.0" style="width: 100%; accent-color: #f472b6;" />
+            </div>
+            <div>
+              <div class="kpi-label">Carga Aliados Y (<span id="ovLoadTopYLbl" class="mono">195px</span>)</div>
+              <input id="ovLoadTopYRange" type="range" min="60" max="420" step="5" value="195" style="width: 100%; accent-color: #c084fc;" />
+            </div>
+            <div>
+              <div class="kpi-label">Carga Rivales Y (<span id="ovLoadBotYLbl" class="mono">690px</span>)</div>
+              <input id="ovLoadBotYRange" type="range" min="420" max="900" step="5" value="690" style="width: 100%; accent-color: #c084fc;" />
+            </div>
+            <div>
+              <div class="kpi-label">Carga Separación Cols (<span id="ovLoadColLbl" class="mono">324px</span>)</div>
+              <input id="ovLoadColRange" type="range" min="240" max="380" step="4" value="324" style="width: 100%; accent-color: #c084fc;" />
+            </div>
+            <div>
+              <div class="kpi-label">Escala Pantalla Carga (<span id="ovLoadScaleLbl" class="mono">1.00×</span>)</div>
+              <input id="ovLoadScaleRange" type="range" min="0.7" max="1.25" step="0.02" value="1.0" style="width: 100%; accent-color: #c084fc;" />
             </div>
             <div>
               <div class="kpi-label">Opacidad (<span id="ovOpacityLbl" class="mono">95%</span>)</div>
@@ -675,6 +702,11 @@
               <input type="checkbox" id="ovSimMayhemCheck" />
               <span class="switch-track"></span>
               <span class="switch-lbl">Simular 3 Aumentos ARAM Mayhem</span>
+            </label>
+            <label class="switch">
+              <input type="checkbox" id="ovSimLoadingCheck" />
+              <span class="switch-track"></span>
+              <span class="switch-lbl">Simular Pantalla de Carga (10 Jugadores)</span>
             </label>
           </div>
 

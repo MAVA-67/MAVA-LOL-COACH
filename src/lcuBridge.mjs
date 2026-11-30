@@ -205,6 +205,221 @@ function normalizePosition(pos = '') {
   return '';
 }
 
+const puuidSummonerCache = new Map();
+const puuidMasteryCache = new Map();
+const ROLE_SORT_ORDER = { TOP: 0, JGL: 1, MID: 2, ADC: 3, SUP: 4 };
+
+export async function detectLcuRegion(lock) {
+  if (!lock) return 'euw';
+  try {
+    const data = await lcuRequest(lock, 'GET', '/riotclient/region-locale', null, 800);
+    const r = String(data?.region || '').toUpperCase();
+    if (r === 'EUW') return 'euw';
+    if (r === 'EUNE') return 'eune';
+    if (r === 'NA') return 'na';
+    if (r === 'LA1' || r === 'LAN') return 'lan';
+    if (r === 'LA2' || r === 'LAS') return 'las';
+    if (r === 'BR') return 'br';
+    if (r === 'KR') return 'kr';
+    if (r === 'TR') return 'tr';
+    if (r === 'OC1' || r === 'OCE') return 'oce';
+    if (r === 'JP') return 'jp';
+  } catch { /* ignore */ }
+  return 'euw';
+}
+
+async function resolveLcuPlayerExtras(lock, puuid, summonerId, championId) {
+  let riotId = '';
+  let masteryPoints = 0;
+  let masteryLevel = 0;
+
+  if (lock && puuid) {
+    if (puuidSummonerCache.has(puuid)) {
+      riotId = puuidSummonerCache.get(puuid);
+    } else {
+      try {
+        const s = await lcuRequest(lock, 'GET', `/lol-summoner/v2/summoners/puuid/${puuid}`, null, 900);
+        if (s?.gameName && s?.tagLine) {
+          riotId = `${s.gameName}#${s.tagLine}`;
+          puuidSummonerCache.set(puuid, riotId);
+        }
+      } catch { /* ignore */ }
+    }
+
+    if (championId > 0) {
+      let list = puuidMasteryCache.get(puuid);
+      if (!list) {
+        try {
+          list = await lcuRequest(lock, 'GET', `/lol-champion-mastery/v1/${puuid}/champion-mastery`, null, 900);
+        } catch {
+          if (summonerId) {
+            list = await lcuRequest(lock, 'GET', `/lol-collections/v1/inventories/${summonerId}/champion-mastery`, null, 900).catch(() => null);
+          }
+        }
+        if (Array.isArray(list)) puuidMasteryCache.set(puuid, list);
+      }
+      if (Array.isArray(list)) {
+        const hit = list.find(m => Number(m?.championId) === Number(championId));
+        if (hit) {
+          masteryPoints = Number(hit.championPoints || 0);
+          masteryLevel = Number(hit.championLevel || 0);
+        }
+      }
+    }
+  }
+
+  return { riotId, masteryPoints, masteryLevel };
+}
+
+export async function getOverlayLiveContext(catalog) {
+  const lock = readLockfile();
+  const [liveData, phase, currentSummoner] = await Promise.all([
+    fetchLiveInGameData(750),
+    lock ? lcuRequest(lock, 'GET', '/lol-gameflow/v1/gameflow-phase', null, 800).catch(() => 'None') : Promise.resolve('Offline'),
+    lock ? lcuRequest(lock, 'GET', '/lol-summoner/v1/current-summoner', null, 800).catch(() => null) : Promise.resolve(null)
+  ]);
+
+  const events = Array.isArray(liveData?.events?.Events) ? liveData.events.Events : [];
+  const hasGameStartEvent = events.some(e => e?.EventName === 'GameStart');
+  const gameTimeSec = Number(liveData?.gameData?.gameTime || 0);
+  const lcuInMatchPhase = ['GameStart', 'InProgress', 'Reconnect'].includes(phase);
+
+  const isMatchStarted = Boolean(
+    liveData &&
+    liveData.activePlayer &&
+    Array.isArray(liveData.allPlayers) &&
+    hasGameStartEvent &&
+    gameTimeSec >= 1.5
+  );
+  const isLoadingScreen = !isMatchStarted && Boolean(
+    lcuInMatchPhase || (liveData && Array.isArray(liveData.allPlayers) && liveData.allPlayers.length > 0)
+  );
+
+  if (!isLoadingScreen && !isMatchStarted) {
+    return {
+      isLoadingScreen: false,
+      isMatchStarted: false,
+      phase,
+      liveData: null,
+      gameMode: 'CLASSIC',
+      queueId: 0,
+      isMayhem: false,
+      isAram: false,
+      region: 'euw',
+      allies: [],
+      enemies: []
+    };
+  }
+
+  const [gfSession, region] = await Promise.all([
+    lock ? lcuRequest(lock, 'GET', '/lol-gameflow/v1/session', null, 900).catch(() => null) : Promise.resolve(null),
+    detectLcuRegion(lock)
+  ]);
+
+  const queueId = Number(gfSession?.gameData?.queue?.id || 0);
+  const gameMode = String(liveData?.gameData?.gameMode || gfSession?.gameData?.queue?.gameMode || 'CLASSIC').toUpperCase();
+  const isMayhem = isMayhemQueue(queueId, gameMode);
+  const isAram = isAramQueue(queueId, gameMode);
+
+  const t1 = Array.isArray(gfSession?.gameData?.teamOne) ? gfSession.gameData.teamOne : [];
+  const t2 = Array.isArray(gfSession?.gameData?.teamTwo) ? gfSession.gameData.teamTwo : [];
+  const livePlayers = Array.isArray(liveData?.allPlayers) ? liveData.allPlayers : [];
+  const ap = liveData?.activePlayer || {};
+
+  // Build lookup from livePlayers
+  const liveByName = new Map();
+  for (const lp of livePlayers) {
+    const rid = lp?.riotId || (lp?.riotIdGameName && lp?.riotIdTagLine ? `${lp.riotIdGameName}#${lp.riotIdTagLine}` : '');
+    if (rid) liveByName.set(rid.toLowerCase(), lp);
+    if (lp?.summonerName) liveByName.set(String(lp.summonerName).toLowerCase(), lp);
+    if (lp?.championName) liveByName.set(`champ:${String(lp.championName).toLowerCase()}`, lp);
+  }
+
+  const myPuuid = currentSummoner?.puuid || '';
+  const mySumId = currentSummoner?.summonerId || 0;
+  const myApRiotId = String(ap?.riotId || (currentSummoner?.gameName && currentSummoner?.tagLine ? `${currentSummoner.gameName}#${currentSummoner.tagLine}` : '')).toLowerCase();
+
+  let allies = [];
+  let enemies = [];
+
+  if (t1.length || t2.length) {
+    const isMyTeamOne = t1.some(p => (myPuuid && p.puuid === myPuuid) || (mySumId && Number(p.summonerId) === Number(mySumId))) ||
+      (!t2.some(p => (myPuuid && p.puuid === myPuuid) || (mySumId && Number(p.summonerId) === Number(mySumId))));
+    const allyRaw = isMyTeamOne ? t1 : t2;
+    const enemyRaw = isMyTeamOne ? t2 : t1;
+
+    const enrichTeam = async list => Promise.all(list.map(async (p, idx) => {
+      const champId = Number(p.championId || 0);
+      const imgs = resolveChampImages(catalog || {}, champId, p.championName);
+      const liveMatch = liveByName.get(`champ:${String(imgs.name || '').toLowerCase()}`) || null;
+      const extras = await resolveLcuPlayerExtras(lock, p.puuid, p.summonerId, champId);
+      const liveRiotId = liveMatch?.riotId || (liveMatch?.riotIdGameName && liveMatch?.riotIdTagLine ? `${liveMatch.riotIdGameName}#${liveMatch.riotIdTagLine}` : '');
+      const riotId = liveRiotId || extras.riotId || (p.gameName && p.tagLine ? `${p.gameName}#${p.tagLine}` : '') || p.summonerName || '';
+      const pos = normalizePosition(liveMatch?.position || p.selectedPosition || '');
+      return {
+        slotIndex: idx,
+        puuid: p.puuid || '',
+        summonerId: p.summonerId || 0,
+        teamParticipantId: p.teamParticipantId || p.partyId || null,
+        riotId,
+        summonerName: riotId || p.summonerName || '',
+        championId: champId,
+        championName: imgs.name || liveMatch?.championName || `Champ ${champId}`,
+        position: pos,
+        masteryPoints: extras.masteryPoints,
+        masteryLevel: extras.masteryLevel
+      };
+    }));
+
+    [allies, enemies] = await Promise.all([enrichTeam(allyRaw), enrichTeam(enemyRaw)]);
+  } else if (livePlayers.length) {
+    const me = livePlayers.find(p =>
+      (myApRiotId && String(p.riotId || '').toLowerCase() === myApRiotId) ||
+      (ap.summonerName && p.summonerName === ap.summonerName)
+    ) || livePlayers[0];
+    const myTeamTag = me?.team || 'ORDER';
+    const mapLive = (lp, idx) => {
+      const ddKey = String(lp.rawChampionName || '').split('_').pop() || lp.championName;
+      const imgs = resolveChampImages(catalog || {}, 0, ddKey);
+      const liveRiotId = lp.riotId || (lp.riotIdGameName && lp.riotIdTagLine ? `${lp.riotIdGameName}#${lp.riotIdTagLine}` : '');
+      return {
+        slotIndex: idx,
+        riotId: liveRiotId,
+        summonerName: liveRiotId || lp.summonerName || '',
+        championId: imgs.id || 0,
+        championName: imgs.name || lp.championName,
+        position: normalizePosition(lp.position),
+        teamParticipantId: null,
+        masteryPoints: 0,
+        masteryLevel: 0
+      };
+    };
+    allies = livePlayers.filter(p => p.team === myTeamTag).map(mapLive);
+    enemies = livePlayers.filter(p => p.team !== myTeamTag).map(mapLive);
+  }
+
+  const sortTeam = arr => [...arr].sort((a, b) => {
+    const ra = ROLE_SORT_ORDER[a.position];
+    const rb = ROLE_SORT_ORDER[b.position];
+    if (ra !== undefined && rb !== undefined && ra !== rb) return ra - rb;
+    return (a.slotIndex ?? 0) - (b.slotIndex ?? 0);
+  });
+
+  return {
+    isLoadingScreen,
+    isMatchStarted,
+    phase,
+    liveData,
+    gameMode,
+    queueId,
+    isMayhem,
+    isAram,
+    region,
+    allies: sortTeam(allies),
+    enemies: sortTeam(enemies)
+  };
+}
+
 export async function getLiveClientSnapshot(catalog, roleRates = null) {
   const lolDir = findLolDirectory();
   const lock = readLockfile();

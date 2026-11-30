@@ -2150,4 +2150,45 @@ body.compact-companion .build-slots-grid {
   flex-shrink: 0;
 }
 
+/* LOADING SCREEN 10-PLAYER SCOUTING GRID (TAB LIVE & PREVIEW) */
+.scout-team-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 1180px) {
+  .scout-team-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.scout-card {
+  background: var(--bg-base);
+  border: 1px solid var(--border-bright);
+  border-radius: 9px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.scout-card.is-enemy { border-color: rgba(248, 113, 113, 0.45); }
+.scout-card.premade-purple { border-color: #c084fc; }
+.scout-card.premade-cyan { border-color: #22d3ee; }
+.scout-card.premade-gold { border-color: #fbbf24; }
+.scout-trait-green {
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.55);
+  color: #6ee7b7;
+}
+.scout-trait-red {
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  color: #fca5a5;
+}
+
 

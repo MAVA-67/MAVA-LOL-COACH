@@ -1543,10 +1543,14 @@ async function pollLiveLolClient() {
 
     if (data.client.lcuConnected) {
       dot.classList.add('online');
-      if (data.client.phase === 'ChampSelect') {
+      if (data.client.phase === 'GameStart') {
+        lbl.textContent = 'LoL: Cargando';
+        fetchAndRenderLiveLobbyScout(true);
+      } else if (data.client.phase === 'ChampSelect') {
         lbl.textContent = 'LoL: Champ Select';
       } else if (data.client.phase === 'InProgress' || data.client.phase === 'Reconnect') {
         lbl.textContent = 'LoL: En partida';
+        if (lobbyScoutUiState.visible) fetchAndRenderLiveLobbyScout(false);
       } else {
         lbl.textContent = 'LoL: Conectado';
       }
@@ -2487,6 +2491,16 @@ function bindLiveDraftEvents() {
     pollLiveLolClient();
   });
 
+  document.getElementById('liveScoutLobbyBtn')?.addEventListener('click', async () => {
+    lobbyScoutUiState.visible = !lobbyScoutUiState.visible;
+    const panel = document.getElementById('liveLoadingScoutPanel');
+    if (!lobbyScoutUiState.visible) {
+      if (panel) panel.hidden = true;
+      return;
+    }
+    await fetchAndRenderLiveLobbyScout(true);
+  });
+
   const mkChamp = ddKey => {
     const hit = state.staticData?.allChampions.find(c => c.ddKey.toLowerCase() === ddKey.toLowerCase());
     return hit
@@ -2689,6 +2703,7 @@ const overlayUiState = {
     showJungleWard: true,
     showMayhemAugments: true,
     showMayhemBuildsHud: true,
+    showLoadingScout: true,
     opacity: 0.95,
     csX: 1550,
     csY: 31,
@@ -2708,7 +2723,12 @@ const overlayUiState = {
     mayhemOffsetX: 0,
     mayhemScale: 1.0,
     mayhemBuildsX: 18,
-    mayhemBuildsY: 140
+    mayhemBuildsY: 140,
+    loadingTopRowY: 195,
+    loadingBottomRowY: 690,
+    loadingColStepPx: 324,
+    loadingOffsetX: 0,
+    loadingScale: 1.0
   },
   screenPreview: false,
   editMode: false
@@ -2728,6 +2748,7 @@ function syncOverlayControlsFromConfig() {
   setChk('ovWardCheck', cfg.showJungleWard);
   setChk('ovMayhemAugCheck', cfg.showMayhemAugments !== false);
   setChk('ovMayhemBuildsCheck', cfg.showMayhemBuildsHud !== false);
+  setChk('ovLoadingScoutCheck', cfg.showLoadingScout !== false);
 
   setVal('ovCsXRange', cfg.csX ?? 1550);
   setVal('ovCsYRange', cfg.csY ?? 31);
@@ -2740,6 +2761,10 @@ function syncOverlayControlsFromConfig() {
   setVal('ovSkillScaleRange', cfg.skillBarScale ?? 1.0);
   setVal('ovMayhemOffYRange', cfg.mayhemCardOffsetY ?? 0);
   setVal('ovMayhemScaleRange', cfg.mayhemScale ?? 1.0);
+  setVal('ovLoadTopYRange', cfg.loadingTopRowY ?? 195);
+  setVal('ovLoadBotYRange', cfg.loadingBottomRowY ?? 690);
+  setVal('ovLoadColRange', cfg.loadingColStepPx ?? 324);
+  setVal('ovLoadScaleRange', cfg.loadingScale ?? 1.0);
   setVal('ovOpacityRange', cfg.opacity ?? 0.95);
 
   setTxt('ovCsXLbl', `${cfg.csX ?? 1550}px`);
@@ -2753,6 +2778,10 @@ function syncOverlayControlsFromConfig() {
   setTxt('ovSkillScaleLbl', `${Number(cfg.skillBarScale ?? 1.0).toFixed(2)}×`);
   setTxt('ovMayhemOffYLbl', `${cfg.mayhemCardOffsetY ?? 0}px`);
   setTxt('ovMayhemScaleLbl', `${Number(cfg.mayhemScale ?? 1.0).toFixed(2)}×`);
+  setTxt('ovLoadTopYLbl', `${cfg.loadingTopRowY ?? 195}px`);
+  setTxt('ovLoadBotYLbl', `${cfg.loadingBottomRowY ?? 690}px`);
+  setTxt('ovLoadColLbl', `${cfg.loadingColStepPx ?? 324}px`);
+  setTxt('ovLoadScaleLbl', `${Number(cfg.loadingScale ?? 1.0).toFixed(2)}×`);
   setTxt('ovOpacityLbl', `${Math.round(Number(cfg.opacity ?? 0.95) * 100)}%`);
 }
 
@@ -2785,6 +2814,7 @@ async function refreshOverlaysPreview() {
   const cs = Number(document.getElementById('ovSimCsRange')?.value || 24);
   const tabHeld = Boolean(document.getElementById('ovSimTabCheck')?.checked);
   const mayhemSimActive = Boolean(document.getElementById('ovSimMayhemCheck')?.checked);
+  const loadingSimActive = Boolean(document.getElementById('ovSimLoadingCheck')?.checked);
 
   const gLbl = document.getElementById('ovSimGoldLbl');
   const cLbl = document.getElementById('ovSimCsLbl');
@@ -2799,6 +2829,7 @@ async function refreshOverlaysPreview() {
         active: overlayUiState.screenPreview,
         tabHeld,
         mayhemSimActive,
+        loadingSimActive,
         championName: champ,
         enemyLaner: enemy,
         position: 'MID',
@@ -2822,12 +2853,104 @@ async function refreshOverlaysPreview() {
   } catch { /* ignore */ }
 }
 
+function renderScoutTeamCards(players, isEnemy) {
+  return (players || []).map(p => {
+    const premadeCls = p.groupColor && p.groupColor !== 'none' ? `premade-${p.groupColor}` : '';
+    const profColor = (p.proficiencyTone === 'otp' || p.proficiencyTone === 'main') ? 'var(--emerald)'
+      : (p.proficiencyTone === 'first' || p.proficiencyTone === 'bad') ? 'var(--crimson)'
+      : 'var(--gold)';
+    return `
+      <div class="scout-card ${isEnemy ? 'is-enemy' : ''} ${premadeCls}">
+        <div style="display: flex; align-items: center; gap: 6px;">
+          ${p.championIcon ? `<img src="${esc(p.championIcon)}" style="width: 26px; height: 26px; border-radius: 6px;" alt="${esc(p.championName)}" />` : ''}
+          <div style="min-width: 0; flex: 1;">
+            <div style="font-size: 0.74rem; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${esc(p.riotId || p.championName)}</div>
+            <div class="mono" style="font-size: 0.65rem; color: var(--cyan);">${esc(p.rankText || '')}${p.champGames ? ` · ${p.champGames}G (${p.champWinRate ?? '-'}%)` : ''}</div>
+          </div>
+          ${p.opggUrl ? `<a href="${esc(p.opggUrl)}" target="_blank" rel="noopener" class="btn btn-xs" style="padding: 2px 5px; font-size: 0.62rem;">OP.GG ↗</a>` : ''}
+        </div>
+        <div style="display: flex; flex-wrap: wrap; gap: 4px;">
+          <span class="mono" style="font-size: 0.63rem; font-weight: 800; color: ${profColor};">${esc(p.proficiencyBadge || '')}</span>
+          ${p.groupBadge ? `<span class="badge badge-gold mono" style="font-size: 0.61rem; padding: 1px 5px;">${esc(p.groupBadge)}</span>` : ''}
+          ${p.appTag ? `<span class="badge badge-cyan mono" style="font-size: 0.61rem; padding: 1px 5px;">${esc(p.appTag)}</span>` : ''}
+        </div>
+        <div style="font-size: 0.66rem; color: var(--text-muted);">${esc(p.playstyle || '')}</div>
+        <div style="display: flex; flex-wrap: wrap; gap: 3px;">
+          ${(p.strengths || []).map(s => `<span class="scout-trait-green">${esc(s)}</span>`).join('')}
+          ${(p.weaknesses || []).map(w => `<span class="scout-trait-red">${esc(w)}</span>`).join('')}
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+const lobbyScoutUiState = { visible: false, data: null };
+
+async function fetchAndRenderLiveLobbyScout(autoShow = false) {
+  const panel = document.getElementById('liveLoadingScoutPanel');
+  if (!panel) return;
+  try {
+    let res = await fetch('/api/live/lobby-scout').then(r => r.json());
+    if (!res?.scout) {
+      const myChamp = state.liveDraft.myPick?.ddKey || 'Yasuo';
+      res = await fetch(`/api/live/lobby-scout?sim=1&champion=${encodeURIComponent(myChamp)}`).then(r => r.json());
+    }
+    lobbyScoutUiState.data = res?.scout || null;
+    if (autoShow) lobbyScoutUiState.visible = true;
+    if (!lobbyScoutUiState.visible || !lobbyScoutUiState.data) {
+      panel.hidden = true;
+      return;
+    }
+    const sc = lobbyScoutUiState.data;
+    panel.hidden = false;
+    panel.innerHTML = `
+      <div class="section-head" style="margin-bottom: 8px;">
+        <div>
+          <div class="section-title">🔎 Scouting OP.GG del Lobby (${sc.loadedCount}/${sc.totalCount})${sc.isSimulated ? ' · MODO DEMO (Sin partida activa)' : ''}</div>
+          <div class="section-sub">Dúos/Tríos, OTP/Main/1.ª Vez, uso de App OP.GG, Fortalezas (verde) y Debilidades (rojo) — También visible en Pantalla de Carga con TAB</div>
+        </div>
+        <button id="closeLobbyScoutPanelBtn" class="btn btn-xs">✕ Cerrar</button>
+      </div>
+      <div class="mono" style="font-size: 0.68rem; color: var(--cyan); font-weight: 800; margin-bottom: 4px;">TU EQUIPO (FILA SUPERIOR EN PANTALLA DE CARGA)</div>
+      <div class="scout-team-grid" style="margin-bottom: 8px;">${renderScoutTeamCards(sc.allies, false)}</div>
+      <div class="mono" style="font-size: 0.68rem; color: var(--crimson); font-weight: 800; margin-bottom: 4px;">EQUIPO RIVAL (FILA INFERIOR EN PANTALLA DE CARGA)</div>
+      <div class="scout-team-grid">${renderScoutTeamCards(sc.enemies, true)}</div>
+    `;
+    document.getElementById('closeLobbyScoutPanelBtn')?.addEventListener('click', () => {
+      lobbyScoutUiState.visible = false;
+      panel.hidden = true;
+    });
+  } catch { /* ignore */ }
+}
+
 function renderInlineOverlayStage(st, tabHeld) {
   const box = document.getElementById('ovInlinePreviewBox');
   const strip = document.getElementById('ovSkillPlanStrip');
   if (!box || !st) return;
 
   const cfg = overlayUiState.config;
+  if (st.previewLoadingSim && st.loadingScout) {
+    const sc = st.loadingScout;
+    box.innerHTML = `
+      <div style="display: flex; justify-content: space-between; align-items: center;">
+        <span class="badge badge-cyan mono">PANTALLA DE CARGA · OVERLAYS DE PARTIDA OCULTOS</span>
+        <span class="mono" style="font-size: 0.7rem; color: var(--text-muted);">${tabHeld ? 'TAB pulsado: 10 Tarjetas OP.GG visibles' : 'Sin TAB: Solo píldora de estado'}</span>
+      </div>
+      ${tabHeld ? `
+        <div class="mono" style="font-size: 0.66rem; color: var(--cyan); font-weight: 800;">ALIADOS (FILA SUPERIOR)</div>
+        <div class="scout-team-grid">${renderScoutTeamCards(sc.allies, false)}</div>
+        <div class="mono" style="font-size: 0.66rem; color: var(--crimson); font-weight: 800;">RIVALES (FILA INFERIOR)</div>
+        <div class="scout-team-grid">${renderScoutTeamCards(sc.enemies, true)}</div>
+      ` : `
+        <div style="align-self: center; padding: 6px 14px; border-radius: 99px; background: rgba(6,11,22,0.92); border: 1.5px solid #38bdf8; font-size: 0.76rem; font-weight: 800;">
+          🔍 SCOUTING 10/10 OP.GG · Mantén TAB o pulsa O para ver las 10 tarjetas
+        </div>
+      `}
+    `;
+    if (strip) strip.innerHTML = '';
+    return;
+  }
+
   const cs = st.csBenchmark;
   const g = st.tabGold;
   const sp = st.skillPlan;
@@ -2962,6 +3085,7 @@ async function initOverlaysTab() {
   document.getElementById('ovWardCheck')?.addEventListener('change', e => pushOverlayConfig({ showJungleWard: e.target.checked }));
   document.getElementById('ovMayhemAugCheck')?.addEventListener('change', e => pushOverlayConfig({ showMayhemAugments: e.target.checked }));
   document.getElementById('ovMayhemBuildsCheck')?.addEventListener('change', e => pushOverlayConfig({ showMayhemBuildsHud: e.target.checked }));
+  document.getElementById('ovLoadingScoutCheck')?.addEventListener('change', e => pushOverlayConfig({ showLoadingScout: e.target.checked }));
 
   document.getElementById('ovCsXRange')?.addEventListener('input', e => pushOverlayConfig({ csX: Number(e.target.value) }));
   document.getElementById('ovCsYRange')?.addEventListener('input', e => pushOverlayConfig({ csY: Number(e.target.value) }));
@@ -2974,6 +3098,10 @@ async function initOverlaysTab() {
   document.getElementById('ovSkillScaleRange')?.addEventListener('input', e => pushOverlayConfig({ skillBarScale: Number(e.target.value) }));
   document.getElementById('ovMayhemOffYRange')?.addEventListener('input', e => pushOverlayConfig({ mayhemCardOffsetY: Number(e.target.value) }));
   document.getElementById('ovMayhemScaleRange')?.addEventListener('input', e => pushOverlayConfig({ mayhemScale: Number(e.target.value) }));
+  document.getElementById('ovLoadTopYRange')?.addEventListener('input', e => pushOverlayConfig({ loadingTopRowY: Number(e.target.value) }));
+  document.getElementById('ovLoadBotYRange')?.addEventListener('input', e => pushOverlayConfig({ loadingBottomRowY: Number(e.target.value) }));
+  document.getElementById('ovLoadColRange')?.addEventListener('input', e => pushOverlayConfig({ loadingColStepPx: Number(e.target.value) }));
+  document.getElementById('ovLoadScaleRange')?.addEventListener('input', e => pushOverlayConfig({ loadingScale: Number(e.target.value) }));
   document.getElementById('ovOpacityRange')?.addEventListener('input', e => pushOverlayConfig({ opacity: Number(e.target.value) }));
 
   // Populate #ovSimChamp with all 173 champions (core pool pinned at top)
@@ -3027,11 +3155,31 @@ async function initOverlaysTab() {
       mayhemOffsetX: 0,
       mayhemScale: 1.0,
       mayhemBuildsX: 18,
-      mayhemBuildsY: 140
+      mayhemBuildsY: 140,
+      loadingTopRowY: 195,
+      loadingBottomRowY: 690,
+      loadingColStepPx: 324,
+      loadingOffsetX: 0,
+      loadingScale: 1.0
     });
   });
 
-  ['ovSimChamp', 'ovSimEnemy', 'ovSimLevel', 'ovSimTime', 'ovSimGoldRange', 'ovSimCsRange', 'ovSimTabCheck', 'ovSimMayhemCheck'].forEach(id => {
+  document.getElementById('ovSimMayhemCheck')?.addEventListener('change', e => {
+    if (e.target.checked) {
+      const lc = document.getElementById('ovSimLoadingCheck');
+      if (lc) lc.checked = false;
+    }
+    refreshOverlaysPreview();
+  });
+  document.getElementById('ovSimLoadingCheck')?.addEventListener('change', e => {
+    if (e.target.checked) {
+      const mc = document.getElementById('ovSimMayhemCheck');
+      if (mc) mc.checked = false;
+    }
+    refreshOverlaysPreview();
+  });
+
+  ['ovSimChamp', 'ovSimEnemy', 'ovSimLevel', 'ovSimTime', 'ovSimGoldRange', 'ovSimCsRange', 'ovSimTabCheck'].forEach(id => {
     document.getElementById(id)?.addEventListener('input', refreshOverlaysPreview);
     document.getElementById(id)?.addEventListener('change', refreshOverlaysPreview);
   });

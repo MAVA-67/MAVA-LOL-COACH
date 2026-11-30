@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getSummonerBundle, getMatchDetail, getChampionMeta, getDDragonCatalog } from './src/opggClient.mjs';
 import { ITEMS_DB, CHAMPIONS_MATH, TACTICAL_PLAYBOOK, ENEMY_ARCHETYPES } from './src/lolMathData.mjs';
 import { getCoachConfig, setCoachConfig, askGeminiCoach } from './src/geminiCoach.mjs';
-import { getLiveClientSnapshot, fetchLiveInGameData, readLolHudConfig, importBuildToLolClient, importRunesToLolClient, applySummonerSpellsInChampSelect } from './src/lcuBridge.mjs';
+import { getLiveClientSnapshot, getOverlayLiveContext, readLolHudConfig, importBuildToLolClient, importRunesToLolClient, applySummonerSpellsInChampSelect } from './src/lcuBridge.mjs';
 import { getChampionRoleRates } from './src/rolePredictor.mjs';
 import { evaluateLiveDraft } from './src/liveDraftEngine.mjs';
 import { computeDiamondCsBenchmark, computeSkillLevelUpPlan, computeTabGoldDiff, computeJungleWardAdvisor } from './src/overlayEngine.mjs';
@@ -17,6 +17,11 @@ import {
   buildSimulatedMayhemOffer,
   warmMayhemCatalog
 } from './src/aramMayhemEngine.mjs';
+import {
+  triggerOrGetLobbyScout,
+  buildSimulatedLoadingScout,
+  getLatestLobbyScout
+} from './src/loadingScoutEngine.mjs';
 
 const overlayStateTracker = {
   lastGameTimeSec: 0,
@@ -34,6 +39,7 @@ const overlayStateTracker = {
     tabHeld: false,
     mayhemSimActive: false,
     mayhemShowBuilds: true,
+    loadingSimActive: false,
     championName: 'Yasuo',
     enemyLaner: 'Jax',
     position: 'MID',
@@ -270,10 +276,44 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { client: snapshot, evaluation });
     }
 
-    // API: Real-Time Overlays State (Port 2999 Live Game + Preview Simulator)
+    // API: Real-Time Overlays State (Loading Screen Gating + Mode-Smart Live Game + Preview Simulator)
     if (req.method === 'GET' && pathname === '/api/overlays/state') {
-      const liveData = await fetchLiveInGameData(800);
-      if (liveData && liveData.activePlayer && Array.isArray(liveData.allPlayers)) {
+      const catalog = await getDDragonCatalog();
+      const ctx = await getOverlayLiveContext(catalog);
+
+      // 1. LOADING SCREEN: hide ALL in-game overlays (CS, Jungle Ward, Skill Level-Up, Mayhem) and serve 10-player OP.GG scouting
+      if (ctx.isLoadingScreen) {
+        const loadingScout = (ctx.allies.length || ctx.enemies.length)
+          ? triggerOrGetLobbyScout({
+              allies: ctx.allies,
+              enemies: ctx.enemies,
+              region: ctx.region || 'euw',
+              gameMode: ctx.gameMode || 'CLASSIC',
+              queueId: ctx.queueId || 0,
+              ddragonCatalog: catalog
+            })
+          : null;
+
+        return sendJson(res, 200, {
+          inGame: false,
+          isLoadingScreen: true,
+          isPreview: false,
+          previewTabHeld: false,
+          previewLoadingSim: false,
+          gameMode: ctx.gameMode || 'CLASSIC',
+          hudConfig: readLolHudConfig(),
+          loadingScout,
+          csBenchmark: null,
+          tabGold: null,
+          skillPlan: null,
+          wardAdvisor: { active: false, urgent: false },
+          mayhem: null
+        });
+      }
+
+      // 2. ACTUAL MATCH STARTED (GameStart event present & gameTime >= 1.5s)
+      if (ctx.isMatchStarted && ctx.liveData) {
+        const liveData = ctx.liveData;
         const ap = liveData.activePlayer;
         const allPlayers = liveData.allPlayers;
         const me = allPlayers.find(p => p.riotId === ap.riotId || p.summonerName === ap.summonerName) || allPlayers[0] || {};
@@ -286,11 +326,22 @@ const server = http.createServer(async (req, res) => {
           return (ep === 'MIDDLE' ? 'MID' : ep === 'BOTTOM' ? 'ADC' : ep === 'UTILITY' ? 'SUP' : ep === 'JUNGLE' ? 'JGL' : ep) === normPos;
         }) || enemies[0];
 
-        const enemyJungler = enemies.find(e =>
-          String(e.position || '').toUpperCase() === 'JUNGLE' ||
-          /smite|aplastar/i.test(e.summonerSpells?.summonerSpellOne?.displayName || '') ||
-          /smite|aplastar/i.test(e.summonerSpells?.summonerSpellTwo?.displayName || '')
-        );
+        const gameMode = String(ctx.gameMode || liveData.gameData?.gameMode || 'CLASSIC').toUpperCase();
+        const isClassicSR = gameMode === 'CLASSIC';
+        const isMayhemMode = Boolean(ctx.isMayhem || gameMode === 'KIWI' || gameMode === 'CHERRY');
+        const isTwoTeamMode = gameMode !== 'CHERRY';
+
+        // Keep 10-player lobby scout warmed in background for the companion UI (hidden on HUD once spawned)
+        if (ctx.allies.length || ctx.enemies.length) {
+          triggerOrGetLobbyScout({
+            allies: ctx.allies,
+            enemies: ctx.enemies,
+            region: ctx.region || 'euw',
+            gameMode,
+            queueId: ctx.queueId || 0,
+            ddragonCatalog: catalog
+          });
+        }
 
         const gameTimeSec = Number(liveData.gameData?.gameTime || 0);
         if (gameTimeSec < overlayStateTracker.lastGameTimeSec - 15) {
@@ -300,52 +351,52 @@ const server = http.createServer(async (req, res) => {
         }
         overlayStateTracker.lastGameTimeSec = gameTimeSec;
 
-        const myWardScore = Number(me.scores?.wardScore || 0);
-        const jgName = enemyJungler?.championName || '';
-        const events = liveData.events?.Events || [];
-        for (const ev of events) {
-          if (jgName && (ev.KillerName === enemyJungler?.summonerName || (ev.Assisters || []).includes(enemyJungler?.summonerName))) {
-            if (typeof ev.EventTime === 'number' && (overlayStateTracker.lastJunglerSeenAtSec === null || ev.EventTime > overlayStateTracker.lastJunglerSeenAtSec)) {
-              overlayStateTracker.lastJunglerSeenAtSec = ev.EventTime;
+        let ward = { active: false, urgent: false };
+        if (isClassicSR) {
+          const enemyJungler = enemies.find(e =>
+            String(e.position || '').toUpperCase() === 'JUNGLE' ||
+            /smite|aplastar/i.test(e.summonerSpells?.summonerSpellOne?.displayName || '') ||
+            /smite|aplastar/i.test(e.summonerSpells?.summonerSpellTwo?.displayName || '')
+          );
+          if (enemyJungler) {
+            const myWardScore = Number(me.scores?.wardScore || 0);
+            const jgName = enemyJungler.championName || '';
+            const events = liveData.events?.Events || [];
+            for (const ev of events) {
+              if (jgName && (ev.KillerName === enemyJungler.summonerName || (ev.Assisters || []).includes(enemyJungler.summonerName))) {
+                if (typeof ev.EventTime === 'number' && (overlayStateTracker.lastJunglerSeenAtSec === null || ev.EventTime > overlayStateTracker.lastJunglerSeenAtSec)) {
+                  overlayStateTracker.lastJunglerSeenAtSec = ev.EventTime;
+                }
+              }
             }
+            const preWard = computeJungleWardAdvisor({
+              gameTimeSec,
+              myWardScore,
+              enemyJunglerName: jgName,
+              junglerRecentlySeenAtSec: overlayStateTracker.lastJunglerSeenAtSec,
+              wardScoreAtWindowStart: overlayStateTracker.wardScoreAtWindowStart
+            });
+            if (preWard.windowStart && preWard.rotationNum !== overlayStateTracker.lastWindowNum) {
+              overlayStateTracker.lastWindowNum = preWard.rotationNum;
+              overlayStateTracker.wardScoreAtWindowStart = myWardScore;
+            }
+            ward = computeJungleWardAdvisor({
+              gameTimeSec,
+              myWardScore,
+              enemyJunglerName: jgName,
+              junglerRecentlySeenAtSec: overlayStateTracker.lastJunglerSeenAtSec,
+              wardScoreAtWindowStart: overlayStateTracker.wardScoreAtWindowStart
+            });
           }
         }
 
-        const preWard = computeJungleWardAdvisor({
-          gameTimeSec,
-          myWardScore,
-          enemyJunglerName: jgName,
-          junglerRecentlySeenAtSec: overlayStateTracker.lastJunglerSeenAtSec,
-          wardScoreAtWindowStart: overlayStateTracker.wardScoreAtWindowStart
-        });
-        if (preWard.windowStart && preWard.rotationNum !== overlayStateTracker.lastWindowNum) {
-          overlayStateTracker.lastWindowNum = preWard.rotationNum;
-          overlayStateTracker.wardScoreAtWindowStart = myWardScore;
-        }
-
-        const ward = computeJungleWardAdvisor({
-          gameTimeSec,
-          myWardScore,
-          enemyJunglerName: jgName,
-          junglerRecentlySeenAtSec: overlayStateTracker.lastJunglerSeenAtSec,
-          wardScoreAtWindowStart: overlayStateTracker.wardScoreAtWindowStart
-        });
-
         const effectiveEnemyLaner = directEnemy?.championName || overlayStateTracker.lastEnemyLaner || overlayStateTracker.preview.enemyLaner || '';
         const effectiveEnemies = enemies.length ? enemies : overlayStateTracker.lastEnemies;
-        const catalog = await getDDragonCatalog();
-
-        const gameMode = String(liveData.gameData?.gameMode || 'CLASSIC').toUpperCase();
-        const isMayhemMode = ['KIWI', 'CHERRY', 'ARAM'].includes(gameMode);
         const isDead = Boolean(me.isDead);
-        if (isMayhemMode) {
-          ward.active = false;
-          ward.urgent = false;
-        }
 
         const freshOcr = (Date.now() - overlayStateTracker.mayhemOcr.updatedAt) < 7500;
         let mayhem = null;
-        if (isMayhemMode || (freshOcr && overlayStateTracker.mayhemOcr.phrases.length > 0)) {
+        if (isMayhemMode) {
           const champLookup = String(me.rawChampionName || '').split('_').pop() || me.championName || 'Yasuo';
           const guide = await getMayhemChampionGuide(champLookup, catalog);
           const matchedCards = freshOcr ? matchMayhemAugmentCards(overlayStateTracker.mayhemOcr.phrases, guide) : [];
@@ -353,7 +404,7 @@ const server = http.createServer(async (req, res) => {
             ? matchedCards
             : [];
           mayhem = {
-            activeMode: isMayhemMode,
+            activeMode: true,
             isSimulated: false,
             gameMode,
             isDead,
@@ -365,33 +416,65 @@ const server = http.createServer(async (req, res) => {
 
         return sendJson(res, 200, {
           inGame: true,
+          isLoadingScreen: false,
           isPreview: false,
           previewTabHeld: false,
+          previewLoadingSim: false,
+          gameMode,
           gameTimeSec,
           championName: me.championName || 'Yasuo',
           enemyLaner: effectiveEnemyLaner,
           hudConfig: readLolHudConfig(),
-          csBenchmark: computeDiamondCsBenchmark({
-            championName: me.championName || 'Yasuo',
-            position: normPos,
-            gameTimeSec,
-            cs: Number(me.scores?.creepScore || 0)
-          }),
-          tabGold: computeTabGoldDiff({ allPlayers, activePlayer: ap, itemCatalog: catalog.items }),
-          skillPlan: computeSkillLevelUpPlan({
-            championName: me.championName || 'Yasuo',
-            enemyLaner: effectiveEnemyLaner,
-            enemies: effectiveEnemies,
-            abilities: ap.abilities || null,
-            level: Number(ap.level || me.level || 1)
-          }),
+          loadingScout: null,
+          csBenchmark: isClassicSR
+            ? computeDiamondCsBenchmark({
+                championName: me.championName || 'Yasuo',
+                position: normPos,
+                gameTimeSec,
+                cs: Number(me.scores?.creepScore || 0)
+              })
+            : null,
+          tabGold: isTwoTeamMode
+            ? computeTabGoldDiff({ allPlayers, activePlayer: ap, itemCatalog: catalog.items })
+            : null,
+          skillPlan: isClassicSR
+            ? computeSkillLevelUpPlan({
+                championName: me.championName || 'Yasuo',
+                enemyLaner: effectiveEnemyLaner,
+                enemies: effectiveEnemies,
+                abilities: ap.abilities || null,
+                level: Number(ap.level || me.level || 1)
+              })
+            : null,
           wardAdvisor: ward,
           mayhem
         });
       }
 
-      // Offline / Preview Simulator State
+      // 3. OFFLINE / PREVIEW SIMULATOR STATE
       const p = overlayStateTracker.preview;
+      if (p.loadingSimActive) {
+        const simScout = await buildSimulatedLoadingScout(p.championName || 'Yasuo', catalog);
+        return sendJson(res, 200, {
+          inGame: false,
+          isLoadingScreen: Boolean(p.active),
+          isPreview: Boolean(p.active),
+          previewLoadingSim: true,
+          previewTabHeld: Boolean(p.tabHeld),
+          gameMode: 'CLASSIC',
+          gameTimeSec: 0,
+          championName: p.championName || 'Yasuo',
+          enemyLaner: p.enemyLaner || 'Jax',
+          hudConfig: readLolHudConfig(),
+          loadingScout: simScout,
+          csBenchmark: null,
+          tabGold: null,
+          skillPlan: null,
+          wardAdvisor: { active: false, urgent: false },
+          mayhem: null
+        });
+      }
+
       const simGoldDiff = Number(p.goldDiff || 0);
       const simAbilities = {
         Q: { abilityLevel: Number(p.spent?.Q || 0) },
@@ -399,31 +482,40 @@ const server = http.createServer(async (req, res) => {
         E: { abilityLevel: Number(p.spent?.E || 0) },
         R: { abilityLevel: Number(p.spent?.R || 0) }
       };
-      const simWard = computeJungleWardAdvisor({
-        gameTimeSec: Number(p.gameTimeSec || 0),
-        myWardScore: Number(p.wardScore || 0),
-        enemyJunglerName: p.enemyJunglerName || 'LeeSin',
-        junglerRecentlySeenAtSec: null,
-        wardScoreAtWindowStart: 0
-      });
-      const simMayhem = p.mayhemSimActive
-        ? await buildSimulatedMayhemOffer(p.championName || 'Yasuo', await getDDragonCatalog())
+      const isSimMayhem = Boolean(p.mayhemSimActive);
+      const simWard = isSimMayhem
+        ? { active: false, urgent: false }
+        : computeJungleWardAdvisor({
+            gameTimeSec: Number(p.gameTimeSec || 0),
+            myWardScore: Number(p.wardScore || 0),
+            enemyJunglerName: p.enemyJunglerName || 'LeeSin',
+            junglerRecentlySeenAtSec: null,
+            wardScoreAtWindowStart: 0
+          });
+      const simMayhem = isSimMayhem
+        ? await buildSimulatedMayhemOffer(p.championName || 'Yasuo', catalog)
         : null;
 
       return sendJson(res, 200, {
         inGame: false,
+        isLoadingScreen: false,
         isPreview: Boolean(p.active),
+        previewLoadingSim: false,
         previewTabHeld: Boolean(p.tabHeld),
+        gameMode: isSimMayhem ? 'KIWI' : 'CLASSIC',
         gameTimeSec: Number(p.gameTimeSec || 0),
         championName: p.championName || 'Yasuo',
         enemyLaner: p.enemyLaner || 'Jax',
         hudConfig: readLolHudConfig(),
-        csBenchmark: computeDiamondCsBenchmark({
-          championName: p.championName || 'Yasuo',
-          position: p.position || 'MID',
-          gameTimeSec: Number(p.gameTimeSec || 0),
-          cs: Number(p.cs || 0)
-        }),
+        loadingScout: null,
+        csBenchmark: isSimMayhem
+          ? null
+          : computeDiamondCsBenchmark({
+              championName: p.championName || 'Yasuo',
+              position: p.position || 'MID',
+              gameTimeSec: Number(p.gameTimeSec || 0),
+              cs: Number(p.cs || 0)
+            }),
         tabGold: {
           hasEnemy: true,
           myChampion: p.championName || 'Yasuo',
@@ -449,16 +541,41 @@ const server = http.createServer(async (req, res) => {
           myScoreLine: `2/0/1 · ${p.cs || 0} CS`,
           enemyScoreLine: `0/2/0 · ${Math.max(0, (p.cs || 0) - 6)} CS`
         },
-        skillPlan: computeSkillLevelUpPlan({
-          championName: p.championName || 'Yasuo',
-          enemyLaner: p.enemyLaner || 'Jax',
-          enemies: [{ championName: p.enemyLaner || 'Jax' }],
-          abilities: simAbilities,
-          level: Number(p.level || 3)
-        }),
+        skillPlan: isSimMayhem
+          ? null
+          : computeSkillLevelUpPlan({
+              championName: p.championName || 'Yasuo',
+              enemyLaner: p.enemyLaner || 'Jax',
+              enemies: [{ championName: p.enemyLaner || 'Jax' }],
+              abilities: simAbilities,
+              level: Number(p.level || 3)
+            }),
         wardAdvisor: simWard,
         mayhem: simMayhem
       });
+    }
+
+    // API: 10-Player Lobby OP.GG Scouting (live or simulated)
+    if (req.method === 'GET' && pathname === '/api/live/lobby-scout') {
+      const catalog = await getDDragonCatalog();
+      if (url.searchParams.get('sim') === '1') {
+        const champ = url.searchParams.get('champion') || 'Yasuo';
+        const scout = await buildSimulatedLoadingScout(champ, catalog);
+        return sendJson(res, 200, { scout });
+      }
+      const ctx = await getOverlayLiveContext(catalog);
+      if (ctx.isLoadingScreen || ctx.isMatchStarted) {
+        const scout = triggerOrGetLobbyScout({
+          allies: ctx.allies,
+          enemies: ctx.enemies,
+          region: ctx.region || 'euw',
+          gameMode: ctx.gameMode || 'CLASSIC',
+          queueId: ctx.queueId || 0,
+          ddragonCatalog: catalog
+        });
+        return sendJson(res, 200, { scout });
+      }
+      return sendJson(res, 200, { scout: getLatestLobbyScout() });
     }
 
     // API: ARAM Mayhem Summary & Per-Champion Tier List + Top 3 Builds

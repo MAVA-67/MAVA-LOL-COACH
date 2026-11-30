@@ -42,6 +42,7 @@ const DEFAULT_OVERLAY_CONFIG = {
   showJungleWard: true,
   showMayhemAugments: true,
   showMayhemBuildsHud: true,
+  showLoadingScout: true,
   opacity: 0.95,
   csX: 1550,
   csY: 31,
@@ -61,7 +62,12 @@ const DEFAULT_OVERLAY_CONFIG = {
   mayhemOffsetX: 0,
   mayhemScale: 1.0,
   mayhemBuildsX: 18,
-  mayhemBuildsY: 140
+  mayhemBuildsY: 140,
+  loadingTopRowY: 195,
+  loadingBottomRowY: 690,
+  loadingColStepPx: 324,
+  loadingOffsetX: 0,
+  loadingScale: 1.0
 };
 let overlayConfig = { ...DEFAULT_OVERLAY_CONFIG };
 
@@ -410,7 +416,7 @@ while ($true) {
             lolWindowBounds.width === dip.width && lolWindowBounds.height === dip.height;
           if (!same) {
             lolWindowBounds = dip;
-            if (overlayWindow && !overlayWindow.isDestroyed() && overlayWindow.isVisible() && lastOverlayPayload?.inGame) {
+            if (overlayWindow && !overlayWindow.isDestroyed() && overlayWindow.isVisible() && (lastOverlayPayload?.inGame || lastOverlayPayload?.isLoadingScreen)) {
               overlayWindow.setBounds(dip);
             }
             changed = true;
@@ -716,11 +722,12 @@ function startOverlayPollLoop() {
       const st = await res.json();
       lastOverlayPayload = st;
 
-      const shouldShow = Boolean(overlayConfig.enabled && (st.inGame || st.isPreview || overlayEditMode));
+      const shouldShow = Boolean(overlayConfig.enabled && (st.inGame || st.isLoadingScreen || st.isPreview || overlayEditMode));
       const wantsMayhemOcr = Boolean(
         overlayConfig.enabled &&
         overlayConfig.showMayhemAugments !== false &&
         st.inGame &&
+        !st.isLoadingScreen &&
         st.mayhem?.activeMode
       );
       if (wantsMayhemOcr) startMayhemOcrWatcher();
@@ -728,13 +735,13 @@ function startOverlayPollLoop() {
 
       if (overlayWindow && !overlayWindow.isDestroyed()) {
         if (shouldShow) {
-          const targetBounds = (st.inGame && lolWindowBounds) ? lolWindowBounds : screen.getPrimaryDisplay().bounds;
+          const targetBounds = ((st.inGame || st.isLoadingScreen) && lolWindowBounds) ? lolWindowBounds : screen.getPrimaryDisplay().bounds;
           if (!overlayWindow.isVisible()) {
             overlayWindow.setBounds(targetBounds);
             overlayWindow.setAlwaysOnTop(true, 'screen-saver');
             overlayWindow.setIgnoreMouseEvents(!overlayEditMode, overlayEditMode ? undefined : { forward: true });
             overlayWindow.showInactive();
-          } else if (st.inGame && lolWindowBounds) {
+          } else if ((st.inGame || st.isLoadingScreen) && lolWindowBounds) {
             overlayWindow.setBounds(targetBounds);
           }
           startTabKeyWatcher();

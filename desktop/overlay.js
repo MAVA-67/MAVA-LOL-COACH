@@ -82,6 +82,46 @@ function tierCssClass(tier = 'B') {
   return 'tier-d';
 }
 
+function renderLoadingPlayerCard(p, colIdx, colStep, isEnemy) {
+  const centerX = 790 + (colIdx - 2) * colStep;
+  const premadeCls = p.groupColor && p.groupColor !== 'none' ? `premade-${p.groupColor}` : '';
+  const profCls = `prof-${p.proficiencyTone || 'low'}`;
+  const champStatsTxt = p.champGames > 0
+    ? `${p.champGames}G${p.champWinRate !== null ? ` · ${p.champWinRate}%` : ''}`
+    : '';
+
+  return `
+    <div class="ov-loading-card ${isEnemy ? 'enemy-card' : ''} ${premadeCls}" style="left: ${centerX}px;">
+      <div class="lc-head">
+        ${p.championIcon ? `<img class="lc-champ-ico" src="${esc(p.championIcon)}" alt="${esc(p.championName)}" />` : ''}
+        <div class="lc-id-wrap">
+          <div class="lc-riotid">${esc(p.riotId || p.championName)}</div>
+          <div class="lc-rank-row num">
+            <span>${esc(p.rankText || 'OP.GG')}</span>
+            ${champStatsTxt ? `<span>· ${esc(champStatsTxt)}</span>` : ''}
+          </div>
+        </div>
+        <span class="lc-opgg-pill num">OP.GG</span>
+      </div>
+
+      <div class="lc-badges-row">
+        <span class="lc-pill ${profCls}">${esc(p.proficiencyBadge || '')}</span>
+        ${p.groupBadge ? `<span class="lc-pill ${premadeCls}">${esc(p.groupBadge)}</span>` : ''}
+        ${p.appTag ? `<span class="lc-pill app-tag">${esc(p.appTag)}</span>` : ''}
+      </div>
+
+      <div class="lc-playstyle">${esc(p.playstyle || '')}</div>
+
+      ${(p.strengths?.length || p.weaknesses?.length) ? `
+        <div class="lc-traits-list">
+          ${(p.strengths || []).map(s => `<span class="trait-green">${esc(s)}</span>`).join('')}
+          ${(p.weaknesses || []).map(w => `<span class="trait-red">${esc(w)}</span>`).join('')}
+        </div>
+      ` : ''}
+    </div>
+  `;
+}
+
 function renderOverlay(payload) {
   if (isDragging) return;
   if (!payload || !payload.state || !payload.config) {
@@ -90,7 +130,7 @@ function renderOverlay(payload) {
   }
 
   const { state, config, tabHeld, editMode } = payload;
-  if (!config.enabled || (!state.inGame && !state.isPreview && !editMode)) {
+  if (!config.enabled || (!state.inGame && !state.isLoadingScreen && !state.isPreview && !editMode)) {
     root.innerHTML = '';
     return;
   }
@@ -108,13 +148,64 @@ function renderOverlay(payload) {
   if (editMode) {
     parts.push(`
       <div class="edit-toolbar">
-        <span>✋ Arrastra CS, TAB, Q/W/E/R, Badges Mayhem o Builds Mayhem adonde quieras</span>
+        <span>✋ Arrastra CS, TAB, Q/W/E/R, Badges Mayhem o Filas de Pantalla de Carga adonde quieras</span>
         <button id="ovSaveLockBtn" class="edit-save-btn">🔒 Guardar y Bloquear</button>
       </div>
     `);
   }
 
-  // 1. Champion-Specific CS/min vs Diamond+ (Movable X/Y!)
+  // LOADING SCREEN MODE: NEVER show in-game overlays (CS, Jungle Ward, Skill Level-Up, Mayhem)!
+  if (state.isLoadingScreen || state.previewLoadingSim) {
+    const scout = state.loadingScout;
+    if (config.showLoadingScout !== false && scout) {
+      if (!isTabActive) {
+        const progress = scout.done ? '10/10 OP.GG' : `${scout.loadedCount || 0}/${scout.totalCount || 10} OP.GG`;
+        parts.push(`
+          <div class="ov-loading-hint-pill num">
+            <span>🔍 SCOUTING ${esc(progress)}</span>
+            <span style="color: #7dd3fc;">· Mantén TAB o pulsa O para ver las 10 tarjetas</span>
+          </div>
+        `);
+      } else {
+        const lScale = Number((Number(config.loadingScale ?? 1.0) * (autoSync ? resScale : 1)).toFixed(3));
+        const topY = Math.round(Number(config.loadingTopRowY ?? 195) * (autoSync ? resScale : 1));
+        const botY = Math.round(Number(config.loadingBottomRowY ?? 690) * (autoSync ? resScale : 1));
+        const colStep = Number(config.loadingColStepPx ?? 324);
+        const offX = Number(config.loadingOffsetX ?? 0);
+
+        parts.push(`
+          <div id="ovLoadingTopRow" class="ov-loading-row ov-draggable" style="top: ${topY}px; left: calc(50% + ${offX}px); transform: translateX(-50%) scale(${lScale});">
+            ${(scout.allies || []).slice(0, 5).map((p, idx) => renderLoadingPlayerCard(p, idx, colStep, false)).join('')}
+          </div>
+          <div id="ovLoadingBottomRow" class="ov-loading-row ov-draggable" style="top: ${botY}px; left: calc(50% + ${offX}px); transform: translateX(-50%) scale(${lScale});">
+            ${(scout.enemies || []).slice(0, 5).map((p, idx) => renderLoadingPlayerCard(p, idx, colStep, true)).join('')}
+          </div>
+        `);
+      }
+    }
+
+    root.innerHTML = parts.join('');
+    if (editMode) {
+      document.getElementById('ovSaveLockBtn')?.addEventListener('click', () => {
+        window.mavaOverlay?.exitEditMode();
+      });
+      attachDrag(document.getElementById('ovLoadingTopRow'), async ({ dx, dy }) => {
+        await window.mavaOverlay?.savePositions({
+          loadingTopRowY: Math.max(40, Number(config.loadingTopRowY ?? 195) + Math.round(dy / resScale)),
+          loadingOffsetX: Number(config.loadingOffsetX ?? 0) + dx
+        });
+      });
+      attachDrag(document.getElementById('ovLoadingBottomRow'), async ({ dx, dy }) => {
+        await window.mavaOverlay?.savePositions({
+          loadingBottomRowY: Math.max(200, Number(config.loadingBottomRowY ?? 690) + Math.round(dy / resScale)),
+          loadingOffsetX: Number(config.loadingOffsetX ?? 0) + dx
+        });
+      });
+    }
+    return;
+  }
+
+  // 1. Champion-Specific CS/min vs Diamond+ (CLASSIC SR only!)
   if (config.showCsBenchmark && state.csBenchmark && !state.mayhem?.activeMode) {
     const cs = state.csBenchmark;
     const diffTxt = cs.csDiff >= 0 ? `+${cs.csDiff}` : `${cs.csDiff}`;
