@@ -13,6 +13,27 @@ const state = {
   microChamp: 'yasuo',
   akaliLevel: 5,
   selectedTimelineMatchIdx: 0,
+  homeRiotId: localStorage.getItem('mava_home_riot_id') || 'MAVA#NKP',
+  homeRegion: localStorage.getItem('mava_home_region') || 'euw',
+  clientBundleCache: new Map(),
+  inflightBundleMap: new Map(),
+  profileReqSeq: 0,
+  recentProfiles: (() => {
+    try { return JSON.parse(localStorage.getItem('mava_recent_profiles') || '[]') || []; } catch { return []; }
+  })(),
+  dpmQueueFilter: 'ALL',
+  dpmChampFilter: 'ALL',
+  dpmSidePoolMode: 'all',
+  dpmFlexExpanded: false,
+  dpmExpandedMatchIds: {},
+  dpmMatchDetailCache: {},
+  kpiFilters: {
+    role: 'ALL',
+    champion: 'ALL',
+    targetElo: 'EMERALD',
+    activeSubTab: 'overview',
+  },
+  kpiAnalysis: null,
   champMetaCache: {},
   // 5v5 Optimizer state
   optMyChamp: 'yasuo',
@@ -157,6 +178,7 @@ async function init() {
   await runLiveDraftEvaluation();
   initOverlaysTab();
   initMayhemTab();
+  initKpiTab();
   pollLiveLolClient();
   setInterval(pollLiveLolClient, 2500);
 }
@@ -176,29 +198,242 @@ function updateGeminiBadge(cfg) {
   }
 }
 
-async function loadSummonerData(forceRefresh = false) {
+const REGION_DEFAULT_TAG = {
+  euw: 'EUW', na: 'NA1', kr: 'KR1', eune: 'EUNE',
+  lan: 'LAN', las: 'LAS', br: 'BR1', jp: 'JP1', tr: 'TR1', oce: 'OCE',
+};
+
+function parseOpggSearchInput(raw, fallbackRegion = 'euw') {
+  const txt = String(raw || '').trim();
+  const baseReg = String(fallbackRegion || 'euw').toLowerCase();
+  if (!txt) return { riotId: state.homeRiotId || 'MAVA#NKP', region: baseReg };
+
+  // Support pasting full OP.GG URL: https://www.op.gg/summoners/euw/Faker-KR1
+  const urlMatch = txt.match(/op\.gg\/summoners\/([a-z0-9]+)\/([^/?#]+)/i);
+  if (urlMatch) {
+    const uReg = urlMatch[1].toLowerCase();
+    const slug = decodeURIComponent(urlMatch[2]);
+    const dashIdx = slug.lastIndexOf('-');
+    const riotId = dashIdx > 0 ? `${slug.slice(0, dashIdx)}#${slug.slice(dashIdx + 1)}` : `${slug}#${REGION_DEFAULT_TAG[uReg] || uReg.toUpperCase()}`;
+    return { riotId, region: REGION_DEFAULT_TAG[uReg] ? uReg : baseReg };
+  }
+
+  // Normalize "Name #TAG" spaces around '#'
+  const cleaned = txt.replace(/\s*#\s*/, '#');
+  if (cleaned.includes('#')) {
+    const [gn, tl] = cleaned.split('#');
+    return { riotId: `${gn.trim()}#${(tl || REGION_DEFAULT_TAG[baseReg] || 'EUW').trim()}`, region: baseReg };
+  }
+
+  // Support "Name-TAG" shorthand
+  const dashIdx = cleaned.lastIndexOf('-');
+  if (dashIdx > 0 && dashIdx < cleaned.length - 1 && cleaned.slice(dashIdx + 1).length <= 6) {
+    return { riotId: `${cleaned.slice(0, dashIdx).trim()}#${cleaned.slice(dashIdx + 1).trim()}`, region: baseReg };
+  }
+
+  return { riotId: `${cleaned}#${REGION_DEFAULT_TAG[baseReg] || 'EUW'}`, region: baseReg };
+}
+
+function getBundleCacheKey(riotId, region) {
+  return `${String(region || 'euw').toLowerCase()}:${String(riotId || '').trim().toLowerCase()}`;
+}
+
+function fetchSummonerBundleClient(riotId, region, forceRefresh = false) {
+  const key = getBundleCacheKey(riotId, region);
+  if (!forceRefresh) {
+    const hit = state.clientBundleCache.get(key);
+    if (hit && Date.now() - hit.ts < 180_000) {
+      return Promise.resolve(hit.data);
+    }
+    if (state.inflightBundleMap.has(key)) {
+      return state.inflightBundleMap.get(key);
+    }
+  }
+  const url = `/api/summoner?riotId=${encodeURIComponent(riotId)}&region=${encodeURIComponent(region)}${forceRefresh ? '&refresh=1' : ''}`;
+  const promise = fetch(url)
+    .then((r) => r.json())
+    .then((data) => {
+      if (data?.error) throw new Error(data.error);
+      state.clientBundleCache.set(key, { ts: Date.now(), data });
+      return data;
+    })
+    .finally(() => {
+      state.inflightBundleMap.delete(key);
+    });
+  state.inflightBundleMap.set(key, promise);
+  return promise;
+}
+
+let _prefetchHoverTimer = null;
+function prefetchSummonerProfile(riotId, region) {
+  if (!riotId || !String(riotId).includes('#')) return;
+  clearTimeout(_prefetchHoverTimer);
+  _prefetchHoverTimer = setTimeout(() => {
+    const key = getBundleCacheKey(riotId, region);
+    const hit = state.clientBundleCache.get(key);
+    if (hit && Date.now() - hit.ts < 180_000) return;
+    fetchSummonerBundleClient(riotId, region, false).catch(() => {});
+  }, 90);
+}
+
+function recordRecentProfile(bundle) {
+  const s = bundle?.summoner;
+  if (!s?.gameName || !s?.tagLine) return;
+  const riotId = `${s.gameName}#${s.tagLine}`;
+  const region = String(s.region || 'euw').toLowerCase();
+  const entry = { riotId, region, icon: s.profileIcon || '' };
+  const next = [entry, ...state.recentProfiles.filter((x) => x.riotId.toLowerCase() !== riotId.toLowerCase())].slice(0, 8);
+  state.recentProfiles = next;
+  try { localStorage.setItem('mava_recent_profiles', JSON.stringify(next)); } catch { /* ignore */ }
+}
+
+function removeRecentProfile(riotId) {
+  state.recentProfiles = state.recentProfiles.filter((x) => x.riotId.toLowerCase() !== riotId.toLowerCase());
+  try { localStorage.setItem('mava_recent_profiles', JSON.stringify(state.recentProfiles)); } catch { /* ignore */ }
+}
+
+function syncSearchBarState(activeRiotId, activeRegion) {
+  const inp = document.getElementById('dpmSearchInput');
+  const regSel = document.getElementById('dpmSearchRegion');
+  const clearBtn = document.getElementById('dpmSearchClearBtn');
+  const homeBtn = document.getElementById('dpmQuickHomeBtn');
+  if (inp && document.activeElement !== inp) inp.value = activeRiotId;
+  if (regSel && activeRegion) regSel.value = String(activeRegion).toLowerCase();
+  if (clearBtn && inp) clearBtn.hidden = !inp.value.trim();
+  const isHome = String(activeRiotId || '').toLowerCase() === String(state.homeRiotId || '').toLowerCase();
+  if (homeBtn) homeBtn.hidden = isHome;
+  renderDpmRecentProfilesBar(activeRiotId, activeRegion);
+}
+
+function renderDpmRecentProfilesBar(activeRiotId, activeRegion) {
+  const bar = document.getElementById('dpmRecentProfilesBar');
+  if (!bar) return;
+  const list = [...state.recentProfiles];
+  const homeId = state.homeRiotId || 'MAVA#NKP';
+  if (!list.some((x) => x.riotId.toLowerCase() === homeId.toLowerCase())) {
+    list.unshift({ riotId: homeId, region: state.homeRegion || 'euw', icon: '' });
+  }
+  bar.innerHTML = list.map((item) => {
+    const isActive = item.riotId.toLowerCase() === String(activeRiotId || '').toLowerCase();
+    const isHome = item.riotId.toLowerCase() === homeId.toLowerCase();
+    return `
+      <div class="dpm-recent-chip ${isActive ? 'active' : ''}" data-recent-riot="${esc(item.riotId)}" data-recent-reg="${esc(item.region || activeRegion || 'euw')}">
+        ${item.icon ? `<img src="${esc(item.icon)}" alt="" />` : `<span style="padding-left:5px;">${isHome ? '🏠' : '👤'}</span>`}
+        <span>${esc(item.riotId)}</span>
+        <span class="mono" style="font-size:0.62rem; color:var(--text-dim);">${esc(String(item.region || 'euw').toUpperCase())}</span>
+        ${!isHome ? `<span class="dpm-recent-del" data-del-recent="${esc(item.riotId)}" title="Quitar">✕</span>` : ''}
+      </div>
+    `;
+  }).join('');
+
+  bar.querySelectorAll('.dpm-recent-chip').forEach((chip) => {
+    chip.addEventListener('click', () => openSummonerProfile(chip.dataset.recentRiot, chip.dataset.recentReg));
+    chip.addEventListener('mouseenter', () => prefetchSummonerProfile(chip.dataset.recentRiot, chip.dataset.recentReg));
+  });
+  bar.querySelectorAll('[data-del-recent]').forEach((del) => {
+    del.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      removeRecentProfile(del.dataset.delRecent);
+      renderDpmRecentProfilesBar(activeRiotId, activeRegion);
+    });
+  });
+}
+
+function renderDpmLoadingSkeleton(riotId, region, hintMeta = null) {
+  const root = document.getElementById('dpmProfileRoot');
+  if (!root) return;
+  const [gn, tl] = String(riotId || 'Cargando').split('#');
+  root.innerHTML = `
+    <div class="dpm-hero-bar">
+      <div class="dpm-hero-id">
+        <div class="dpm-hero-avatar-wrap">
+          ${hintMeta?.icon
+            ? `<img class="dpm-hero-avatar" src="${esc(hintMeta.icon)}" alt="${esc(gn)}" />`
+            : `<div class="dpm-hero-avatar dpm-skel-bar"></div>`
+          }
+        </div>
+        <div>
+          <div class="dpm-hero-name-row">
+            <span class="dpm-hero-name">${esc(gn)}</span>
+            ${tl ? `<span class="dpm-hero-tag mono">#${esc(tl)}</span>` : ''}
+            <span class="dpm-region-pill">${esc(String(region || 'EUW').toUpperCase())}</span>
+            ${hintMeta?.tierLabel ? `<span class="badge mono">${esc(hintMeta.tierLabel)}</span>` : ''}
+          </div>
+          <div style="font-size:0.75rem; color:var(--text-muted); margin-top:4px;">
+            Cargando perfil rápido desde OP.GG...
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="dpm-layout">
+      <div class="dpm-left-col">
+        <div class="dpm-skel-bar" style="height:260px;"></div>
+        <div class="dpm-skel-bar" style="height:210px;"></div>
+      </div>
+      <div class="dpm-right-col">
+        <div class="dpm-skel-bar" style="height:96px;"></div>
+        <div class="dpm-skel-bar" style="height:76px;"></div>
+        <div class="dpm-skel-bar" style="height:76px;"></div>
+        <div class="dpm-skel-bar" style="height:76px;"></div>
+        <div class="dpm-skel-bar" style="height:76px;"></div>
+      </div>
+    </div>
+  `;
+}
+
+async function loadSummonerData(forceRefresh = false, hintMeta = null) {
   const riotId = document.getElementById('riotIdInput').value.trim() || 'MAVA#NKP';
   const region = document.getElementById('regionSelect').value || 'euw';
   const btn = document.getElementById('syncOpggBtn');
+  const reqId = ++state.profileReqSeq;
   btn.disabled = true;
   btn.textContent = 'Sincronizando...';
+  syncSearchBarState(riotId, region);
 
-  try {
-    const url = `/api/summoner?riotId=${encodeURIComponent(riotId)}&region=${encodeURIComponent(region)}${forceRefresh ? '&refresh=1' : ''}`;
-    const data = await fetch(url).then(r => r.json());
-    if (data.error) throw new Error(data.error);
-    state.summonerBundle = data;
-    document.getElementById('externalOpggLink').href = data.opggUrl;
-    renderSummonerBanner();
-    renderKpiTab();
-  } catch (err) {
-    document.getElementById('summonerBanner').innerHTML = `
-      <div style="color: var(--crimson); font-size: 0.85rem;">
-        No se pudo cargar OP.GG para <strong>${esc(riotId)}</strong>: ${esc(err.message)}
-      </div>`;
-  } finally {
+  const cacheHit = !forceRefresh ? state.clientBundleCache.get(getBundleCacheKey(riotId, region)) : null;
+  if (cacheHit && Date.now() - cacheHit.ts < 180_000) {
+    state.summonerBundle = cacheHit.data;
+    document.getElementById('externalOpggLink').href = cacheHit.data.opggUrl;
+    recordRecentProfile(cacheHit.data);
+    renderSidebarProfile();
+    renderDpmProfileTab();
+    syncSearchBarState(`${cacheHit.data.summoner.gameName}#${cacheHit.data.summoner.tagLine}`, cacheHit.data.summoner.region);
+    if (state.selectedTab === 'kpi') loadAndRenderKpiAnalysis();
     btn.disabled = false;
     btn.textContent = '↻ Sincronizar OP.GG';
+    return;
+  }
+
+  if (state.selectedTab === 'kpis') {
+    renderDpmLoadingSkeleton(riotId, region, hintMeta);
+  }
+
+  try {
+    const data = await fetchSummonerBundleClient(riotId, region, forceRefresh);
+    if (reqId !== state.profileReqSeq) return;
+    state.summonerBundle = data;
+    document.getElementById('externalOpggLink').href = data.opggUrl;
+    recordRecentProfile(data);
+    renderSidebarProfile();
+    renderDpmProfileTab();
+    syncSearchBarState(`${data.summoner.gameName}#${data.summoner.tagLine}`, data.summoner.region);
+    if (state.selectedTab === 'kpi') {
+      loadAndRenderKpiAnalysis();
+    }
+  } catch (err) {
+    if (reqId !== state.profileReqSeq) return;
+    const root = document.getElementById('dpmProfileRoot');
+    if (root) {
+      root.innerHTML = `
+        <div class="dpm-hero-bar" style="color: var(--crimson); font-size: 0.85rem;">
+          No se pudo cargar OP.GG para <strong>${esc(riotId)}</strong>: ${esc(err.message)}
+        </div>`;
+    }
+  } finally {
+    if (reqId === state.profileReqSeq) {
+      btn.disabled = false;
+      btn.textContent = '↻ Sincronizar OP.GG';
+    }
   }
 }
 
@@ -226,366 +461,1497 @@ function renderSidebarProfile() {
   }
 }
 
-function renderSummonerBanner() {
-  const b = state.summonerBundle;
-  if (!b) return;
-  renderSidebarProfile();
-  const s = b.summoner;
-  const solo = s.soloQueue;
-  const flex = s.flexQueue;
-
-  document.getElementById('summonerBanner').innerHTML = `
-    <div class="summoner-id-box">
-      <div class="avatar-wrap">
-        <img src="${esc(s.profileIcon)}" alt="${esc(s.gameName)}" />
-        <span class="lvl-badge mono">${s.level}</span>
-      </div>
-      <div>
-        <div style="display: flex; align-items: center; gap: 0.5rem;">
-          <span style="font-size: 1.25rem; font-weight: 800;">${esc(s.gameName)}<span style="color: var(--cyan);">#${esc(s.tagLine)}</span></span>
-          <span class="badge badge-cyan">${esc(s.region)}</span>
-          ${s.ladderRank?.rank ? `<span class="badge badge-gold mono">Ladder #${Number(s.ladderRank.rank).toLocaleString('es-ES')}</span>` : ''}
-        </div>
-        <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.15rem;">
-          Perfil: Skirmisher / Asesino 1v1 & Sidelane · Núcleo: <strong>Yasuo · Yone · Akali</strong> (${b.corePoolSummary.games}G · <strong style="color: var(--emerald);">${b.corePoolSummary.winRate}% WR</strong>)
-        </div>
-      </div>
-    </div>
-
-    <div class="rank-chips">
-      ${solo ? `
-      <div class="rank-card">
-        ${solo.tierImage ? `<img src="${esc(solo.tierImage)}" alt="${esc(solo.tier)}" />` : ''}
-        <div>
-          <div style="font-size: 0.68rem; color: var(--text-muted); font-weight: 600;">SOLOQ CLASIFICATORIA</div>
-          <div style="font-size: 0.92rem; font-weight: 800;">${esc(solo.tier)} ${solo.division} · <span class="mono" style="color: var(--cyan);">${solo.lp} LP</span></div>
-          <div class="mono" style="font-size: 0.72rem; color: var(--text-muted);">${solo.wins}V ${solo.losses}D (${solo.winRate}% WR)</div>
-        </div>
-      </div>` : ''}
-      ${flex ? `
-      <div class="rank-card">
-        ${flex.tierImage ? `<img src="${esc(flex.tierImage)}" alt="${esc(flex.tier)}" />` : ''}
-        <div>
-          <div style="font-size: 0.68rem; color: var(--text-muted); font-weight: 600;">FLEX CLASIFICATORIA</div>
-          <div style="font-size: 0.92rem; font-weight: 800;">${esc(flex.tier)} ${flex.division} · <span class="mono" style="color: var(--emerald);">${flex.lp} LP</span></div>
-          <div class="mono" style="font-size: 0.72rem; color: var(--text-muted);">${flex.wins}V ${flex.losses}D (${flex.winRate}% WR)</div>
-        </div>
-      </div>` : ''}
-    </div>
-  `;
-}
-
-function renderKpiTab() {
-  const b = state.summonerBundle;
-  if (!b) return;
-
-  const cp = b.corePoolSummary;
-  document.getElementById('corePoolSummaryBadge').innerHTML = `
-    <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
-      <span class="badge badge-emerald mono">Núcleo (Yasuo/Yone/Akali): ${cp.games}G · ${cp.winRate}% WR</span>
-      <span class="badge badge-crimson mono">Resto de Picks: ${cp.offPoolGames}G · ${cp.offPoolWinRate}% WR</span>
-    </div>
-  `;
-
-  // Order core pool: Yasuo (157), Yone (777), Akali (84)
-  const orderIds = [157, 777, 84];
-  const coreCards = orderIds
-    .map(id => b.champDiagnostics.find(c => c.id === id))
-    .filter(Boolean);
-
-  document.getElementById('corePoolCards').innerHTML = coreCards.map(c => `
-    <article class="pool-card">
-      <div class="pool-splash" style="background-image: url('${esc(c.splash)}');">
-        <div class="pool-splash-content">
-          <div>
-            <div style="font-size: 1.15rem; font-weight: 800;">${esc(c.name)}</div>
-            <div class="mono" style="font-size: 0.76rem; color: var(--text-muted);">${c.games} Partidas (${c.wins}V - ${c.losses}D)</div>
-          </div>
-          <div style="text-align: right;">
-            <div class="mono" style="font-size: 1.2rem; font-weight: 800; color: ${c.winRate >= 53 ? 'var(--emerald)' : c.winRate >= 50 ? 'var(--gold)' : 'var(--crimson)'};">${c.winRate}% WR</div>
-            <div class="mono" style="font-size: 0.74rem; color: var(--cyan);">${c.killsPg} / <span style="color: var(--crimson);">${c.deathsPg}</span> / ${c.assistsPg} (${c.kda} KDA)</div>
-          </div>
-        </div>
-      </div>
-
-      <div class="pool-body">
-        <div class="kpi-mini-grid">
-          <div class="kpi-cell">
-            <div class="kpi-label">CS/min · CS@10</div>
-            <div class="kpi-val mono">${c.csPerMin} <span style="font-size:0.72rem;color:var(--text-muted);">(${c.csAt10 ?? '-'})</span></div>
-          </div>
-          <div class="kpi-cell">
-            <div class="kpi-label">Solo Kills / Partida</div>
-            <div class="kpi-val mono" style="color: var(--emerald);">${c.soloKillsPg} <span style="font-size:0.7rem;">(${c.soloKillGameRate}%)</span></div>
-          </div>
-          <div class="kpi-cell">
-            <div class="kpi-label">Lane Lead %</div>
-            <div class="kpi-val mono">${c.laneLeadRate !== null ? c.laneLeadRate + '%' : '-'}</div>
-          </div>
-          <div class="kpi-cell">
-            <div class="kpi-label">Torres / Daño Est.</div>
-            <div class="kpi-val mono">${c.turretKillsPg} <span style="font-size:0.7rem;color:var(--text-muted);">(${(c.turretDmgPg / 1000).toFixed(1)}k)</span></div>
-          </div>
-          <div class="kpi-cell">
-            <div class="kpi-label">DPM · Ratio Dmg/Rec</div>
-            <div class="kpi-val mono">${c.dmgPerMin} <span style="font-size:0.7rem;color:var(--text-muted);">(${c.dmgToTakenRatio}×)</span></div>
-          </div>
-          <div class="kpi-cell" style="border-color: ${c.controlWardsPg < 0.5 ? 'rgba(239,68,68,0.5)' : 'var(--border)'};">
-            <div class="kpi-label">Control Wards/p</div>
-            <div class="kpi-val mono" style="color: ${c.controlWardsPg < 0.5 ? 'var(--crimson)' : 'var(--emerald)'};">${c.controlWardsPg}</div>
-          </div>
-        </div>
-
-        <div class="leak-box">
-          <div style="font-weight: 700; color: #fca5a5; margin-bottom: 0.2rem;">⚠ Fuga Principal: ${esc(c.leakTitle)}</div>
-          <div style="color: var(--text-muted);">${esc(c.leakDiagnosis)}</div>
-        </div>
-
-        <div class="target-box">
-          <div style="font-weight: 700; color: var(--emerald); margin-bottom: 0.25rem;">🎯 Objetivos Numéricos Accionables:</div>
-          <ul style="padding-left: 1.05rem; color: var(--text-main);">
-            ${c.targets.map(t => `<li style="margin-bottom: 0.2rem;">${esc(t)}</li>`).join('')}
-          </ul>
-        </div>
-      </div>
-    </article>
-  `).join('');
-
-  renderRecentMatches();
-}
-
-function renderRecentMatches() {
-  const matches = state.summonerBundle?.recentMatches || [];
-  const listEl = document.getElementById('recentMatchesList');
-  if (!matches.length) {
-    listEl.innerHTML = `<div style="color: var(--text-muted); font-size: 0.82rem;">No hay partidas recientes disponibles.</div>`;
-    return;
+function scoreToneColor(tone, isMvp = false, numericScore = null) {
+  if (isMvp || tone === 'mvp-rainbow') return '#fbbf24';
+  if (numericScore != null) {
+    const s = Number(numericScore);
+    if (s >= 75) return '#f59e0b';
+    if (s >= 50) return '#34d399';
+    if (s >= 25) return '#f87171';
+    return '#94a3b8';
   }
-
-  listEl.innerHTML = matches.map((m, idx) => `
-    <div class="match-row ${m.isWin ? 'win' : 'lose'}">
-      <div class="match-main">
-        <div style="display: flex; align-items: center; gap: 0.7rem;">
-          <img src="${esc(m.champion.icon)}" onerror="this.onerror=null;this.src='${esc(m.champion.fallbackIcon)}';" style="width: 48px; height: 48px; border-radius: 10px; border: 1px solid var(--border-bright);" alt="${esc(m.champion.name)}" />
-          <div>
-            <div style="display: flex; align-items: center; gap: 0.4rem;">
-              <strong style="color: ${m.isWin ? 'var(--emerald)' : 'var(--crimson)'}; font-size: 0.8rem;">${m.isWin ? 'VICTORIA' : 'DERROTA'}</strong>
-              <span class="badge badge-cyan mono">${esc(m.position)}</span>
-              <span class="mono" style="font-size: 0.72rem; color: var(--text-muted);">${esc(m.durationFormatted)} · MMR ${esc(m.averageTier)}</span>
-            </div>
-            <div class="mono" style="font-size: 0.92rem; font-weight: 700; margin-top: 0.15rem;">
-              ${m.kills} / <span style="color: var(--crimson);">${m.deaths}</span> / ${m.assists}
-              <span style="font-size: 0.75rem; color: var(--text-muted);">(${m.kda} KDA · ${m.cs} CS [${m.csPerMin}/m] · Pinks: ${m.controlWards})</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="item-strip">
-          ${m.items.map(it => `<img class="item-icon-sm" src="${esc(it.icon)}" title="${esc(it.name)}" alt="${esc(it.name)}" />`).join('')}
-        </div>
-      </div>
-
-      <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; margin-top: 0.65rem; padding-top: 0.55rem; border-top: 1px solid rgba(255,255,255,0.06);">
-        <div class="mono" style="font-size: 0.73rem; color: var(--text-muted);">
-          OP Score: <strong style="color: var(--gold);">${m.opScore}</strong> (#${m.opScoreRank || '-'} de 10) · Daño: ${m.damage.toLocaleString('es-ES')} (${m.damagePerMin}/m) · Obj: ${m.objectives.myDragons}D / ${m.objectives.myBarons}B / ${m.objectives.myTowers}T
-        </div>
-        <div style="display: flex; gap: 0.4rem;">
-          <button class="btn match-timeline-btn" data-idx="${idx}" style="padding: 0.28rem 0.6rem; font-size: 0.73rem;">📈 Ver Curva & 10 Jugadores</button>
-          <button class="btn btn-primary match-audit-btn" data-idx="${idx}" style="padding: 0.28rem 0.6rem; font-size: 0.73rem;">🧠 Diagnosticar con Gemini</button>
-        </div>
-      </div>
-    </div>
-  `).join('');
-
-  listEl.querySelectorAll('.match-timeline-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const idx = Number(btn.dataset.idx);
-      state.selectedTimelineMatchIdx = idx;
-      drawMatchTimeline(matches[idx]);
-      loadAndRenderMatchDetail(matches[idx]);
-    });
-  });
-
-  listEl.querySelectorAll('.match-audit-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const m = matches[Number(btn.dataset.idx)];
-      switchTab('coach');
-      document.getElementById('coachProtocolSelect').value = 'kpi';
-      toggleMatchupFields();
-      sendCoachQuery({
-        protocol: 'kpi',
-        champion: ['yasuo', 'yone', 'akali'].includes(m.champion.name.toLowerCase()) ? m.champion.name.toLowerCase() : 'yasuo',
-        message: `Audita esta partida clasificatoria reciente con ${m.champion.name} (${m.isWin ? 'VICTORIA' : 'DERROTA'} en ${m.durationFormatted}, Lobby ${m.averageTier}): KDA ${m.kills}/${m.deaths}/${m.assists}, ${m.csPerMin} CS/min, ${m.damagePerMin} DPM, ${m.controlWards} Control Wards, objetos [${m.items.map(i => i.name).join(', ')}].`,
-        matchContext: m
-      });
-    });
-  });
-
-  drawMatchTimeline(matches[state.selectedTimelineMatchIdx] || matches[0]);
+  if (tone === 'gold') return '#f59e0b';
+  if (tone === 'green' || tone === 'cyan') return '#34d399';
+  if (tone === 'red' || tone === 'crimson' || tone === 'amber') return '#f87171';
+  if (tone === 'gray') return '#94a3b8';
+  return '#94a3b8';
 }
 
-function drawMatchTimeline(match) {
-  const canvas = document.getElementById('matchTimelineCanvas');
-  if (!canvas || !match) return;
-  document.getElementById('timelineChartTitle').textContent =
-    `Curva de Tempo Minuto a Minuto · ${match.champion.name} (${match.kills}/${match.deaths}/${match.assists} · ${match.durationFormatted})`;
+function getWeatherFateSvg(key, size = 16) {
+  if (key === 'sun') {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="5" fill="#fbbf24"/><g stroke="#fde047" stroke-width="2" stroke-linecap="round"><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/><line x1="4.9" y1="4.9" x2="7.1" y2="7.1"/><line x1="16.9" y1="16.9" x2="19.1" y2="19.1"/><line x1="19.1" y1="4.9" x2="16.9" y2="7.1"/><line x1="7.1" y1="16.9" x2="4.9" y2="19.1"/></g></svg>`;
+  }
+  if (key === 'partly_sunny') {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"><circle cx="9" cy="9" r="4" fill="#fbbf24"/><path d="M9 2v2M3 9h2M4.8 4.8l1.4 1.4M13.2 4.8l-1.4 1.4" stroke="#fde047" stroke-width="1.8" stroke-linecap="round"/><path d="M7.5 19h9.5a3.5 3.5 0 0 0 .4-6.98A4.8 4.8 0 0 0 8 11.5a3.8 3.8 0 0 0-.5 7.5z" fill="#cbd5e1"/></svg>`;
+  }
+  if (key === 'cloudy') {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"><path d="M6.5 18h10.5a3.8 3.8 0 0 0 .5-7.57A5 5 0 0 0 7.7 9.8 4.1 4.1 0 0 0 6.5 18z" fill="#94a3b8"/></svg>`;
+  }
+  if (key === 'rain') {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"><path d="M6.5 15h10.5a3.5 3.5 0 0 0 .4-6.98A4.8 4.8 0 0 0 8 7.5a3.8 3.8 0 0 0-.5 7.5z" fill="#94a3b8"/><path d="M8.5 17.5l-1 3M12.5 17.5l-1 3M16.5 17.5l-1 3" stroke="#38bdf8" stroke-width="2" stroke-linecap="round"/></svg>`;
+  }
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"><path d="M6.5 14h10.5a3.5 3.5 0 0 0 .4-6.98A4.8 4.8 0 0 0 8 6.5a3.8 3.8 0 0 0-.5 7.5z" fill="#64748b"/><path d="M13 13l-2.8 4.5h2.6L11.2 22l4.8-5.5h-2.7L15 13h-2z" fill="#fbbf24" stroke="#ef4444" stroke-width="0.6"/></svg>`;
+}
 
+let _ringGradSeq = 0;
+function renderScoreRingSvg(score, rankBadge, tone, size = 48) {
+  const numScore = Math.max(0, Math.round(Number(score) || 0));
+  const arcPct = Math.min(100, numScore);
+  const isMvp = rankBadge === 'MVP' || tone === 'mvp-rainbow';
+  const color = scoreToneColor(tone, isMvp, numScore);
+  const stroke = 4;
+  const r = (size - stroke * 2) / 2;
+  const circ = 2 * Math.PI * r;
+  const dash = circ - (arcPct / 100) * circ;
+  const gradId = isMvp ? `mvpGrad_${++_ringGradSeq}` : '';
+  const rankColor = isMvp ? '#fde047' : (rankBadge === 'ACE' ? '#c084fc' : '#9ca3af');
+  const labelText = isMvp ? '👑 MVP' : (rankBadge || '');
+
+  return `
+    <div class="dpm-ring-wrap ${isMvp ? 'is-mvp-ring' : ''}" style="width:${size}px;height:${size}px;">
+      <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" style="transform: rotate(-90deg);">
+        ${isMvp ? `
+          <defs>
+            <linearGradient id="${gradId}" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#38bdf8"/>
+              <stop offset="35%" stop-color="#a855f7"/>
+              <stop offset="68%" stop-color="#ec4899"/>
+              <stop offset="100%" stop-color="#fbbf24"/>
+            </linearGradient>
+          </defs>
+        ` : ''}
+        <circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="#07070b" stroke="rgba(255,255,255,0.1)" stroke-width="${stroke}" />
+        <circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="${isMvp ? `url(#${gradId})` : color}" stroke-width="${stroke}"
+          stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${dash.toFixed(1)}" />
+      </svg>
+      <div class="dpm-ring-text">
+        <span class="dpm-ring-score mono ${isMvp ? 'mvp-text-rainbow' : ''}" style="${isMvp ? '' : `color:${color};`}">${numScore}</span>
+        ${labelText ? `<span class="dpm-ring-rank" style="color:${rankColor};">${esc(labelText)}</span>` : ''}
+      </div>
+    </div>
+  `;
+}
+
+function formatRelTimeEs(iso) {
+  const ts = Date.parse(iso || '');
+  if (!ts) return '';
+  const diffMin = Math.max(1, Math.round((Date.now() - ts) / 60000));
+  if (diffMin < 60) return `hace ${diffMin}m`;
+  const diffH = Math.round(diffMin / 60);
+  if (diffH < 24) return `hace ${diffH}h`;
+  const diffD = Math.round(diffH / 24);
+  return `hace ${diffD}d`;
+}
+
+function formatDayGroupHeaderEs(iso) {
+  const d = new Date(iso || Date.now());
+  if (Number.isNaN(d.getTime())) return 'Reciente';
+  const months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+  return `${d.getDate()} ${months[d.getMonth()]}`;
+}
+
+const _tierMedalImgCache = {};
+function getTierMedalImage(tierName, onReady) {
+  const key = String(tierName || '').toLowerCase();
+  if (_tierMedalImgCache[key]) return _tierMedalImgCache[key];
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.src = `https://opgg-static.akamaized.net/images/medals_new/${key}.png`;
+  img.onload = () => onReady?.();
+  _tierMedalImgCache[key] = img;
+  return img;
+}
+
+function openSummonerProfile(riotId, region, hintMeta = null) {
+  if (!riotId || !String(riotId).includes('#')) return;
+  const targetRegion = String(region || document.getElementById('regionSelect')?.value || 'euw').toLowerCase();
+  const rInput = document.getElementById('riotIdInput');
+  const regSelect = document.getElementById('regionSelect');
+  if (rInput) rInput.value = riotId;
+  if (regSelect) regSelect.value = targetRegion;
+  state.dpmExpandedMatchIds = {};
+  state.dpmQueueFilter = 'ALL';
+  state.dpmChampFilter = 'ALL';
+  state.dpmFlexExpanded = false;
+  state.kpiFilters = {
+    role: 'ALL',
+    champion: 'ALL',
+    targetElo: state.kpiFilters.targetElo || 'EMERALD',
+    activeSubTab: 'overview',
+  };
+  state.kpiAnalysis = null;
+  switchTab('kpis');
+  const mainEl = document.querySelector('.app-main');
+  if (mainEl) mainEl.scrollTop = 0;
+  loadSummonerData(false, hintMeta);
+}
+
+function drawLpSparklineCanvas() {
+  const canvas = document.getElementById('dpmLpSparkCanvas');
+  const tooltip = document.getElementById('dpmLpTooltip');
+  const hist = state.summonerBundle?.summoner?.lpSeries || state.summonerBundle?.summoner?.lpHistory || [];
+  if (!canvas) return;
   const ctx = canvas.getContext('2d');
   const dpr = window.devicePixelRatio || 1;
-  const rect = canvas.getBoundingClientRect();
-  const w = Math.max(320, rect.width || 520);
-  const h = 205;
+  const w = Math.max(250, canvas.getBoundingClientRect().width || 274);
+  const h = 148;
   canvas.width = w * dpr;
   canvas.height = h * dpr;
   ctx.scale(dpr, dpr);
   ctx.clearRect(0, 0, w, h);
 
-  const pts = match.timeline || [];
-  if (!pts.length) {
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '12px Inter, sans-serif';
-    ctx.fillText('Sin puntos de línea temporal disponibles para esta partida.', 16, 95);
+  if (!hist.length) {
+    ctx.fillStyle = '#6b7280';
+    ctx.font = '11px Inter, sans-serif';
+    ctx.fillText('Sin historial LP clasificatorio', 40, 74);
     return;
   }
 
-  const pad = { l: 38, r: 18, t: 18, b: 28 };
-  const pw = w - pad.l - pad.r;
-  const ph = h - pad.t - pad.b;
-  const minY = 0;
-  const maxY = 10;
+  const rawVals = hist.map((p) => Number(p.totalLp ?? p.eloPoint ?? 2000));
+  const dataMin = Math.min(...rawVals);
+  const dataMax = Math.max(...rawVals);
 
-  // Grid & 5.0 neutral benchmark
-  for (const val of [2, 4, 5, 6, 8, 10]) {
-    const y = pad.t + ph - ((val - minY) / (maxY - minY)) * ph;
-    ctx.strokeStyle = val === 5 ? 'rgba(245, 158, 11, 0.45)' : 'rgba(148, 163, 184, 0.12)';
-    ctx.setLineDash(val === 5 ? [5, 4] : []);
+  // Snap Y-axis bounds to 400-LP Tier thresholds for authentic Tier Medal Y-axis
+  const baseTier = Math.max(0, Math.floor((dataMin - 150) / 400) * 400);
+  const topTier = Math.max(baseTier + 800, Math.ceil((dataMax + 150) / 400) * 400);
+  const tierNames = ['iron', 'bronze', 'silver', 'gold', 'platinum', 'emerald', 'diamond', 'master'];
+  const tierSteps = [];
+  for (let val = baseTier; val <= topTier && tierSteps.length < 4; val += 400) {
+    const idx = Math.min(tierNames.length - 1, Math.round(val / 400));
+    tierSteps.push({ val, name: tierNames[idx] });
+  }
+  const minY = tierSteps[0].val;
+  const maxY = Math.max(minY + 400, tierSteps[tierSteps.length - 1].val);
+  const pad = { l: 28, r: 10, t: 14, b: 14 };
+  const plotW = w - pad.l - pad.r;
+  const plotH = h - pad.t - pad.b;
+
+  // Draw dashed tier grid lines & tier medal icons
+  for (const ts of tierSteps) {
+    const y = pad.t + plotH - ((ts.val - minY) / (maxY - minY)) * plotH;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.setLineDash([4, 4]);
     ctx.beginPath();
     ctx.moveTo(pad.l, y);
     ctx.lineTo(w - pad.r, y);
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.fillStyle = val === 5 ? '#fbbf24' : '#64748b';
-    ctx.font = '10px JetBrains Mono, monospace';
-    ctx.fillText(val.toFixed(1), 6, y + 3);
+
+    const medalImg = getTierMedalImage(ts.name, () => drawLpSparklineCanvas());
+    if (medalImg.complete && medalImg.naturalWidth > 0) {
+      ctx.drawImage(medalImg, 3, y - 9, 18, 18);
+    } else {
+      ctx.fillStyle = ts.name === 'diamond' ? '#60a5fa' : ts.name === 'emerald' ? '#34d399' : ts.name === 'master' ? '#c084fc' : '#22d3ee';
+      ctx.beginPath();
+      ctx.arc(12, y, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
-  const maxMin = Math.max(...pts.map(p => p.minute), 15);
-  const coords = pts.map(p => ({
-    x: pad.l + (p.minute / maxMin) * pw,
-    y: pad.t + ph - ((p.score - minY) / (maxY - minY)) * ph,
-    min: p.minute,
-    score: p.score
-  }));
+  const pts = hist.map((p, i) => {
+    const val = Number(p.totalLp ?? p.eloPoint ?? minY);
+    const x = hist.length === 1 ? pad.l + plotW * 0.5 : pad.l + (i / (hist.length - 1)) * plotW;
+    const y = pad.t + plotH - ((val - minY) / (maxY - minY)) * plotH;
+    return { x, y, label: p.label || `${p.tier || ''} ${p.lp ?? ''} LP`.trim(), date: p.date };
+  });
 
-  // Area fill
+  // Area fill + smooth line gradient (cyan -> emerald -> indigo)
+  if (pts.length >= 2) {
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, h - pad.b);
+    pts.forEach((p) => ctx.lineTo(p.x, p.y));
+    ctx.lineTo(pts[pts.length - 1].x, h - pad.b);
+    ctx.closePath();
+    const fillGrad = ctx.createLinearGradient(0, pad.t, 0, h - pad.b);
+    fillGrad.addColorStop(0, 'rgba(52, 211, 153, 0.30)');
+    fillGrad.addColorStop(1, 'rgba(52, 211, 153, 0.01)');
+    ctx.fillStyle = fillGrad;
+    ctx.fill();
+
+    const lineGrad = ctx.createLinearGradient(pad.l, 0, w - pad.r, 0);
+    lineGrad.addColorStop(0, '#38bdf8');
+    lineGrad.addColorStop(0.55, '#34d399');
+    lineGrad.addColorStop(1, '#818cf8');
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) {
+      const mx = (pts[i - 1].x + pts[i].x) / 2;
+      const my = (pts[i - 1].y + pts[i].y) / 2;
+      ctx.quadraticCurveTo(pts[i - 1].x, pts[i - 1].y, mx, my);
+    }
+    ctx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
+    ctx.strokeStyle = lineGrad;
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+  }
+
+  const last = pts[pts.length - 1];
   ctx.beginPath();
-  ctx.moveTo(coords[0].x, pad.t + ph);
-  coords.forEach(c => ctx.lineTo(c.x, c.y));
-  ctx.lineTo(coords[coords.length - 1].x, pad.t + ph);
-  ctx.closePath();
-  const grad = ctx.createLinearGradient(0, pad.t, 0, pad.t + ph);
-  grad.addColorStop(0, match.isWin ? 'rgba(52, 211, 153, 0.28)' : 'rgba(56, 189, 248, 0.24)');
-  grad.addColorStop(1, 'rgba(6, 9, 18, 0.02)');
-  ctx.fillStyle = grad;
+  ctx.arc(last.x, last.y, 4, 0, Math.PI * 2);
+  ctx.fillStyle = '#34d399';
   ctx.fill();
-
-  // Line
-  ctx.beginPath();
-  coords.forEach((c, i) => (i === 0 ? ctx.moveTo(c.x, c.y) : ctx.lineTo(c.x, c.y)));
-  ctx.strokeStyle = match.isWin ? '#34d399' : '#38bdf8';
-  ctx.lineWidth = 2.2;
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 1.4;
   ctx.stroke();
 
-  // Minute 14 laning phase divider
-  if (maxMin >= 14) {
-    const x14 = pad.l + (14 / maxMin) * pw;
-    ctx.strokeStyle = 'rgba(251, 113, 133, 0.5)';
-    ctx.setLineDash([3, 3]);
-    ctx.beginPath();
-    ctx.moveTo(x14, pad.t);
-    ctx.lineTo(x14, pad.t + ph);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.fillStyle = '#fb7185';
-    ctx.fillText('Min 14 (Fin Línea)', x14 + 4, pad.t + 11);
-  }
-
-  // X labels
-  ctx.fillStyle = '#94a3b8';
-  for (let m = 5; m <= maxMin; m += 5) {
-    const x = pad.l + (m / maxMin) * pw;
-    ctx.fillText(`${m}m`, x - 8, h - 8);
+  if (tooltip && !canvas.dataset.boundHover) {
+    canvas.dataset.boundHover = '1';
+    canvas._ptsRef = pts;
+    canvas.addEventListener('mousemove', (ev) => {
+      const rect = canvas.getBoundingClientRect();
+      const mx = ev.clientX - rect.left;
+      const list = canvas._ptsRef || [];
+      if (!list.length) return;
+      let nearest = list[0];
+      let bestDist = Infinity;
+      for (const p of list) {
+        const d = Math.abs(p.x - mx);
+        if (d < bestDist) { bestDist = d; nearest = p; }
+      }
+      const dStr = nearest.date ? new Date(nearest.date).toLocaleDateString('es-ES', { day: '2-digit', month: 'short' }) : '';
+      tooltip.style.display = 'block';
+      tooltip.style.left = `${Math.min(rect.width - 135, Math.max(4, nearest.x - 40))}px`;
+      tooltip.style.top = `${Math.max(4, nearest.y - 34)}px`;
+      tooltip.innerHTML = `<strong>${esc(nearest.label)}</strong>${dStr ? `<br><span style="color:#9ca3af;">${esc(dStr)}</span>` : ''}`;
+    });
+    canvas.addEventListener('mouseleave', () => {
+      tooltip.style.display = 'none';
+    });
+  } else {
+    canvas._ptsRef = pts;
   }
 }
 
-async function loadAndRenderMatchDetail(match) {
-  const box = document.getElementById('matchDetailContainer');
-  box.innerHTML = `<div style="font-size: 0.78rem; color: var(--text-muted);">Cargando telemetría de los 10 jugadores desde OP.GG...</div>`;
-  try {
-    const riotId = document.getElementById('riotIdInput').value.trim() || 'MAVA#NKP';
-    const region = document.getElementById('regionSelect').value || 'euw';
-    const url = `/api/match-detail?gameId=${encodeURIComponent(match.id)}&createdAt=${encodeURIComponent(match.createdAt)}&region=${encodeURIComponent(region)}&riotId=${encodeURIComponent(riotId)}`;
-    const det = await fetch(url).then(r => r.json());
-    if (det.error) throw new Error(det.error);
+function renderDpmProfileTab() {
+  const root = document.getElementById('dpmProfileRoot');
+  const b = state.summonerBundle;
+  if (!root || !b) return;
+  renderSidebarProfile();
 
-    const myTeamKey = det.participants.find(p => p.isTarget)?.teamKey || 'BLUE';
-    const enemies = det.participants.filter(p => p.teamKey !== myTeamKey);
+  const s = b.summoner;
+  const solo = s.soloQueue;
+  const flex = s.flexQueue;
+  const allMatches = b.recentMatches || [];
 
-    box.innerHTML = `
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
-        <strong style="font-size: 0.8rem;">Marcador Completo de los 10 Jugadores</strong>
-        <button id="importEnemiesFromMatchBtn" class="btn btn-gold" style="padding: 0.25rem 0.6rem; font-size: 0.72rem;">⚔️ Enviar 5 Rivales al Optimizador 5v5</button>
+  // Filter matches by selected queue mode & champion filter (Custom/Practice already removed on backend)
+  const queueFiltered = allMatches.filter((m) => {
+    if (state.dpmQueueFilter !== 'ALL' && m.queueKey !== state.dpmQueueFilter) return false;
+    if (state.dpmChampFilter !== 'ALL' && (m.champion?.name || '').toLowerCase() !== state.dpmChampFilter.toLowerCase()) return false;
+    return true;
+  });
+
+  // Compute summary block across filtered matches
+  const fCount = queueFiltered.length;
+  const fWins = queueFiltered.filter((m) => m.isWin || m.win).length;
+  const fLosses = fCount - fWins;
+  const fWr = fCount ? Math.round((fWins / fCount) * 100) : 0;
+  const fKills = fCount ? queueFiltered.reduce((a, m) => a + (m.kills || 0), 0) / fCount : 0;
+  const fDeaths = fCount ? queueFiltered.reduce((a, m) => a + (m.deaths || 0), 0) / fCount : 0;
+  const fAssists = fCount ? queueFiltered.reduce((a, m) => a + (m.assists || 0), 0) / fCount : 0;
+  const fKda = ((fKills + fAssists) / Math.max(1, fDeaths)).toFixed(2);
+  const fAvgScore = fCount ? Math.round(queueFiltered.reduce((a, m) => a + (m.carryScore || 50), 0) / fCount) : 0;
+  const fMvp = queueFiltered.filter((m) => m.rankBadge === 'MVP').length;
+  const fAce = queueFiltered.filter((m) => m.rankBadge === 'ACE').length;
+
+  // Top 3 champs in filtered sample
+  const champAgg = {};
+  for (const m of queueFiltered) {
+    const cname = m.champion?.name || 'Champ';
+    if (!champAgg[cname]) champAgg[cname] = { name: cname, icon: m.champion?.icon, g: 0, w: 0, k: 0, d: 0, a: 0 };
+    champAgg[cname].g += 1;
+    if (m.isWin || m.win) champAgg[cname].w += 1;
+    champAgg[cname].k += m.kills || 0;
+    champAgg[cname].d += m.deaths || 0;
+    champAgg[cname].a += m.assists || 0;
+  }
+  const top3RecentChamps = Object.values(champAgg).sort((a, b2) => b2.g - a.g).slice(0, 3);
+
+  // Queue tab counts
+  const countQueue = (k) => (k === 'ALL' ? allMatches.length : allMatches.filter((m) => m.queueKey === k).length);
+  const modeTabs = [
+    { key: 'ALL', label: 'Todas' },
+    { key: 'solo', label: 'Solo/Duo' },
+    { key: 'flex', label: 'Flex' },
+    { key: 'normal', label: 'Normal' },
+    { key: 'aram', label: 'ARAM' },
+    { key: 'mayhem', label: 'ARAM Mayhem' },
+    { key: 'arena', label: 'Arena' },
+  ];
+
+  // Sidebar champion pool based on dpmSidePoolMode
+  let sideChamps = [];
+  if (state.dpmSidePoolMode === 'all' || state.dpmSidePoolMode === 'solo') {
+    sideChamps = (b.allChampionsList || []).slice(0, 8);
+  } else {
+    const sub = allMatches.filter((m) => m.queueKey === state.dpmSidePoolMode);
+    const map = {};
+    for (const m of sub) {
+      const n = m.champion?.name || 'Champ';
+      if (!map[n]) map[n] = { name: n, icon: m.champion?.icon, games: 0, wins: 0, losses: 0, k: 0, d: 0, a: 0, cs: 0, min: 0 };
+      map[n].games += 1;
+      if (m.isWin || m.win) map[n].wins += 1;
+      else map[n].losses += 1;
+      map[n].k += m.kills || 0;
+      map[n].d += m.deaths || 0;
+      map[n].a += m.assists || 0;
+      map[n].cs += m.cs || 0;
+      map[n].min += (m.durationSec || 1200) / 60;
+    }
+    sideChamps = Object.values(map).map((x) => ({
+      name: x.name,
+      icon: x.icon,
+      games: x.games,
+      wins: x.wins,
+      losses: x.losses,
+      winRate: Math.round((x.wins / Math.max(1, x.games)) * 100),
+      kda: Number(((x.k + x.a) / Math.max(1, x.d)).toFixed(2)),
+      csPerMin: Number((x.cs / Math.max(1, x.min)).toFixed(1)),
+    })).sort((a, b2) => b2.games - a.games).slice(0, 8);
+  }
+
+  // Group filtered matches by Day
+  const dayGroups = [];
+  const groupByKey = new Map();
+  for (const m of queueFiltered) {
+    const dk = formatDayGroupHeaderEs(m.createdAt);
+    if (!groupByKey.has(dk)) {
+      const grp = { label: dk, items: [] };
+      groupByKey.set(dk, grp);
+      dayGroups.push(grp);
+    }
+    groupByKey.get(dk).items.push(m);
+  }
+
+  // Donut arc calculation for Summary
+  const donutC = 2 * Math.PI * 28;
+  const donutDash = donutC - (fWr / 100) * donutC;
+  const lpHist = s.lpHistory || [];
+  const lpDelta = lpHist.length >= 2 ? (Number(lpHist[lpHist.length - 1].eloPoint || 0) - Number(lpHist[0].eloPoint || 0)) : 0;
+
+  const currentRiotId = `${s.gameName}#${s.tagLine}`;
+  const isHomeProfile = currentRiotId.toLowerCase() === state.homeRiotId.toLowerCase();
+  const soloPeak = s.soloPeak;
+  const flexPeak = s.flexPeak;
+  const mmrObj = s.estimatedMmr;
+  const ladder = s.ladderRank;
+  const d30 = Number(s.lpDelta30d || 0);
+  const d7 = Number(s.lpDelta7d || 0);
+
+  root.innerHTML = `
+    <div class="dpm-hero-bar">
+      <div class="dpm-hero-id">
+        <div class="dpm-hero-avatar-wrap">
+          <img class="dpm-hero-avatar" src="${esc(s.profileIcon)}" alt="${esc(s.gameName)}" />
+          <span class="lvl-badge mono">${s.level}</span>
+        </div>
+        <div>
+          <div class="dpm-hero-name-row">
+            <span class="dpm-hero-name">${esc(s.gameName)}</span>
+            <span class="dpm-hero-tag mono">#${esc(s.tagLine)}</span>
+            <span class="dpm-region-pill">${esc(s.region)}</span>
+            ${ladder?.rank ? `<span class="badge badge-gold mono">Top ${Number(ladder.rank).toLocaleString('es-ES')} (${ladder.topPercent}%)</span>` : ''}
+          </div>
+          <div style="font-size:0.74rem; color:var(--text-muted); margin-top:3px;">
+            ${isHomeProfile ? 'Tu Perfil Base' : 'Perfil Explorado'} · Multi-Modo (Rankeds · Normales · ARAM · ARAM Mayhem · Arena)
+          </div>
+        </div>
       </div>
-      <div class="tactical-table-wrap">
-        <table class="tactical-table">
-          <thead>
-            <tr><th>Jugador / Campeón</th><th>Rol</th><th>KDA</th><th>CS/m</th><th>Daño</th><th>Builds</th></tr>
-          </thead>
-          <tbody>
-            ${det.participants.map(p => `
-              <tr style="${p.isTarget ? 'background: rgba(56, 189, 248, 0.12);' : ''}">
-                <td>
-                  <div style="display: flex; align-items: center; gap: 0.45rem;">
-                    <img src="${esc(p.champion.icon)}" onerror="this.onerror=null;this.src='${esc(p.champion.fallbackIcon)}';" style="width: 26px; height: 26px; border-radius: 5px;" />
-                    <div>
-                      <div style="font-weight: 700; font-size: 0.75rem;">${esc(p.champion.name)}</div>
-                      <div style="font-size: 0.66rem; color: var(--text-muted);">${esc(p.riotId)}</div>
-                    </div>
-                  </div>
-                </td>
-                <td class="mono" style="font-size: 0.72rem;">${esc(p.position)}</td>
-                <td class="mono" style="font-size: 0.74rem;">${p.kills}/${p.deaths}/${p.assists}</td>
-                <td class="mono" style="font-size: 0.74rem;">${p.csPerMin}</td>
-                <td class="mono" style="font-size: 0.74rem;">${p.damage.toLocaleString('es-ES')}</td>
-                <td>
-                  <div style="display: flex; gap: 2px;">
-                    ${p.items.slice(0, 6).map(it => `<img src="${esc(it.icon)}" title="${esc(it.name)}" style="width: 22px; height: 22px; border-radius: 4px;" />`).join('')}
-                  </div>
-                </td>
-              </tr>
+      <div class="dpm-hero-actions">
+        ${!isHomeProfile ? `<button id="dpmBackHomeBtn" class="btn btn-primary">⬅ Volver a mi perfil (${esc(state.homeRiotId)})</button>` : ''}
+        <button id="dpmSyncBtn" class="btn ${isHomeProfile ? 'btn-primary' : ''}">↻ Actualizar</button>
+        <button id="dpmGoKpiBtn" class="btn">📈 Analizar KPIs →</button>
+        <a href="${esc(b.opggUrl)}" target="_blank" rel="noopener" class="btn">OP.GG ↗</a>
+      </div>
+    </div>
+
+    <div class="dpm-layout">
+      <!-- LEFT SIDEBAR: DETAILED RANKED SOLO CARD + LP GRAPH + CHAMPIONS + ROLES -->
+      <div class="dpm-left-col">
+        ${solo ? `
+          <div class="dpm-ranked-card">
+            <div class="dpm-ranked-body">
+              <div class="dpm-side-title" style="margin-bottom:8px;">
+                <span>CLASIFICATORIA SOLO</span>
+                <span class="mono" style="color:${solo.tierColor || 'var(--emerald)'};">${esc(solo.tierEs || solo.tier)}</span>
+              </div>
+              <div class="dpm-rank-top">
+                ${solo.tierImage ? `<img class="dpm-rank-emblem-lg" src="${esc(solo.tierImage)}" alt="${esc(solo.tier)}" />` : ''}
+                <div style="text-align:right;">
+                  <div class="mono" style="font-size:1.08rem; font-weight:900; color:${solo.tierColor || '#34d399'};">${esc(solo.tier)} ${esc(solo.division)} - ${solo.lp} LP</div>
+                  <div class="mono" style="font-size:0.78rem; font-weight:700; color:var(--text-muted);">${solo.wins}W - ${solo.losses}L (${Math.round(solo.winRate)}%)</div>
+                </div>
+              </div>
+
+              ${ladder?.rank ? `
+                <div class="dpm-ladder-pill">
+                  <span style="color:var(--text-muted); font-weight:800; letter-spacing:0.04em;">PUESTO EN LA CLASIFICACIÓN</span>
+                  <span class="mono"><strong style="color:var(--emerald);">${Number(ladder.rank).toLocaleString('es-ES')}${esc(String(ladder.ordinal || '').replace(/[0-9]/g, ''))}</strong> <span style="color:var(--text-dim);">(${ladder.topPercent}%)</span></span>
+                </div>
+              ` : ''}
+
+              <div class="dpm-lp-deltas">
+                <span>Últimos 30 d <span class="dpm-delta-chip mono ${d30 < 0 ? 'neg' : ''}">${d30 >= 0 ? '▲' : '▼'} ${Math.abs(d30)} LP</span></span>
+                <span>Últimos 7 d <span class="dpm-delta-chip mono ${d7 < 0 ? 'neg' : ''}">${d7 >= 0 ? '▲' : '▼'} ${Math.abs(d7)} LP</span></span>
+              </div>
+
+              <div class="dpm-lp-chart-wrap">
+                <canvas id="dpmLpSparkCanvas" height="148" style="width:100%; display:block;"></canvas>
+                <div id="dpmLpTooltip" class="dpm-lp-tooltip mono"></div>
+              </div>
+            </div>
+
+            <div class="dpm-peak-mmr-grid">
+              <div class="dpm-peak-cell">
+                <span style="font-weight:800; color:var(--text-muted); font-size:0.68rem;">MÁXIMO</span>
+                ${soloPeak ? `<img src="${esc(soloPeak.tierImage)}" alt="${esc(soloPeak.tier)}" /><strong class="mono" style="color:${soloPeak.color};">${esc(soloPeak.shortLabel)}</strong>` : '<span class="text-dim">—</span>'}
+              </div>
+              <div class="dpm-peak-cell">
+                <span style="font-weight:800; color:var(--text-muted); font-size:0.68rem;">MMR</span>
+                ${mmrObj ? `<img src="${esc(mmrObj.tierImage)}" alt="${esc(mmrObj.tier)}" /><strong class="mono" style="color:${mmrObj.color};">${esc(mmrObj.shortLabel)}</strong>` : '<span class="text-dim">—</span>'}
+              </div>
+            </div>
+
+            ${flex ? `
+              <div class="dpm-flex-footer" id="dpmFlexToggleRow">
+                <span style="font-weight:800; color:var(--text-muted); letter-spacing:0.04em;">CLASIFICATORIA FLEX</span>
+                <div class="dpm-flex-val">
+                  ${flex.tierImage ? `<img src="${esc(flex.tierImage)}" alt="${esc(flex.tier)}" />` : ''}
+                  <span class="mono" style="color:${flex.tierColor || 'var(--emerald)'};">${esc(flex.division)} - ${flex.lp} LP</span>
+                  <span style="color:var(--text-muted);">›</span>
+                </div>
+              </div>
+              <div class="dpm-flex-expand ${state.dpmFlexExpanded ? 'open' : ''}" id="dpmFlexExpandBox">
+                <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                  <span>Récord: <strong class="mono">${flex.wins}W - ${flex.losses}L</strong> (${flex.winRate}% WR)</span>
+                  ${flexPeak ? `<span>Máximo: <strong class="mono" style="color:${flexPeak.color};">${esc(flexPeak.shortLabel)}</strong></span>` : ''}
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        ` : `
+          ${b.aiRankPrediction ? `
+          <div class="dpm-ai-predict-card">
+            <div class="dpm-side-title" style="margin-bottom:6px;">
+              <span>🤖 PREDICCIÓN IA DE RANGO</span>
+              <span class="badge badge-emerald mono">${b.aiRankPrediction.confidencePct}% conf.</span>
+            </div>
+            <div class="dpm-predict-row">
+              <div class="dpm-predict-tier">
+                ${b.aiRankPrediction.currentRank?.tierImage ? `<img src="${esc(b.aiRankPrediction.currentRank.tierImage)}" alt="" />` : ''}
+                <div>
+                  <div style="font-size:0.62rem; color:var(--text-muted);">ACTUAL</div>
+                  <div class="mono" style="font-size:0.75rem; font-weight:800; color:${b.aiRankPrediction.currentRank?.color || '#fff'};">${esc(b.aiRankPrediction.currentRank?.label || '')}</div>
+                </div>
+              </div>
+              <span style="color:var(--neon-red); font-weight:900;">➔</span>
+              <div class="dpm-predict-tier" style="text-align:right;">
+                <div>
+                  <div style="font-size:0.62rem; color:var(--gold); font-weight:800;">EN ~${b.aiRankPrediction.predictedGames} GAMES</div>
+                  <div class="mono" style="font-size:0.78rem; font-weight:900; color:${b.aiRankPrediction.predictedRank?.color || '#fbbf24'};">${esc(b.aiRankPrediction.predictedRank?.label || '')}</div>
+                </div>
+                ${b.aiRankPrediction.predictedRank?.tierImage ? `<img src="${esc(b.aiRankPrediction.predictedRank.tierImage)}" alt="" />` : ''}
+              </div>
+            </div>
+            <div class="mono" style="display:flex; justify-content:space-between; font-size:0.7rem; color:var(--text-muted); margin-bottom:6px;">
+              <span>Proyección: <strong style="color:${b.aiRankPrediction.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--neon-red)'};">${b.aiRankPrediction.predictedDelta >= 0 ? '+' : ''}${b.aiRankPrediction.predictedDelta} LP</strong></span>
+              <span>WR Proyectado: <strong style="color:#fff;">${b.aiRankPrediction.projectedWr}%</strong></span>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:4px; font-size:0.71rem; color:var(--text-muted); margin-bottom:8px;">
+              ${(b.aiRankPrediction.reasons || []).map((rs) => `<div>• ${esc(rs)}</div>`).join('')}
+            </div>
+            <button id="dpmPredictGeminiBtn" class="btn btn-primary btn-xs" style="width:100%;">🧠 Preguntar Plan Exacto a Coach Gemini</button>
+          </div>
+        ` : ''}
+
+        <div class="dpm-side-card">
+            <div class="dpm-side-title"><span>Clasificatoria Solo/Duo</span></div>
+            <div class="text-muted" style="font-size:0.78rem;">Unranked en esta temporada.</div>
+          </div>
+        `}
+
+        ${b.aiRankPrediction ? `
+          <div class="dpm-ai-predict-card">
+            <div class="dpm-side-title" style="margin-bottom:6px;">
+              <span>🤖 PREDICCIÓN IA DE RANGO</span>
+              <span class="badge badge-emerald mono">${b.aiRankPrediction.confidencePct}% conf.</span>
+            </div>
+            <div class="dpm-predict-row">
+              <div class="dpm-predict-tier">
+                ${b.aiRankPrediction.currentRank?.tierImage ? `<img src="${esc(b.aiRankPrediction.currentRank.tierImage)}" alt="" />` : ''}
+                <div>
+                  <div style="font-size:0.62rem; color:var(--text-muted);">ACTUAL</div>
+                  <div class="mono" style="font-size:0.75rem; font-weight:800; color:${b.aiRankPrediction.currentRank?.color || '#fff'};">${esc(b.aiRankPrediction.currentRank?.label || '')}</div>
+                </div>
+              </div>
+              <span style="color:var(--neon-red); font-weight:900;">➔</span>
+              <div class="dpm-predict-tier" style="text-align:right;">
+                <div>
+                  <div style="font-size:0.62rem; color:var(--gold); font-weight:800;">EN ~${b.aiRankPrediction.predictedGames} GAMES</div>
+                  <div class="mono" style="font-size:0.78rem; font-weight:900; color:${b.aiRankPrediction.predictedRank?.color || '#fbbf24'};">${esc(b.aiRankPrediction.predictedRank?.label || '')}</div>
+                </div>
+                ${b.aiRankPrediction.predictedRank?.tierImage ? `<img src="${esc(b.aiRankPrediction.predictedRank.tierImage)}" alt="" />` : ''}
+              </div>
+            </div>
+            <div class="mono" style="display:flex; justify-content:space-between; font-size:0.7rem; color:var(--text-muted); margin-bottom:6px;">
+              <span>Proyección: <strong style="color:${b.aiRankPrediction.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--neon-red)'};">${b.aiRankPrediction.predictedDelta >= 0 ? '+' : ''}${b.aiRankPrediction.predictedDelta} LP</strong></span>
+              <span>WR Proyectado: <strong style="color:#fff;">${b.aiRankPrediction.projectedWr}%</strong></span>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:4px; font-size:0.71rem; color:var(--text-muted); margin-bottom:8px;">
+              ${(b.aiRankPrediction.reasons || []).map((rs) => `<div>• ${esc(rs)}</div>`).join('')}
+            </div>
+            <button id="dpmPredictGeminiBtn" class="btn btn-primary btn-xs" style="width:100%;">🧠 Preguntar Plan Exacto a Coach Gemini</button>
+          </div>
+        ` : ''}
+
+        <div class="dpm-side-card">
+          <div class="dpm-side-title"><span>Rendimiento por Campeón</span></div>
+          <div class="dpm-queue-tabs-mini" id="dpmSidePoolTabs">
+            <button class="dpm-mini-qbtn ${state.dpmSidePoolMode === 'all' ? 'active' : ''}" data-sp="all">Todas</button>
+            <button class="dpm-mini-qbtn ${state.dpmSidePoolMode === 'solo' ? 'active' : ''}" data-sp="solo">Solo</button>
+            <button class="dpm-mini-qbtn ${state.dpmSidePoolMode === 'flex' ? 'active' : ''}" data-sp="flex">Flex</button>
+            <button class="dpm-mini-qbtn ${state.dpmSidePoolMode === 'aram' ? 'active' : ''}" data-sp="aram">ARAM</button>
+            <button class="dpm-mini-qbtn ${state.dpmSidePoolMode === 'mayhem' ? 'active' : ''}" data-sp="mayhem">Mayhem</button>
+          </div>
+          ${sideChamps.length ? sideChamps.map((c) => `
+            <div class="dpm-champ-perf-row" style="cursor:pointer;" data-filter-champ="${esc(c.name)}">
+              <div class="dpm-champ-perf-left">
+                <img src="${esc(c.icon || '')}" alt="${esc(c.name)}" />
+                <div style="min-width:0;">
+                  <div style="font-weight:800; font-size:0.78rem; color:#fff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(c.name)}</div>
+                  <div class="mono" style="font-size:0.67rem; color:var(--text-muted);">${c.kda} KDA · ${c.csPerMin} CS/m</div>
+                </div>
+              </div>
+              <div style="text-align:right; flex-shrink:0;">
+                <div class="mono" style="font-size:0.76rem; font-weight:800; color:${c.winRate >= 53 ? 'var(--emerald)' : c.winRate < 48 ? 'var(--crimson)' : '#e5e7eb'};">${c.winRate}% WR</div>
+                <div class="mono" style="font-size:0.66rem; color:var(--text-muted);">${c.wins}W - ${c.losses}L</div>
+              </div>
+            </div>
+          `).join('') : `<div class="text-muted" style="font-size:0.75rem;">Sin partidas en esta cola.</div>`}
+        </div>
+
+        ${b.aiRankPrediction ? `
+          <div class="dpm-ai-predict-card">
+            <div class="dpm-side-title" style="margin-bottom:6px;">
+              <span>🤖 PREDICCIÓN IA DE RANGO</span>
+              <span class="badge badge-emerald mono">${b.aiRankPrediction.confidencePct}% conf.</span>
+            </div>
+            <div class="dpm-predict-row">
+              <div class="dpm-predict-tier">
+                ${b.aiRankPrediction.currentRank?.tierImage ? `<img src="${esc(b.aiRankPrediction.currentRank.tierImage)}" alt="" />` : ''}
+                <div>
+                  <div style="font-size:0.62rem; color:var(--text-muted);">ACTUAL</div>
+                  <div class="mono" style="font-size:0.75rem; font-weight:800; color:${b.aiRankPrediction.currentRank?.color || '#fff'};">${esc(b.aiRankPrediction.currentRank?.label || '')}</div>
+                </div>
+              </div>
+              <span style="color:var(--neon-red); font-weight:900;">➔</span>
+              <div class="dpm-predict-tier" style="text-align:right;">
+                <div>
+                  <div style="font-size:0.62rem; color:var(--gold); font-weight:800;">EN ~${b.aiRankPrediction.predictedGames} GAMES</div>
+                  <div class="mono" style="font-size:0.78rem; font-weight:900; color:${b.aiRankPrediction.predictedRank?.color || '#fbbf24'};">${esc(b.aiRankPrediction.predictedRank?.label || '')}</div>
+                </div>
+                ${b.aiRankPrediction.predictedRank?.tierImage ? `<img src="${esc(b.aiRankPrediction.predictedRank.tierImage)}" alt="" />` : ''}
+              </div>
+            </div>
+            <div class="mono" style="display:flex; justify-content:space-between; font-size:0.7rem; color:var(--text-muted); margin-bottom:6px;">
+              <span>Proyección: <strong style="color:${b.aiRankPrediction.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--neon-red)'};">${b.aiRankPrediction.predictedDelta >= 0 ? '+' : ''}${b.aiRankPrediction.predictedDelta} LP</strong></span>
+              <span>WR Proyectado: <strong style="color:#fff;">${b.aiRankPrediction.projectedWr}%</strong></span>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:4px; font-size:0.71rem; color:var(--text-muted); margin-bottom:8px;">
+              ${(b.aiRankPrediction.reasons || []).map((rs) => `<div>• ${esc(rs)}</div>`).join('')}
+            </div>
+            <button id="dpmPredictGeminiBtn" class="btn btn-primary btn-xs" style="width:100%;">🧠 Preguntar Plan Exacto a Coach Gemini</button>
+          </div>
+        ` : ''}
+
+        <div class="dpm-side-card">
+          <div class="dpm-side-title"><span>Rendimiento por Rol</span></div>
+          ${(b.rolePerformance || []).length ? b.rolePerformance.map((r) => `
+            <div class="dpm-role-perf-row">
+              <div>
+                <div style="font-weight:800; font-size:0.79rem;">${esc(r.role)}</div>
+                <div class="mono" style="font-size:0.67rem; color:var(--text-muted);">${r.games} partidas</div>
+              </div>
+              <div style="text-align:right;">
+                <div class="mono" style="font-size:0.78rem; font-weight:800; color:${r.winRate >= 52 ? 'var(--emerald)' : r.winRate < 48 ? 'var(--crimson)' : '#e5e7eb'};">${r.winRate}% WR</div>
+                <div class="mono" style="font-size:0.67rem; color:var(--text-muted);">${r.wins}W - ${r.losses}L</div>
+              </div>
+            </div>
+          `).join('') : `<div class="text-muted" style="font-size:0.74rem;">Datos de rol calculados sobre Grieta del Invocador.</div>`}
+        </div>
+      </div>
+
+      <!-- RIGHT FEED: SUMMARY + MODE FILTERS + DAILY GROUPED MATCHES -->
+      <div class="dpm-right-col">
+        <div class="dpm-summary-card">
+          <div style="display:flex; align-items:center; gap:12px;">
+            <div class="dpm-wr-donut">
+              <svg width="74" height="74" viewBox="0 0 74 74" style="transform: rotate(-90deg);">
+                <circle cx="37" cy="37" r="28" fill="none" stroke="rgba(255,30,66,0.35)" stroke-width="7" />
+                <circle cx="37" cy="37" r="28" fill="none" stroke="#38bdf8" stroke-width="7" stroke-linecap="round"
+                  stroke-dasharray="${donutC.toFixed(1)}" stroke-dashoffset="${donutDash.toFixed(1)}" />
+              </svg>
+              <div class="dpm-wr-donut-center">
+                <div class="mono" style="font-size:0.95rem; font-weight:900; color:#fff;">${fWr}%</div>
+                <div style="font-size:0.54rem; color:var(--text-muted); font-weight:700;">WINRATE</div>
+              </div>
+            </div>
+            <div>
+              <div style="font-size:0.68rem; font-weight:800; color:var(--text-muted); letter-spacing:0.06em;">ÚLTIMAS ${fCount} PARTIDAS</div>
+              <div class="mono" style="font-size:0.86rem; font-weight:800; margin-top:2px;">${fWins}W - ${fLosses}L</div>
+            </div>
+          </div>
+
+          <div class="dpm-summary-champs">
+            ${top3RecentChamps.map((c) => `
+              <div class="dpm-mini-champ-stat">
+                <img src="${esc(c.icon || '')}" alt="${esc(c.name)}" />
+                <span class="mono" style="font-weight:800; color:${Math.round((c.w / c.g) * 100) >= 50 ? 'var(--emerald)' : 'var(--crimson)'};">${Math.round((c.w / c.g) * 100)}%</span>
+                <span class="mono text-muted">${c.w}W-${c.g - c.w}L</span>
+                <span class="mono text-dim">${((c.k + c.a) / Math.max(1, c.d)).toFixed(1)} KDA</span>
+              </div>
             `).join('')}
-          </tbody>
-        </table>
-      </div>
-    `;
+          </div>
 
-    document.getElementById('importEnemiesFromMatchBtn')?.addEventListener('click', () => {
-      if (enemies.length === 5) {
-        const roles = ['TOP', 'JGL', 'MID', 'ADC', 'SUP'];
-        state.enemyComp = enemies.map((e, i) => ({
-          role: e.position || roles[i],
-          name: e.champion.name,
-          ddKey: e.champion.ddKey,
-          id: e.champion.id,
-          icon: e.champion.icon
-        }));
-        switchTab('optimizer');
-        renderOptimizerTab();
+          <div style="text-align:center;">
+            <div style="font-size:0.68rem; font-weight:800; color:var(--text-muted);">KDA MEDIO</div>
+            <div class="mono" style="font-size:1.25rem; font-weight:900; color:#fff;">${fKda}</div>
+            <div class="mono" style="font-size:0.71rem; color:var(--text-muted);">${fKills.toFixed(1)} / <span style="color:var(--crimson);">${fDeaths.toFixed(1)}</span> / ${fAssists.toFixed(1)}</div>
+          </div>
+
+          <div style="text-align:center;">
+            <div style="font-size:0.68rem; font-weight:800; color:var(--text-muted);">AI-SCORE MEDIO (0-100+)</div>
+            <div class="mono" style="font-size:1.25rem; font-weight:900; color:${scoreToneColor(null, false, fAvgScore)};">${fAvgScore}<span style="font-size:0.75rem;color:var(--text-dim);"> avg</span></div>
+            <div style="display:flex; gap:4px; justify-content:center; margin-top:2px;">
+              <span class="badge badge-gold mono">👑 MVP ×${fMvp}</span>
+              <span class="badge mono" style="border-color:#c084fc;color:#e9d5ff;">ACE ×${fAce}</span>
+            </div>
+          </div>
+        </div>
+
+        ${b.teamFateSummary?.games ? `
+          <div class="dpm-fate-summary-card">
+            <div style="display:flex; align-items:center; gap:10px;">
+              ${getWeatherFateSvg(b.teamFateSummary.overallFate.key, 30)}
+              <div>
+                <div style="font-size:0.7rem; font-weight:800; color:var(--text-muted); letter-spacing:0.05em;">
+                  SUERTE DE EQUIPOS (FATE · ${b.teamFateSummary.games} PARTIDAS)
+                </div>
+                <div style="font-size:0.86rem; font-weight:900; color:${b.teamFateSummary.overallFate.color};">
+                  ${esc(b.teamFateSummary.overallFate.weatherLabel)} — ${esc(b.teamFateSummary.overallFate.teamLabel)}
+                </div>
+                <div style="font-size:0.72rem; color:var(--text-muted);">${esc(b.teamFateSummary.summaryText)}</div>
+              </div>
+            </div>
+            <div class="dpm-fate-weather-strip">
+              <div class="dpm-fate-stat-chip mono" title="Sol brillante: Equipo muy bueno">${getWeatherFateSvg('sun', 14)} ${b.teamFateSummary.counts.sun}</div>
+              <div class="dpm-fate-stat-chip mono" title="Nublado con sol: Equipo bueno">${getWeatherFateSvg('partly_sunny', 14)} ${b.teamFateSummary.counts.partly_sunny}</div>
+              <div class="dpm-fate-stat-chip mono" title="Nublado: Equipo equilibrado">${getWeatherFateSvg('cloudy', 14)} ${b.teamFateSummary.counts.cloudy}</div>
+              <div class="dpm-fate-stat-chip mono" title="Lluvia: Equipo malo">${getWeatherFateSvg('rain', 14)} ${b.teamFateSummary.counts.rain}</div>
+              <div class="dpm-fate-stat-chip mono" title="Tormenta: Equipo muy malo">${getWeatherFateSvg('storm', 14)} ${b.teamFateSummary.counts.storm}</div>
+              <span class="badge mono" title="Tu media vs media de tus compañeros">
+                Tú <strong style="color:${scoreToneColor(null, false, b.teamFateSummary.myAvgScore)};">${b.teamFateSummary.myAvgScore}</strong> vs Team <strong>${b.teamFateSummary.teammateAvgScore}</strong>
+              </span>
+            </div>
+          </div>
+        ` : ''}
+
+        <div class="dpm-toolbar">
+          <div class="dpm-mode-pills" id="dpmModePills">
+            ${modeTabs.map((t) => {
+              const cnt = countQueue(t.key);
+              if (t.key !== 'ALL' && cnt === 0 && !['solo', 'flex', 'normal', 'aram', 'mayhem'].includes(t.key)) return '';
+              return `<button class="dpm-mode-pill ${state.dpmQueueFilter === t.key ? 'active' : ''}" data-q="${t.key}">${esc(t.label)} <span class="mono" style="opacity:0.75;">(${cnt})</span></button>`;
+            }).join('')}
+          </div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:0.68rem; color:var(--text-muted);">
+            <span><span class="dpm-legend-dot" style="background:#f59e0b;"></span> 75-100+</span>
+            <span><span class="dpm-legend-dot" style="background:#34d399;"></span> 50-74</span>
+            <span><span class="dpm-legend-dot" style="background:#f87171;"></span> 25-49</span>
+            <span><span class="dpm-legend-dot" style="background:#94a3b8;"></span> &lt;25</span>
+            ${state.dpmChampFilter !== 'ALL' ? `
+              <button id="dpmClearChampBtn" class="btn btn-xs" style="border-color:var(--neon-red); color:#fff;">Filtro: ${esc(state.dpmChampFilter)} ✕</button>
+            ` : ''}
+          </div>
+        </div>
+
+        ${dayGroups.length ? dayGroups.map((grp) => {
+          const gWins = grp.items.filter((m) => m.isWin || m.win).length;
+          const gLoss = grp.items.length - gWins;
+          const gAvg = (grp.items.reduce((a, m) => a + (m.carryScore || 50), 0) / grp.items.length).toFixed(1);
+          return `
+            <div class="dpm-day-group">
+              <div class="dpm-day-header">
+                <span class="dpm-day-date">${esc(grp.label)}</span>
+                <div class="dpm-day-badges">
+                  <span class="badge mono" style="border-color:var(--border-bright);">AI-Score: <strong>${gAvg}</strong></span>
+                  <span class="badge badge-emerald mono">${gWins} victorias</span>
+                  <span class="badge badge-crimson mono">${gLoss} derrotas</span>
+                </div>
+              </div>
+
+              ${grp.items.map((m) => {
+                const isExpanded = Boolean(state.dpmExpandedMatchIds[m.id]);
+                const isMvpCard = m.rankBadge === 'MVP';
+                const itemsPadded = [...(m.items || []).slice(0, 6)];
+                while (itemsPadded.length < 6) itemsPadded.push(null);
+                if (m.trinket) itemsPadded.push(m.trinket);
+                else itemsPadded.push((m.items || [])[6] || null);
+
+                const kpPct = m.killParticipation > 0 ? `${Math.round(m.killParticipation * 100)}% KP` : '— KP';
+                const tq = m.teamFate || m.teamQuality || { key: 'cloudy', weatherLabel: 'Nublado', fateTag: 'Fate Equilibrado', teamLabel: 'Equipo equilibrado', tone: 'mid' };
+                return `
+                  <div class="dpm-match-card ${m.isWin || m.win ? 'win' : 'lose'} ${isMvpCard ? 'is-mvp' : ''} ${isExpanded ? 'expanded' : ''}" data-match-id="${esc(m.id)}">
+                    <div class="dpm-match-row" data-toggle-match="${esc(m.id)}">
+                      <div class="dpm-meta-col">
+                        <span class="dpm-queue-tag">${esc(m.queueLabel || m.gameType)}</span>
+                        <span class="mono text-muted">${esc(m.durationFormatted)} · <span style="opacity:0.75;">${formatRelTimeEs(m.createdAt)}</span></span>
+                        <span style="font-weight:800; color:${m.isWin || m.win ? 'var(--cyan)' : 'var(--neon-red)'};">${m.isWin || m.win ? 'VICTORIA' : 'DERROTA'}</span>
+                      </div>
+
+                      <div class="dpm-champ-col">
+                        <img class="dpm-champ-img" src="${esc(m.champion?.icon || '')}" onerror="this.onerror=null;this.src='${esc(m.champion?.fallbackIcon || '')}';" alt="${esc(m.champion?.name || '')}" />
+                        <span class="dpm-champ-lvl mono">${m.champion?.level || 18}</span>
+                      </div>
+
+                      <div class="dpm-kda-col">
+                        <div class="dpm-kda-numbers mono">${m.kills} / <span style="color:var(--neon-red);">${m.deaths}</span> / ${m.assists}</div>
+                        ${m.largestMultiKillLabel ? `<span class="dpm-multikill-pill">${esc(m.largestMultiKillLabel)}</span>` : ''}
+                        <span class="dpm-fate-pill ${esc(tq.tone || 'mid')}" title="${esc(tq.weatherLabel)} · ${esc(tq.teamLabel)}">
+                          ${getWeatherFateSvg(tq.key || 'cloudy', 13)}
+                          <span>${esc(tq.fateTag || tq.label)}</span>
+                        </span>
+                      </div>
+
+                      <div class="dpm-substats-col mono">
+                        <strong style="color:${Number(m.kda) >= 4 ? '#f59e0b' : Number(m.kda) >= 2.5 ? '#34d399' : '#e5e7eb'};">${m.kda} KDA</strong>
+                        <span class="text-muted">${m.csPerMin} CS/m</span>
+                        <span class="text-muted">${kpPct}</span>
+                      </div>
+
+                      <div class="dpm-loadout-col">
+                        <div class="dpm-spells-runes">
+                          ${(m.spells || []).slice(0, 2).map((sp) => `<img src="${esc(sp?.icon || '')}" title="${esc(sp?.name || '')}" />`).join('')}
+                          ${m.keystone?.icon ? `<img src="${esc(m.keystone.icon)}" title="${esc(m.keystone.name || 'Runa')}" />` : '<span></span>'}
+                          ${m.subStyle?.icon ? `<img src="${esc(m.subStyle.icon)}" title="${esc(m.subStyle.name || '')}" />` : '<span></span>'}
+                        </div>
+                        <div class="dpm-items-grid">
+                          ${itemsPadded.map((it, idx) => it
+                            ? `<div class="dpm-item-slot" style="${idx === 6 ? 'border-color:rgba(245,158,11,0.45);' : ''}"><img src="${esc(it.icon)}" title="${esc(it.name)}" onerror="this.style.opacity='0.2'" /></div>`
+                            : `<div class="dpm-item-slot"></div>`
+                          ).join('')}
+                        </div>
+                      </div>
+
+                      <div class="dpm-vs-col">
+                        ${m.directOpponent
+                          ? (m.directOpponent.riotId
+                            ? `<div class="dpm-vs-clickable" data-open-profile="${esc(m.directOpponent.riotId)}" title="Ver perfil de ${esc(m.directOpponent.riotId)}"><span style="font-weight:800;color:var(--text-dim);">vs</span><img src="${esc(m.directOpponent.icon)}" /></div>`
+                            : `<span style="font-weight:800;color:var(--text-dim);">vs</span><img src="${esc(m.directOpponent.icon)}" title="Vs ${esc(m.directOpponent.name)}" />`)
+                          : `<span class="badge mono" style="font-size:0.62rem;">${esc(m.role || m.position || 'FLEX')}</span>`
+                        }
+                      </div>
+
+                      <div class="dpm-score-col">
+                        ${renderScoreRingSvg(m.carryScore, m.rankBadge, m.ringTone, 50)}
+                      </div>
+
+                      <div class="dpm-expand-chevron">▼</div>
+                    </div>
+
+                    ${isExpanded ? `<div class="dpm-drawer" id="dpmDrawer_${esc(m.id)}">Cargando jugadores...</div>` : ''}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `;
+        }).join('') : `<div class="panel-card text-muted">No hay partidas registradas para este filtro.</div>`}
+
+        ${b.nextMatchesCursor && b.summonerInternalId ? `
+          <div style="display:flex; justify-content:center; padding:8px 0;">
+            <button id="dpmLoadMoreBtn" class="btn btn-primary">➕ Cargar 20 partidas más (total actual: ${allMatches.length})</button>
+          </div>
+        ` : ''}
+      </div>
+    </div>
+  `;
+
+  drawLpSparklineCanvas();
+
+  // Bind events inside DPM Profile
+  document.getElementById('dpmBackHomeBtn')?.addEventListener('click', () => openSummonerProfile(state.homeRiotId, state.homeRegion));
+  document.getElementById('dpmSyncBtn')?.addEventListener('click', () => loadSummonerData(true));
+  document.getElementById('dpmGoKpiBtn')?.addEventListener('click', () => switchTab('kpi'));
+  document.getElementById('dpmPredictGeminiBtn')?.addEventListener('click', () => {
+    const p = b.aiRankPrediction;
+    switchTab('coach');
+    document.getElementById('coachProtocolSelect').value = 'kpi';
+    toggleMatchupFields();
+    sendCoachQuery({
+      protocol: 'kpi',
+      champion: 'yasuo',
+      message: `Mi predicción IA actual proyecta pasar de ${p?.currentRank?.label} a ${p?.predictedRank?.label} en ~35 partidas (AI-Score medio: ${p?.avgAiScore}, Fate equipos: ${b.teamFateSummary?.overallFate?.weatherLabel}). Dame el plan táctico exacto para acelerar la subida a Diamante.`,
+    });
+  });
+  document.getElementById('dpmLoadMoreBtn')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Cargando +20 partidas...';
+    try {
+      const reg = String(s.region || 'euw').toLowerCase();
+      const url = `/api/summoner-more-matches?region=${encodeURIComponent(reg)}&summonerId=${encodeURIComponent(b.summonerInternalId)}&riotId=${encodeURIComponent(`${s.gameName}#${s.tagLine}`)}&puuid=${encodeURIComponent(s.puuid || '')}&endedAt=${encodeURIComponent(b.nextMatchesCursor)}`;
+      const res = await fetch(url).then((r) => r.json());
+      if (Array.isArray(res?.matches) && res.matches.length) {
+        const seen = new Set((b.recentMatches || []).map((x) => String(x.id)));
+        for (const nm of res.matches) {
+          if (!seen.has(String(nm.id))) b.recentMatches.push(nm);
+        }
+        b.nextMatchesCursor = res.nextCursor || null;
+        renderDpmProfileTab();
+      } else {
+        b.nextMatchesCursor = null;
+        renderDpmProfileTab();
+      }
+    } catch {
+      btn.disabled = false;
+      btn.textContent = 'Reintentar cargar más';
+    }
+  });
+  document.getElementById('dpmFlexToggleRow')?.addEventListener('click', () => {
+    state.dpmFlexExpanded = !state.dpmFlexExpanded;
+    document.getElementById('dpmFlexExpandBox')?.classList.toggle('open', state.dpmFlexExpanded);
+  });
+  document.getElementById('dpmClearChampBtn')?.addEventListener('click', () => {
+    state.dpmChampFilter = 'ALL';
+    renderDpmProfileTab();
+  });
+  document.querySelectorAll('#dpmModePills .dpm-mode-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.dpmQueueFilter = btn.dataset.q;
+      renderDpmProfileTab();
+    });
+  });
+  document.querySelectorAll('#dpmSidePoolTabs .dpm-mini-qbtn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.dpmSidePoolMode = btn.dataset.sp;
+      renderDpmProfileTab();
+    });
+  });
+  root.querySelectorAll('[data-filter-champ]').forEach((row) => {
+    row.addEventListener('click', () => {
+      const cName = row.dataset.filterChamp;
+      state.dpmChampFilter = state.dpmChampFilter === cName ? 'ALL' : cName;
+      renderDpmProfileTab();
+    });
+  });
+  root.querySelectorAll('[data-open-profile]').forEach((el) => {
+    el.addEventListener('mouseenter', () => prefetchSummonerProfile(el.dataset.openProfile, s.region));
+    el.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openSummonerProfile(el.dataset.openProfile, s.region);
+    });
+  });
+  root.querySelectorAll('[data-toggle-match]').forEach((row) => {
+    row.addEventListener('click', () => {
+      const id = row.dataset.toggleMatch;
+      state.dpmExpandedMatchIds[id] = !state.dpmExpandedMatchIds[id];
+      renderDpmProfileTab();
+      if (state.dpmExpandedMatchIds[id]) {
+        const matchObj = allMatches.find((x) => String(x.id) === String(id));
+        if (matchObj) populateDpmMatchDrawer(matchObj);
       }
     });
-  } catch (err) {
-    box.innerHTML = `<div style="font-size: 0.76rem; color: var(--crimson);">No se pudo expandir el detalle: ${esc(err.message)}</div>`;
+  });
+
+  // Repopulate any already expanded drawers
+  for (const id of Object.keys(state.dpmExpandedMatchIds)) {
+    if (state.dpmExpandedMatchIds[id]) {
+      const matchObj = allMatches.find((x) => String(x.id) === String(id));
+      if (matchObj) populateDpmMatchDrawer(matchObj);
+    }
   }
+}
+
+function getObjSvgIcon(kind, color) {
+  if (kind === 'baron') return `<svg width="13" height="13" viewBox="0 0 16 16" fill="${color}"><path d="M8 1l3 4 4-1-2 5 2 5-4-1-3 2-3-2-4 1 2-5-2-5 4 1z"/></svg>`;
+  if (kind === 'dragon') return `<svg width="13" height="13" viewBox="0 0 16 16" fill="${color}"><path d="M13 3L9 5 8 2 5 6 2 5l2 5-1 4 5-2 5 2-1-4 2-5z"/></svg>`;
+  if (kind === 'herald') return `<svg width="13" height="13" viewBox="0 0 16 16" fill="${color}"><circle cx="8" cy="8" r="5"/><circle cx="8" cy="8" r="2" fill="#08080c"/></svg>`;
+  if (kind === 'grub') return `<svg width="13" height="13" viewBox="0 0 16 16" fill="${color}"><ellipse cx="8" cy="8" rx="6" ry="4"/></svg>`;
+  return `<svg width="13" height="13" viewBox="0 0 16 16" fill="${color}"><path d="M4 2h8v3l-1 1v6l2 2H3l2-2V6L4 5V2z"/></svg>`;
+}
+
+async function populateDpmMatchDrawer(match) {
+  const drawer = document.getElementById(`dpmDrawer_${match.id}`);
+  if (!drawer) return;
+
+  const riotId = document.getElementById('riotIdInput').value.trim() || 'MAVA#NKP';
+  const currentRegion = document.getElementById('regionSelect')?.value || 'euw';
+  let detailObj = state.dpmMatchDetailCache[match.id];
+  let participants = match.participants || detailObj?.participants;
+  if (!detailObj || !detailObj.teams || !participants) {
+    if (match.source !== 'LCU') {
+      try {
+        const url = `/api/match-detail?gameId=${encodeURIComponent(match.id)}&createdAt=${encodeURIComponent(match.createdAt)}&region=${encodeURIComponent(currentRegion)}&riotId=${encodeURIComponent(riotId)}`;
+        const det = await fetch(url).then((r) => r.json());
+        if (det?.participants?.length) {
+          state.dpmMatchDetailCache[match.id] = det;
+          detailObj = det;
+          participants = det.participants;
+        }
+      } catch { /* fallback below */ }
+    }
+  }
+
+  if (!participants || !participants.length) {
+    drawer.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+        <span class="text-muted" style="font-size:0.75rem;">Daño total: <strong class="mono">${Number(match.damage || 0).toLocaleString('es-ES')}</strong> · Oro: <strong class="mono">${Number(match.gold || 0).toLocaleString('es-ES')}</strong> · Control Wards: <strong class="mono">${match.controlWards || 0}</strong></span>
+        <button class="btn btn-primary btn-xs drawer-gemini-btn">🧠 Diagnosticar esta partida con Gemini</button>
+      </div>
+    `;
+    drawer.querySelector('.drawer-gemini-btn')?.addEventListener('click', () => sendMatchToCoach(match));
+    return;
+  }
+
+  const maxDamage = Math.max(1, ...participants.map((p) => Number(p.damage || 0)));
+  const bluePlayers = participants.filter((p) => p.teamKey === 'BLUE');
+  const redPlayers = participants.filter((p) => p.teamKey !== 'BLUE');
+  const teamsMeta = detailObj?.teams || match.teams || [];
+  const blueMeta = teamsMeta.find((t) => t.key === 'BLUE') || {
+    key: 'BLUE', sideLabel: 'Lado azul', isWin: Boolean(bluePlayers[0]?.win), objectives: {},
+  };
+  const redMeta = teamsMeta.find((t) => t.key !== 'BLUE') || {
+    key: 'RED', sideLabel: 'Lado rojo', isWin: Boolean(redPlayers[0]?.win), objectives: {},
+  };
+
+  const myTeamKey = participants.find((p) => p.isTarget)?.teamKey || 'BLUE';
+  const enemies = participants.filter((p) => p.teamKey !== myTeamKey);
+
+  const renderTeamBlock = (teamMeta, players, showActions) => {
+    const isWin = teamMeta.isWin;
+    const obj = teamMeta.objectives || {};
+    const accent = isWin ? '#38bdf8' : '#ff385c';
+    return `
+      <div class="dpm-team-block">
+        <div class="dpm-team-head ${isWin ? 'win' : 'lose'}">
+          <div class="dpm-team-title-row">
+            <div>
+              <strong style="font-size:0.86rem; color:${accent};">${isWin ? 'Victoria' : 'Derrota'}</strong>
+              <span class="text-muted" style="font-size:0.75rem; margin-left:4px;">(${esc(teamMeta.sideLabel)})</span>
+            </div>
+            <div class="dpm-obj-row mono">
+              <span class="dpm-obj-chip" title="Barón Nashor">${obj.barons || 0} ${getObjSvgIcon('baron', accent)}</span>
+              <span class="dpm-obj-chip" title="Dragones">${obj.dragons || 0} ${getObjSvgIcon('dragon', accent)}</span>
+              <span class="dpm-obj-chip" title="Heraldo">${obj.heralds || 0} ${getObjSvgIcon('herald', accent)}</span>
+              <span class="dpm-obj-chip" title="Vacuolarvas">${obj.grubs || 0} ${getObjSvgIcon('grub', accent)}</span>
+              <span class="dpm-obj-chip" title="Torres">${obj.towers || 0} ${getObjSvgIcon('tower', accent)}</span>
+            </div>
+          </div>
+          ${showActions ? `
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button class="btn btn-xs drawer-copy-btn">🔗 Copiar link/resumen</button>
+              <button class="btn btn-xs drawer-gemini-btn">🧠 Auditar IA</button>
+              ${enemies.length === 5 ? `<button class="btn btn-gold btn-xs drawer-5v5-btn">⚔️ Enviar 5 Rivales a 5v5</button>` : ''}
+            </div>
+          ` : ''}
+        </div>
+        <div class="dpm-sb-rows">
+          ${players.map((p) => {
+            const pScore = p.carryScore ?? Math.round((p.opScore || 5) * 10);
+            const isMvpP = p.rankBadge === 'MVP';
+            const scoreCol = scoreToneColor(p.ringTone, isMvpP, pScore);
+            const placeCls = p.rankBadge === 'MVP' ? 'mvp' : p.rankBadge === 'ACE' ? 'ace' : 'ord';
+            const paddedItems = [...(p.items || []).slice(0, 6)];
+            while (paddedItems.length < 6) paddedItems.push(null);
+            // 4x2 grid: top row [item0, item1, item2, trinket], bottom row [item3, item4, item5, null]
+            const grid8 = [paddedItems[0], paddedItems[1], paddedItems[2], p.trinket || null, paddedItems[3], paddedItems[4], paddedItems[5], null];
+            const isSup = p.position === 'SUP';
+            const kpPct = `${Math.round((p.killParticipation || 0) * 100)}%`;
+            const dmgPct = Math.max(4, Math.min(100, Math.round((Number(p.damage || 0) / maxDamage) * 100)));
+            const dmgK = `${(Number(p.damage || 0) / 1000).toFixed(1)}K`;
+            const canOpen = Boolean(p.riotId && String(p.riotId).includes('#'));
+
+            return `
+              <div class="dpm-sb-row ${p.isTarget ? 'is-me' : ''}">
+                <div><span class="dpm-place-pill ${placeCls} mono">${esc(p.rankBadge || '—')}</span></div>
+
+                <div class="dpm-sb-champ">
+                  <img src="${esc(p.champion?.icon || '')}" onerror="this.onerror=null;this.src='${esc(p.champion?.fallbackIcon || '')}';" alt="${esc(p.champion?.name || '')}" />
+                  <span class="dpm-sb-lvl mono">${p.champion?.level || 18}</span>
+                </div>
+
+                <div class="dpm-sb-player">
+                  ${canOpen
+                    ? `<button class="dpm-profile-link" data-open-profile="${esc(p.riotId)}" data-hint-tier="${esc(p.tierLabel || '')}" data-hint-icon="${esc(p.champion?.icon || '')}" title="Abrir perfil completo de ${esc(p.riotId)}">${esc(p.gameName || p.riotId)}</button>`
+                    : `<div style="font-weight:800; color:#f3f4f6;">${esc(p.gameName || p.riotId)}</div>`
+                  }
+                  <div class="dpm-sb-tier" data-sb-tier-slot="${esc(p.riotId || '')}" style="color:${p.tierColor || '#9ca3af'};">
+                    ${p.tierImage ? `<img src="${esc(p.tierImage)}" alt="" />` : ''}
+                    <span>${esc(p.tierLabel || p.tier || 'UNRANKED')}</span>
+                  </div>
+                </div>
+
+                <div class="dpm-sb-spells">
+                  ${(p.spells || []).slice(0, 2).map((sp) => `<img src="${esc(sp?.icon || '')}" title="${esc(sp?.name || '')}" />`).join('')}
+                  ${p.keystone?.icon ? `<img src="${esc(p.keystone.icon)}" title="${esc(p.keystone.name || 'Runa')}" />` : '<span></span>'}
+                  ${p.subStyle?.icon ? `<img src="${esc(p.subStyle.icon)}" title="${esc(p.subStyle.name || '')}" />` : '<span></span>'}
+                </div>
+
+                <div class="dpm-sb-items">
+                  ${grid8.map((it, idx) => it
+                    ? `<div class="dpm-sb-item ${idx === 3 ? 'trinket' : ''}"><img src="${esc(it.icon)}" title="${esc(it.name)}" onerror="this.style.opacity='0.2'" /></div>`
+                    : `<div class="dpm-sb-item"></div>`
+                  ).join('')}
+                </div>
+
+                <div class="dpm-sb-kda mono">
+                  ${p.kills} / <span style="color:var(--neon-red);">${p.deaths}</span> / ${p.assists}
+                </div>
+
+                <div class="dpm-sb-kpcs">
+                  <div>
+                    <div class="mono" style="font-weight:800;">${kpPct}</div>
+                    <div style="font-size:0.62rem; color:var(--text-muted);">KP</div>
+                  </div>
+                  <div>
+                    <div class="mono" style="font-weight:800; color:${isSup ? '#c084fc' : '#f3f4f6'};">${isSup ? (p.visionPerMin ?? '0.0') : (p.csPerMin ?? '0.0')}</div>
+                    <div style="font-size:0.62rem; color:var(--text-muted);">${isSup ? 'vision' : 'CS/min'}</div>
+                  </div>
+                </div>
+
+                <div class="dpm-sb-dmg-col">
+                  <div class="dpm-sb-dmg-bar">
+                    <div class="dpm-sb-dmg-fill ${isWin ? '' : 'lose'}" style="width:${dmgPct}%;"></div>
+                  </div>
+                  <div class="mono" style="font-size:0.69rem;">
+                    <strong>${dmgK}</strong> <span style="color:var(--text-muted);">(${p.damagePerMin || 0} /m)</span>
+                  </div>
+                </div>
+
+                <div class="dpm-sb-score mono ${isMvpP ? 'mvp-text-rainbow' : ''}" style="${isMvpP ? '' : `color:${scoreCol};`}">${pScore}</div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  };
+
+  drawer.innerHTML = `
+    <div class="dpm-sb-wrap">
+      ${renderTeamBlock(blueMeta, bluePlayers, true)}
+      ${renderTeamBlock(redMeta, redPlayers, false)}
+    </div>
+  `;
+
+  drawer.querySelectorAll('[data-open-profile]').forEach((btn) => {
+    btn.addEventListener('mouseenter', () => prefetchSummonerProfile(btn.dataset.openProfile, currentRegion));
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openSummonerProfile(btn.dataset.openProfile, currentRegion, {
+        tierLabel: btn.dataset.hintTier || '',
+        icon: btn.dataset.hintIcon || '',
+      });
+    });
+  });
+
+  // Stage 2: Enrich individual SoloQ tiers in background without delaying scoreboard open
+  if (match.source !== 'LCU' && detailObj && detailObj.tiersComplete === false) {
+    const url2 = `/api/match-detail?gameId=${encodeURIComponent(match.id)}&createdAt=${encodeURIComponent(match.createdAt)}&region=${encodeURIComponent(currentRegion)}&riotId=${encodeURIComponent(riotId)}&tiers=1`;
+    fetch(url2)
+      .then((r) => r.json())
+      .then((fullDet) => {
+        if (!fullDet?.participants?.length) return;
+        state.dpmMatchDetailCache[match.id] = fullDet;
+        const activeDrawer = document.getElementById(`dpmDrawer_${match.id}`);
+        if (!activeDrawer) return;
+        for (const fp of fullDet.participants) {
+          const slot = activeDrawer.querySelector(`[data-sb-tier-slot="${CSS.escape(fp.riotId || '')}"]`);
+          if (slot && fp.tierLabel) {
+            slot.style.color = fp.tierColor || '#9ca3af';
+            slot.innerHTML = `${fp.tierImage ? `<img src="${esc(fp.tierImage)}" alt="" />` : ''}<span>${esc(fp.tierLabel)}</span>`;
+          }
+        }
+      })
+      .catch(() => {});
+  }
+
+  drawer.querySelector('.drawer-copy-btn')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    const summary = `${match.queueLabel || 'LoL'} · ${match.champion?.name} (${match.kills}/${match.deaths}/${match.assists}, Score ${match.carryScore}/100) · https://www.op.gg/summoners/${currentRegion}/${encodeURIComponent((document.getElementById('riotIdInput')?.value || 'MAVA#NKP').replace('#', '-'))}`;
+    try {
+      await navigator.clipboard.writeText(summary);
+      btn.textContent = '✔ Copiado';
+      setTimeout(() => { btn.textContent = '🔗 Copiar link/resumen'; }, 1500);
+    } catch { /* ignore */ }
+  });
+
+  drawer.querySelector('.drawer-gemini-btn')?.addEventListener('click', () => sendMatchToCoach(match));
+  drawer.querySelector('.drawer-5v5-btn')?.addEventListener('click', () => {
+    const roles = ['TOP', 'JGL', 'MID', 'ADC', 'SUP'];
+    state.enemyComp = enemies.map((e, i) => ({
+      role: e.position || roles[i],
+      name: e.champion.name,
+      ddKey: e.champion.ddKey,
+      id: e.champion.id,
+      icon: e.champion.icon,
+    }));
+    switchTab('optimizer');
+    renderOptimizerTab();
+  });
+}
+
+function sendMatchToCoach(m) {
+  switchTab('coach');
+  document.getElementById('coachProtocolSelect').value = 'kpi';
+  toggleMatchupFields();
+  sendCoachQuery({
+    protocol: 'kpi',
+    champion: ['yasuo', 'yone', 'akali'].includes((m.champion?.name || '').toLowerCase()) ? m.champion.name.toLowerCase() : 'yasuo',
+    message: `Audita esta partida (${m.queueLabel || m.gameType}) con ${m.champion?.name}: ${m.isWin ? 'VICTORIA' : 'DERROTA'} en ${m.durationFormatted}, Carry Score ${m.carryScore}/100 (${m.rankBadge}), KDA ${m.kills}/${m.deaths}/${m.assists}, ${m.csPerMin} CS/min, objetos [${(m.items || []).map((i) => i.name).join(', ')}].`,
+    matchContext: m,
+  });
+}
+
+// ==================== TAB 1B: KPI SKILL CONSTELLATION ====================
+function initKpiTab() {
+  if (state.summonerBundle) {
+    loadAndRenderKpiAnalysis();
+  }
+}
+
+async function loadAndRenderKpiAnalysis() {
+  const root = document.getElementById('kpiConstellationRoot');
+  if (!root) return;
+  const riotId = document.getElementById('riotIdInput')?.value?.trim() || 'MAVA#NKP';
+  const region = document.getElementById('regionSelect')?.value || 'euw';
+  const f = state.kpiFilters;
+
+  try {
+    const url = `/api/kpi-analysis?riotId=${encodeURIComponent(riotId)}&region=${encodeURIComponent(region)}&champion=${encodeURIComponent(f.champion)}&role=${encodeURIComponent(f.role)}&targetElo=${encodeURIComponent(f.targetElo)}`;
+    const data = await fetch(url).then((r) => r.json());
+    if (data.error) throw new Error(data.error);
+    state.kpiAnalysis = data;
+    renderKpiConstellationTab();
+  } catch (err) {
+    root.innerHTML = `<div class="panel-card" style="color:var(--crimson);">Error cargando analizador KPI: ${esc(err.message)}</div>`;
+  }
+}
+
+function renderKpiSvgConstellation(analysis) {
+  const cats = analysis.categories || [];
+  if (!cats.length) return '';
+  const w = 560;
+  const h = 390;
+  const cx = 280;
+  const cy = 195;
+  const radius = 128;
+
+  // Compute radial coordinates for each of the 8 categories
+  const nodes = cats.map((c, idx) => {
+    const angle = (-Math.PI / 2) + (idx / cats.length) * Math.PI * 2;
+    const x = cx + Math.cos(angle) * radius;
+    const y = cy + Math.sin(angle) * radius;
+    const subs = (c.submetrics || []).map((sub, sIdx) => {
+      const subAngle = angle + (sIdx - 1.5) * 0.32;
+      const sr = 42;
+      return {
+        ...sub,
+        sx: x + Math.cos(subAngle) * sr,
+        sy: y + Math.sin(subAngle) * sr,
+      };
+    });
+    return { ...c, angle, x, y, subs };
+  });
+
+  const paths = nodes.map((n) => {
+    const ctrlX = (cx + n.x) / 2 + (n.y - cy) * 0.14;
+    const ctrlY = (cy + n.y) / 2 - (n.x - cx) * 0.14;
+    return `
+      <path d="M ${cx} ${cy} Q ${ctrlX.toFixed(1)} ${ctrlY.toFixed(1)} ${n.x.toFixed(1)} ${n.y.toFixed(1)}"
+        fill="none" stroke="${n.color}" stroke-opacity="0.48" stroke-width="2" />
+      ${n.subs.map((s) => `
+        <line x1="${n.x.toFixed(1)}" y1="${n.y.toFixed(1)}" x2="${s.sx.toFixed(1)}" y2="${s.sy.toFixed(1)}"
+          stroke="${n.color}" stroke-opacity="0.32" stroke-width="1.2" />
+      `).join('')}
+    `;
+  }).join('');
+
+  const subCircles = nodes.flatMap((n) => n.subs.map((s) => {
+    const dotCol = s.status === 'strong' ? '#34d399' : s.status === 'weak' ? '#ff385c' : n.color;
+    return `
+      <g class="kpi-node-group" data-cat-jump="${esc(n.id)}">
+        <title>${esc(n.label)} · ${esc(s.label)}: ${esc(s.valueText)} (Obj: ${esc(s.targetText)} · Score ${s.score}/100)</title>
+        <circle cx="${s.sx.toFixed(1)}" cy="${s.sy.toFixed(1)}" r="10.5" fill="#09090e" stroke="${dotCol}" stroke-width="1.6" />
+        <text x="${s.sx.toFixed(1)}" y="${(s.sy + 3.2).toFixed(1)}" text-anchor="middle" fill="#f3f4f6" font-size="8" font-weight="800" font-family="JetBrains Mono, monospace">${s.score}</text>
+      </g>
+    `;
+  })).join('');
+
+  const catHubs = nodes.map((n) => `
+    <g class="kpi-node-group" data-cat-jump="${esc(n.id)}">
+      <title>${esc(n.label)}: ${n.score}/100 — Haz clic para ver sus 4 métricas</title>
+      <rect x="${(n.x - 19).toFixed(1)}" y="${(n.y - 19).toFixed(1)}" width="38" height="38" rx="10"
+        fill="#0b0b12" stroke="${n.color}" stroke-width="2.2" />
+      <text x="${n.x.toFixed(1)}" y="${(n.y - 1).toFixed(1)}" text-anchor="middle" font-size="13">${n.icon}</text>
+      <text x="${n.x.toFixed(1)}" y="${(n.y + 13).toFixed(1)}" text-anchor="middle" fill="${n.color}" font-size="10" font-weight="900" font-family="JetBrains Mono, monospace">${n.score}</text>
+    </g>
+  `).join('');
+
+  return `
+    <svg class="kpi-constellation-svg" viewBox="0 0 ${w} ${h}">
+      <circle cx="${cx}" cy="${cy}" r="145" fill="none" stroke="rgba(255,30,66,0.08)" stroke-dasharray="4 5" />
+      <circle cx="${cx}" cy="${cy}" r="88" fill="none" stroke="rgba(255,255,255,0.05)" />
+      ${paths}
+      ${subCircles}
+      ${catHubs}
+      <g>
+        <rect x="${cx - 34}" y="${cy - 34}" width="68" height="68" rx="15" fill="#0d0d13" stroke="#ff1e42" stroke-width="2.4" />
+        <text x="${cx}" y="${cy + 5}" text-anchor="middle" fill="#ffffff" font-size="22" font-weight="900" font-family="JetBrains Mono, monospace">${analysis.overallScore}</text>
+        <text x="${cx}" y="${cy + 21}" text-anchor="middle" fill="#9ca3af" font-size="8" font-weight="800" letter-spacing="1">OVERALL</text>
+      </g>
+    </svg>
+  `;
+}
+
+function renderKpiConstellationTab() {
+  const root = document.getElementById('kpiConstellationRoot');
+  const d = state.kpiAnalysis;
+  if (!root || !d) return;
+
+  const f = state.kpiFilters;
+  const rc = d.roleCounts || {};
+  const roles = [
+    { key: 'ALL', label: `🌐 General (${rc.ALL ?? d.games ?? 0})`, count: rc.ALL ?? d.games ?? 0 },
+    { key: 'TOP', label: `TOP (${rc.TOP ?? 0})`, count: rc.TOP ?? 0 },
+    { key: 'JGL', label: `JGL (${rc.JGL ?? 0})`, count: rc.JGL ?? 0 },
+    { key: 'MID', label: `MID (${rc.MID ?? 0})`, count: rc.MID ?? 0 },
+    { key: 'ADC', label: `ADC (${rc.ADC ?? 0})`, count: rc.ADC ?? 0 },
+    { key: 'SUP', label: `SUP (${rc.SUP ?? 0})`, count: rc.SUP ?? 0 },
+  ];
+  const currentRiotId = `${d.summoner?.gameName || 'MAVA'}#${d.summoner?.tagLine || 'NKP'}`;
+  const isHomeProfile = currentRiotId.toLowerCase() === state.homeRiotId.toLowerCase();
+  const champs = d.availableChampions || state.summonerBundle?.allChampionsList || [];
+  const activeAvatar = f.champion !== 'ALL'
+    ? (champs.find((c) => c.name.toLowerCase() === f.champion.toLowerCase())?.icon || d.summoner?.profileIcon)
+    : d.summoner?.profileIcon;
+
+  const eloColor = f.targetElo === 'MASTER' ? '#a855f7' : f.targetElo === 'DIAMOND' ? '#38bdf8' : '#34d399';
+  const improveId = d.skillToImprove?.id;
+  const cats = d.categories || [];
+  const subTabs = [{ id: 'overview', label: '✦ OVERVIEW' }, ...cats.map((c) => ({ id: c.id, label: `${c.icon} ${c.label}` }))];
+
+  let bodyHtml = '';
+  if (!d.hasData) {
+    bodyHtml = `
+      <div class="panel-card" style="padding:22px; text-align:center; border-color:rgba(255,30,66,0.35);">
+        <div style="font-size:1.05rem; font-weight:900; color:#fff; margin-bottom:6px;">
+          0 partidas encontradas en ${esc(f.role === 'ALL' ? 'este perfil' : f.role)} ${f.champion !== 'ALL' ? `con ${esc(f.champion)}` : ''}
+        </div>
+        <div class="text-muted" style="font-size:0.8rem; margin-bottom:12px;">
+          Tus KPIs son 100% reales de tu perfil (${esc(currentRiotId)}): no se muestran estadísticas inventadas ni mezcladas de otras líneas.
+        </div>
+        <button id="kpiResetToGeneralBtn" class="btn btn-primary btn-xs">Volver a 🌐 General</button>
+      </div>
+    `;
+  } else if (f.activeSubTab === 'overview') {
+    const regularCats = cats.filter((c) => c.id !== improveId);
+    const orderedCards = [...regularCats, ...(d.skillToImprove ? [d.skillToImprove] : [])];
+
+    bodyHtml = `
+      <div class="kpi-overview-grid">
+        <div class="kpi-cards-2col">
+          ${orderedCards.map((c) => {
+            const isWorst = c.id === improveId;
+            const ringTone = c.score >= 72 ? 'cyan' : c.score >= 50 ? 'amber' : 'crimson';
+            return `
+              <div class="kpi-cat-card ${isWorst ? 'improve-focus' : ''}" data-cat-jump="${esc(c.id)}">
+                <div class="kpi-cat-head">
+                  <span>${c.icon} ${esc(c.label)}</span>
+                  ${isWorst ? `<span class="kpi-improve-pill">SKILL TO IMPROVE</span>` : ''}
+                </div>
+                <div class="kpi-cat-body">
+                  <div class="kpi-vs-badges">
+                    <img src="${esc(activeAvatar || '')}" alt="Player" />
+                    <span>vs</span>
+                    <span class="mono" style="color:${eloColor}; font-weight:900;">${esc(d.targetEloLabel)}</span>
+                  </div>
+                  ${renderScoreRingSvg(c.score, '', ringTone, 54)}
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+
+        <div class="kpi-constellation-panel">
+          <div style="width:100%; display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+            <span style="font-size:0.72rem; font-weight:800; color:var(--text-muted); letter-spacing:0.06em;">CONSTELACIÓN DE RENDIMIENTO (${esc(f.champion === 'ALL' ? 'PERFIL GLOBAL' : f.champion.toUpperCase())} · ${esc(f.role === 'ALL' ? 'TODAS LAS LÍNEAS' : f.role)})</span>
+            <span class="badge mono" style="border-color:var(--neon-red); color:#ff6b81;">Haz clic en cualquier nodo</span>
+          </div>
+          ${renderKpiSvgConstellation(d)}
+        </div>
+      </div>
+    `;
+  } else {
+    const activeCat = cats.find((c) => c.id === f.activeSubTab) || cats[0];
+    const ringTone = activeCat.score >= 72 ? 'cyan' : activeCat.score >= 50 ? 'amber' : 'crimson';
+    bodyHtml = `
+      <div class="panel-card" style="display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap; border-color:rgba(255,30,66,0.35);">
+        <div style="display:flex; align-items:center; gap:12px;">
+          ${renderScoreRingSvg(activeCat.score, '', ringTone, 64)}
+          <div>
+            <div style="font-size:1.1rem; font-weight:900;">${activeCat.icon} ${esc(activeCat.label)}</div>
+            <div style="font-size:0.78rem; color:var(--text-muted);">Comparativa directa contra benchmark <strong>${esc(d.targetEloLabel)}</strong> en ${d.games} partidas</div>
+          </div>
+        </div>
+        <button class="btn btn-xs" id="kpiBackOverviewBtn">← Volver al Overview</button>
+      </div>
+
+      <div class="kpi-drill-grid">
+        ${(activeCat.submetrics || []).map((s) => {
+          const barColor = s.status === 'strong' ? 'var(--emerald)' : s.status === 'weak' ? 'var(--neon-red)' : 'var(--gold)';
+          return `
+            <div class="kpi-submetric-card">
+              <div style="display:flex; justify-content:space-between; align-items:baseline;">
+                <strong style="font-size:0.8rem;">${esc(s.label)}</strong>
+                <span class="mono" style="font-weight:900; color:${barColor};">${s.score}/100</span>
+              </div>
+              <div class="kpi-submetric-bar">
+                <div class="kpi-submetric-fill" style="width:${s.score}%; background:${barColor};"></div>
+              </div>
+              <div class="mono" style="display:flex; justify-content:space-between; font-size:0.73rem;">
+                <span>Actual: <strong style="color:#fff;">${esc(s.valueText)}</strong></span>
+                <span class="text-muted">Meta ${esc(d.targetEloLabel)}: ${esc(s.targetText)}</span>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
+  root.innerHTML = `
+    <div class="kpi-topbar">
+      <div class="kpi-role-bar" id="kpiRoleBar">
+        ${roles.map((r) => `<button class="kpi-role-btn ${f.role === r.key ? 'active' : ''} ${r.count === 0 && r.key !== 'ALL' ? 'empty' : ''}" data-kpi-role="${r.key}">${esc(r.label)}</button>`).join('')}
+      </div>
+
+      <div class="kpi-filter-controls">
+        ${!isHomeProfile ? `<button id="kpiBackHomeBtn" class="btn btn-primary btn-xs">⬅ Volver a ${esc(state.homeRiotId)}</button>` : ''}
+        <div class="mono" style="font-size:0.76rem; padding:4px 10px; background:#07070a; border:1px solid var(--border); border-radius:7px;">
+          <strong>${d.games}</strong> Partidas (${d.sampleSource === 'recent_role_matches' ? 'Historial rol' : 'Season Ranked'}) · <strong style="color:${d.winRate >= 50 ? 'var(--emerald)' : 'var(--crimson)'};">${d.winRate}%</strong> WR · <strong>${d.kda}</strong> KDA
+        </div>
+        <select id="kpiChampSelect" class="input-dark" style="min-width:155px;">
+          <option value="ALL">Todos los Campeones</option>
+          ${champs.map((c) => `<option value="${esc(c.name)}" ${f.champion.toLowerCase() === c.name.toLowerCase() ? 'selected' : ''}>${esc(c.name)} (${c.games}G)</option>`).join('')}
+        </select>
+        <select id="kpiEloSelect" class="input-dark">
+          <option value="EMERALD" ${f.targetElo === 'EMERALD' ? 'selected' : ''}>VS ESMERALDA</option>
+          <option value="DIAMOND" ${f.targetElo === 'DIAMOND' ? 'selected' : ''}>VS DIAMANTE</option>
+          <option value="MASTER" ${f.targetElo === 'MASTER' ? 'selected' : ''}>VS MASTER+</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="kpi-subtabs" id="kpiSubTabsBar">
+      ${subTabs.map((t) => `<button class="kpi-subtab ${f.activeSubTab === t.id ? 'active' : ''}" data-kpi-sub="${esc(t.id)}">${esc(t.label)}</button>`).join('')}
+    </div>
+
+    ${bodyHtml}
+
+    <div class="kpi-insights-grid">
+      <div class="kpi-insight-card green">
+        <div style="font-size:0.78rem; font-weight:900; color:var(--emerald);">✔ PUNTOS FUERTES</div>
+        <div class="kpi-insight-list">
+          ${(d.strengths || []).map((st) => `
+            <div class="kpi-insight-item">
+              <div style="display:flex; justify-content:space-between; gap:6px;">
+                <strong style="color:#d1fae5;">${esc(st.title)}</strong>
+                <span class="mono" style="color:var(--emerald); font-weight:800;">${st.score}</span>
+              </div>
+              <div class="text-muted" style="font-size:0.71rem; margin-top:2px;">${esc(st.detail)}</div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="kpi-insight-card red">
+        <div style="font-size:0.78rem; font-weight:900; color:#ff4d6d;">✖ PUNTOS FLOJOS</div>
+        <div class="kpi-insight-list">
+          ${(d.weaknesses || []).map((wk) => `
+            <div class="kpi-insight-item">
+              <div style="display:flex; justify-content:space-between; gap:6px;">
+                <strong style="color:#fecdd3;">${esc(wk.title)}</strong>
+                <span class="mono" style="color:var(--neon-red); font-weight:800;">${wk.score}</span>
+              </div>
+              <div class="text-muted" style="font-size:0.71rem; margin-top:2px;">${esc(wk.detail)}</div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="kpi-insight-card gold">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span style="font-size:0.78rem; font-weight:900; color:var(--gold);">🎯 QUÉ MEJORAR</span>
+          <button id="kpiAskGeminiBtn" class="btn btn-primary btn-xs">🧠 Plan Coach IA</button>
+        </div>
+        <div class="kpi-insight-list">
+          ${(d.improvementPlan || []).map((tip, i) => `
+            <div class="kpi-insight-item">
+              <strong style="color:var(--gold);">#${i + 1}</strong> ${esc(tip)}
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    </div>
+  `;
+
+  // Bind KPI tab controls
+  document.getElementById('kpiBackHomeBtn')?.addEventListener('click', () => openSummonerProfile(state.homeRiotId, state.homeRegion));
+  document.getElementById('kpiResetToGeneralBtn')?.addEventListener('click', () => {
+    state.kpiFilters.role = 'ALL';
+    state.kpiFilters.champion = 'ALL';
+    loadAndRenderKpiAnalysis();
+  });
+  root.querySelectorAll('[data-kpi-role]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.kpiFilters.role = btn.dataset.kpiRole;
+      loadAndRenderKpiAnalysis();
+    });
+  });
+  document.getElementById('kpiChampSelect')?.addEventListener('change', (e) => {
+    state.kpiFilters.champion = e.target.value;
+    loadAndRenderKpiAnalysis();
+  });
+  document.getElementById('kpiEloSelect')?.addEventListener('change', (e) => {
+    state.kpiFilters.targetElo = e.target.value;
+    loadAndRenderKpiAnalysis();
+  });
+  root.querySelectorAll('[data-kpi-sub]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.kpiFilters.activeSubTab = btn.dataset.kpiSub;
+      renderKpiConstellationTab();
+    });
+  });
+  root.querySelectorAll('[data-cat-jump]').forEach((el) => {
+    el.addEventListener('click', () => {
+      state.kpiFilters.activeSubTab = el.dataset.catJump;
+      renderKpiConstellationTab();
+    });
+  });
+  document.getElementById('kpiBackOverviewBtn')?.addEventListener('click', () => {
+    state.kpiFilters.activeSubTab = 'overview';
+    renderKpiConstellationTab();
+  });
+  document.getElementById('kpiAskGeminiBtn')?.addEventListener('click', () => {
+    switchTab('coach');
+    document.getElementById('coachProtocolSelect').value = 'kpi';
+    toggleMatchupFields();
+    sendCoachQuery({
+      protocol: 'kpi',
+      champion: f.champion !== 'ALL' ? f.champion.toLowerCase() : 'yasuo',
+      message: `Analiza mi constelación KPI (Overall ${d.overallScore}/100 vs ${d.targetEloLabel}, filtro Campeón: ${f.champion}, Línea: ${f.role}). Mis puntos flojos son: ${(d.weaknesses || []).map((w) => `${w.title} (${w.detail})`).join('; ')}. Dame 3 objetivos concretos para mi próxima sesión.`,
+    });
+  });
 }
 
 // ==================== TAB 2: MATHEMATICAL BUILDS HD ====================
@@ -1339,8 +2705,10 @@ function switchTab(tabId) {
   } else if (tabId === 'overlays') {
     refreshOverlaysPreview();
   }
-  if (tabId === 'kpis' && state.summonerBundle?.recentMatches?.length) {
-    setTimeout(() => drawMatchTimeline(state.summonerBundle.recentMatches[state.selectedTimelineMatchIdx] || state.summonerBundle.recentMatches[0]), 30);
+  if (tabId === 'kpis') {
+    setTimeout(() => drawLpSparklineCanvas(), 30);
+  } else if (tabId === 'kpi') {
+    loadAndRenderKpiAnalysis();
   }
 }
 
@@ -1357,6 +2725,257 @@ function bindGlobalEvents() {
   document.getElementById('syncOpggBtn').addEventListener('click', () => loadSummonerData(true));
   document.getElementById('riotIdInput').addEventListener('keydown', e => {
     if (e.key === 'Enter') loadSummonerData(true);
+  });
+
+  // OP.GG-style top search bar + live PLAYERS autocomplete in Perfil tab
+  const dpmForm = document.getElementById('dpmSearchForm');
+  const dpmInp = document.getElementById('dpmSearchInput');
+  const dpmReg = document.getElementById('dpmSearchRegion');
+  const dpmClear = document.getElementById('dpmSearchClearBtn');
+  const dpmDropdown = document.getElementById('dpmSearchDropdown');
+
+  let acDebounceTimer = null;
+  let acAbort = null;
+  let acItems = [];
+  let acActiveIdx = -1;
+  let acLoading = false;
+
+  const closeAcDropdown = () => {
+    if (dpmDropdown) dpmDropdown.hidden = true;
+    acActiveIdx = -1;
+  };
+
+  const getLocalSearchCandidates = (qRaw) => {
+    const qLow = String(qRaw || '').trim().toLowerCase();
+    if (!qLow) return [];
+    const seen = new Set();
+    const out = [];
+    const pushItem = (riotId, region, icon, extra = {}) => {
+      if (!riotId || !riotId.includes('#')) return;
+      const [gn, tl] = riotId.split('#');
+      if (!gn.toLowerCase().includes(qLow) && !riotId.toLowerCase().includes(qLow)) return;
+      const regUp = String(region || 'EUW').toUpperCase();
+      const key = `${riotId.toLowerCase()}:${regUp}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({
+        gameName: gn,
+        tagLine: tl,
+        riotId,
+        region: regUp,
+        profileIcon: icon || 'https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon29.jpg',
+        level: extra.level || null,
+        tierLabel: extra.tierLabel || null,
+        tierImage: extra.tierImage || null,
+        tierColor: extra.tierColor || '#94a3b8',
+        lp: extra.lp ?? null,
+      });
+    };
+
+    const sCur = state.summonerBundle?.summoner;
+    if (sCur?.gameName) {
+      pushItem(`${sCur.gameName}#${sCur.tagLine}`, sCur.region, sCur.profileIcon, {
+        level: sCur.level,
+        tierLabel: sCur.soloQueue ? `${sCur.soloQueue.tierEs || sCur.soloQueue.tier} ${sCur.soloQueue.division || ''}`.trim() : null,
+        tierImage: sCur.soloQueue?.tierImage || null,
+        tierColor: sCur.soloQueue?.tierColor || null,
+        lp: sCur.soloQueue?.lp ?? null,
+      });
+    }
+    for (const rp of state.recentProfiles || []) {
+      pushItem(rp.riotId, rp.region, rp.icon);
+    }
+    for (const m of state.summonerBundle?.recentMatches || []) {
+      for (const p of m.participants || []) {
+        pushItem(p.riotId, sCur?.region || 'EUW', null, { tierLabel: p.tierLabel, tierImage: p.tierImage, tierColor: p.tierColor });
+      }
+    }
+    return out.slice(0, 5);
+  };
+
+  const renderAcDropdown = () => {
+    if (!dpmDropdown) return;
+    const q = (dpmInp?.value || '').trim();
+    if (!q) {
+      closeAcDropdown();
+      return;
+    }
+    if (!acItems.length && !acLoading) {
+      dpmDropdown.innerHTML = `
+        <div class="dpm-ac-header"><span>PLAYERS</span></div>
+        <div class="dpm-ac-empty">Sin coincidencias rápidas para «${esc(q)}» — pulsa Enter para buscar directamente en OP.GG</div>
+      `;
+      dpmDropdown.hidden = false;
+      return;
+    }
+    dpmDropdown.innerHTML = `
+      <div class="dpm-ac-header">
+        <span>PLAYERS</span>
+        <span>${acLoading ? 'Buscando en OP.GG...' : `${acItems.length} resultados`}</span>
+      </div>
+      ${acItems.map((it, idx) => `
+        <div class="dpm-ac-row ${idx === acActiveIdx ? 'active' : ''}" data-ac-idx="${idx}">
+          <div class="dpm-ac-left">
+            <img class="dpm-ac-avatar" src="${esc(it.profileIcon || 'https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon29.jpg')}" onerror="this.onerror=null;this.src='https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon29.jpg';" alt="" />
+            <div class="dpm-ac-names">
+              <div class="dpm-ac-top">
+                <span class="dpm-ac-gamename">${esc(it.gameName)}</span>
+                <span class="dpm-ac-reg-pill mono">${esc(it.region)}</span>
+              </div>
+              <span class="dpm-ac-tag mono">#${esc(it.tagLine)}</span>
+            </div>
+          </div>
+          <div class="dpm-ac-right mono">
+            ${it.tierImage ? `<img src="${esc(it.tierImage)}" alt="" />` : ''}
+            ${it.tierLabel ? `<span style="color:${it.tierColor || '#cbd5e1'};">${esc(it.tierLabel)}${it.lp != null ? ` · ${it.lp} LP` : ''}</span>` : (it.level ? `<span>Nv.${it.level}</span>` : '')}
+          </div>
+        </div>
+      `).join('')}
+    `;
+    dpmDropdown.hidden = false;
+
+    dpmDropdown.querySelectorAll('.dpm-ac-row').forEach((row) => {
+      const idx = Number(row.dataset.acIdx);
+      const item = acItems[idx];
+      if (!item) return;
+      row.addEventListener('mouseenter', () => {
+        acActiveIdx = idx;
+        dpmDropdown.querySelectorAll('.dpm-ac-row').forEach((r, i) => r.classList.toggle('active', i === idx));
+        prefetchSummonerProfile(item.riotId, String(item.region || 'euw').toLowerCase());
+      });
+      row.addEventListener('mousedown', (ev) => {
+        ev.preventDefault();
+        closeAcDropdown();
+        openSummonerProfile(item.riotId, String(item.region || dpmReg?.value || 'euw').toLowerCase(), {
+          icon: item.profileIcon,
+          tierLabel: item.tierLabel || '',
+        });
+      });
+    });
+  };
+
+  const triggerAutocompleteSearch = () => {
+    const q = (dpmInp?.value || '').trim();
+    if (!q) {
+      acItems = [];
+      closeAcDropdown();
+      return;
+    }
+    const local = getLocalSearchCandidates(q);
+    if (local.length) {
+      acItems = local;
+      acActiveIdx = -1;
+      acLoading = true;
+      renderAcDropdown();
+    } else {
+      acLoading = true;
+      renderAcDropdown();
+    }
+
+    clearTimeout(acDebounceTimer);
+    acDebounceTimer = setTimeout(async () => {
+      if (acAbort) acAbort.abort();
+      acAbort = new AbortController();
+      const regVal = dpmReg?.value || 'euw';
+      try {
+        const res = await fetch(
+          `/api/summoner-search?q=${encodeURIComponent(q)}&region=${encodeURIComponent(regVal)}`,
+          { signal: acAbort.signal }
+        ).then((r) => r.json());
+        const remote = Array.isArray(res?.results) ? res.results : [];
+        const merged = new Map();
+        for (const r of remote) {
+          merged.set(`${r.riotId}:${r.region}`.toLowerCase(), r);
+        }
+        for (const l of local) {
+          const k = `${l.riotId}:${l.region}`.toLowerCase();
+          if (!merged.has(k)) merged.set(k, l);
+        }
+        acItems = Array.from(merged.values()).slice(0, 10);
+        acLoading = false;
+        if (document.activeElement === dpmInp) {
+          renderAcDropdown();
+        }
+      } catch (err) {
+        if (err?.name !== 'AbortError') {
+          acLoading = false;
+          if (document.activeElement === dpmInp) renderAcDropdown();
+        }
+      }
+    }, 150);
+  };
+
+  if (dpmInp && dpmClear) {
+    dpmInp.addEventListener('input', () => {
+      dpmClear.hidden = !dpmInp.value.trim();
+      triggerAutocompleteSearch();
+    });
+    dpmInp.addEventListener('focus', () => {
+      if (dpmInp.value.trim()) triggerAutocompleteSearch();
+    });
+    dpmInp.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeAcDropdown();
+        return;
+      }
+      if (!dpmDropdown?.hidden && acItems.length) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          acActiveIdx = (acActiveIdx + 1) % acItems.length;
+          renderAcDropdown();
+          const activeRow = dpmDropdown.querySelector(`.dpm-ac-row[data-ac-idx="${acActiveIdx}"]`);
+          activeRow?.scrollIntoView({ block: 'nearest' });
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          acActiveIdx = acActiveIdx <= 0 ? acItems.length - 1 : acActiveIdx - 1;
+          renderAcDropdown();
+          const activeRow = dpmDropdown.querySelector(`.dpm-ac-row[data-ac-idx="${acActiveIdx}"]`);
+          activeRow?.scrollIntoView({ block: 'nearest' });
+          return;
+        }
+        if (e.key === 'Enter' && acActiveIdx >= 0 && acItems[acActiveIdx]) {
+          e.preventDefault();
+          const chosen = acItems[acActiveIdx];
+          closeAcDropdown();
+          openSummonerProfile(chosen.riotId, String(chosen.region || 'euw').toLowerCase(), {
+            icon: chosen.profileIcon,
+            tierLabel: chosen.tierLabel || '',
+          });
+          return;
+        }
+      }
+    });
+    dpmClear.addEventListener('click', () => {
+      dpmInp.value = '';
+      dpmClear.hidden = true;
+      closeAcDropdown();
+      dpmInp.focus();
+    });
+    document.addEventListener('click', (ev) => {
+      if (!ev.target.closest?.('.dpm-search-shell')) {
+        closeAcDropdown();
+      }
+    });
+  }
+  dpmReg?.addEventListener('change', () => {
+    if (dpmInp?.value.trim() && document.activeElement === dpmInp) {
+      triggerAutocompleteSearch();
+    }
+  });
+  dpmForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    closeAcDropdown();
+    const selReg = dpmReg?.value === 'all' ? 'euw' : (dpmReg?.value || 'euw');
+    const parsed = parseOpggSearchInput(dpmInp?.value || '', selReg);
+    if (dpmInp) dpmInp.value = parsed.riotId;
+    if (dpmReg && dpmReg.value !== 'all') dpmReg.value = parsed.region;
+    openSummonerProfile(parsed.riotId, parsed.region);
+  });
+  document.getElementById('dpmQuickHomeBtn')?.addEventListener('click', () => {
+    closeAcDropdown();
+    openSummonerProfile(state.homeRiotId, state.homeRegion);
   });
 
   // First back range
@@ -1451,9 +3070,9 @@ function bindGlobalEvents() {
     });
   });
 
-  // CSV Audit button
-  document.getElementById('runCsvAuditBtn').addEventListener('click', () => {
-    const txt = document.getElementById('csvAuditInput').value.trim();
+  // CSV Audit button (legacy optional guard)
+  document.getElementById('runCsvAuditBtn')?.addEventListener('click', () => {
+    const txt = document.getElementById('csvAuditInput')?.value?.trim() || '';
     switchTab('coach');
     document.getElementById('coachProtocolSelect').value = 'kpi';
     toggleMatchupFields();

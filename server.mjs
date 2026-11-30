@@ -3,7 +3,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { getSummonerBundle, getMatchDetail, getChampionMeta, getDDragonCatalog } from './src/opggClient.mjs';
+import { getSummonerBundle, getMatchDetail, getChampionMeta, getDDragonCatalog, loadMoreSummonerMatches, searchSummonersAutocomplete } from './src/opggClient.mjs';
 import { ITEMS_DB, CHAMPIONS_MATH, TACTICAL_PLAYBOOK, ENEMY_ARCHETYPES } from './src/lolMathData.mjs';
 import { getCoachConfig, setCoachConfig, askGeminiCoach } from './src/geminiCoach.mjs';
 import { getLiveClientSnapshot, getOverlayLiveContext, readLolHudConfig, importBuildToLolClient, importRunesToLolClient, applySummonerSpellsInChampSelect } from './src/lcuBridge.mjs';
@@ -22,6 +22,7 @@ import {
   buildSimulatedLoadingScout,
   getLatestLobbyScout
 } from './src/loadingScoutEngine.mjs';
+import { computeKpiConstellation } from './src/profileKpiEngine.mjs';
 
 const overlayStateTracker = {
   lastGameTimeSec: 0,
@@ -133,17 +134,60 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, bundle);
     }
 
+    // API: Live OP.GG Summoner Autocomplete (for search bar dropdown)
+    if (req.method === 'GET' && pathname === '/api/summoner-search') {
+      const q = (url.searchParams.get('q') || '').trim();
+      const region = url.searchParams.get('region') || 'euw';
+      if (q.length < 1) {
+        return sendJson(res, 200, { results: [] });
+      }
+      const results = await searchSummonersAutocomplete(q, region);
+      return sendJson(res, 200, { results });
+    }
+
+    // API: Paginate 20 older matches for a summoner
+    if (req.method === 'GET' && pathname === '/api/summoner-more-matches') {
+      const region = url.searchParams.get('region') || 'euw';
+      const summonerId = url.searchParams.get('summonerId') || '';
+      const riotId = url.searchParams.get('riotId') || 'MAVA#NKP';
+      const puuid = url.searchParams.get('puuid') || '';
+      const endedAt = url.searchParams.get('endedAt') || '';
+      if (!summonerId || !endedAt) {
+        return sendJson(res, 400, { error: 'Faltan summonerId o endedAt' });
+      }
+      const more = await loadMoreSummonerMatches({ region, summonerId, riotId, puuid, endedAt });
+      return sendJson(res, 200, more);
+    }
+
+    // API: 8-Category KPI Skill Constellation Analysis (General / Champion / Role vs Target Elo)
+    if (req.method === 'GET' && pathname === '/api/kpi-analysis') {
+      const riotId = url.searchParams.get('riotId') || 'MAVA#NKP';
+      const region = url.searchParams.get('region') || 'euw';
+      const champion = url.searchParams.get('champion') || 'ALL';
+      const role = url.searchParams.get('role') || 'ALL';
+      const targetElo = url.searchParams.get('targetElo') || 'EMERALD';
+      const { gameName, tagLine } = parseRiotId(riotId);
+      const bundle = await getSummonerBundle(gameName, tagLine, region, false);
+      const analysis = computeKpiConstellation(bundle, { champion, role, targetElo });
+      return sendJson(res, 200, {
+        ...analysis,
+        summoner: bundle.summoner,
+        availableChampions: bundle.allChampionsList || [],
+      });
+    }
+
     // API: Live OP.GG 10-Player Match Detail
     if (req.method === 'GET' && pathname === '/api/match-detail') {
       const gameId = url.searchParams.get('gameId');
       const createdAt = url.searchParams.get('createdAt');
       const region = url.searchParams.get('region') || 'euw';
       const riotId = url.searchParams.get('riotId') || 'MAVA#NKP';
+      const includeTiers = url.searchParams.get('tiers') === '1';
       if (!gameId || !createdAt) {
         return sendJson(res, 400, { error: 'Faltan gameId o createdAt' });
       }
       const { gameName, tagLine } = parseRiotId(riotId);
-      const detail = await getMatchDetail(gameId, createdAt, region, gameName, tagLine);
+      const detail = await getMatchDetail(gameId, createdAt, region, gameName, tagLine, { includeTiers });
       return sendJson(res, 200, detail);
     }
 

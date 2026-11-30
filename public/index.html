@@ -42,9 +42,13 @@
             <span class="tab-ico">🔴</span>
             <span class="tab-lbl">En Vivo</span>
           </button>
-          <button class="tab-btn" data-tab="kpis" title="Perfil & KPIs OP.GG">
+          <button class="tab-btn" data-tab="kpis" title="Perfil DPM.LOL (Todas las Colas + Score 0-100)">
             <span class="tab-ico">📊</span>
             <span class="tab-lbl">Perfil</span>
+          </button>
+          <button class="tab-btn" data-tab="kpi" title="Analizador KPI & Constelación de Habilidad">
+            <span class="tab-ico">📈</span>
+            <span class="tab-lbl">KPI</span>
           </button>
           <button class="tab-btn" data-tab="builds" title="Builds Matemáticas HD">
             <span class="tab-ico">🧮</span>
@@ -153,62 +157,48 @@
           </div>
         </section>
 
-        <!-- TAB 1: KPIS & AUDITORÍA OP.GG -->
+        <!-- TAB 1: PERFIL DPM.LOL (SOLO / FLEX / NORMAL / ARAM / MAYHEM / ARENA + SCORE 0-100) -->
         <section id="tab-kpis" class="tab-panel">
-          <section id="summonerBanner" class="summoner-banner">
-            <div class="summoner-id-box">
-              <div class="text-muted">Conectando en tiempo real con OP.GG (MAVA#NKP · EUW)...</div>
-            </div>
-          </section>
-          <div class="panel-card">
-        <div class="section-head">
-          <div>
-            <div class="section-title">Auditoría Cuantitativa del Champion Pool Principal (Yasuo · Akali · Yone)</div>
-            <div class="section-sub">Diagnóstico automático extraído de tus partidas clasificatorias reales en OP.GG: Fase de líneas, Conversión de Tempo, Fugas de Riesgo y Objetivos Numéricos</div>
-          </div>
-          <div id="corePoolSummaryBadge"></div>
-        </div>
-        <div id="corePoolCards" class="grid-3"></div>
-      </div>
-
-      <div class="grid-2">
-        <!-- HISTORIAL RECIENTE OP.GG + CURVA TEMPO -->
-        <div class="panel-card">
-          <div class="section-head">
-            <div>
-              <div class="section-title">Historial Clasificatorio en Vivo & Curva de Tempo (OP Score)</div>
-              <div class="section-sub">Pulsa «Ver 10 Jugadores» para telemetría completa o «Diagnosticar con Gemini» para auditoría táctica</div>
-            </div>
-          </div>
-          <div id="recentMatchesList"></div>
-        </div>
-
-        <!-- PANEL DERECHO: TELEMETRÍA MINUTO A MINUTO + AUDITOR CSV -->
-        <div>
-          <div class="panel-card">
-            <div class="section-head">
-              <div>
-                <div class="section-title" id="timelineChartTitle">Curva de Rendimiento Minuto a Minuto (OP Score Timeline)</div>
-                <div class="section-sub">Detecta exactamente en qué minuto conviertes ventaja o entregas shutdowns</div>
+          <div class="dpm-search-shell">
+            <form id="dpmSearchForm" class="dpm-search-bar" autocomplete="off">
+              <select id="dpmSearchRegion" class="dpm-region-select" title="Región del servidor">
+                <option value="euw">EUW</option>
+                <option value="all">GLOBAL</option>
+                <option value="na">NA</option>
+                <option value="kr">KR</option>
+                <option value="eune">EUNE</option>
+                <option value="lan">LAN</option>
+                <option value="las">LAS</option>
+                <option value="br">BR</option>
+                <option value="jp">JP</option>
+                <option value="tr">TR</option>
+                <option value="oce">OCE</option>
+              </select>
+              <div class="dpm-search-input-wrap">
+                <span class="dpm-search-ico">🔍</span>
+                <input id="dpmSearchInput" class="dpm-search-input" type="text" placeholder="Buscar invocador (ej: mava, Faker#KR1 o pega link de OP.GG)..." />
+                <button type="button" id="dpmSearchClearBtn" class="dpm-search-clear" title="Limpiar búsqueda" hidden>✕</button>
+                <div id="dpmSearchDropdown" class="dpm-autocomplete-menu" hidden></div>
               </div>
-            </div>
-            <canvas id="matchTimelineCanvas" height="205" style="width: 100%; display: block;"></canvas>
-            <div id="matchDetailContainer" style="margin-top: 0.9rem;"></div>
+              <button type="submit" id="dpmSearchSubmitBtn" class="btn btn-primary dpm-search-btn">Buscar Perfil</button>
+              <button type="button" id="dpmQuickHomeBtn" class="btn dpm-home-btn" hidden>🏠 Mi Perfil</button>
+            </form>
+            <div id="dpmRecentProfilesBar" class="dpm-recent-bar"></div>
           </div>
 
-          <div class="panel-card">
-            <div class="section-head">
-              <div>
-                <div class="section-title">Importador de Bloque de Partidas / CSV / Jugada</div>
-                <div class="section-sub">Pega estadísticas extra (GD@14, XPD@14, CSV o descripción de una muerte/jugada) para diagnóstico directo en Protocolo 2</div>
-              </div>
+          <div id="dpmProfileRoot" class="dpm-profile-shell">
+            <div class="dpm-hero-bar">
+              <div class="text-muted">Conectando perfil multi-modo con OP.GG & Cliente LoL (MAVA#NKP · EUW)...</div>
             </div>
-            <textarea id="csvAuditInput" rows="3" class="input-dark" style="width: 100%; margin-bottom: 0.65rem;" placeholder="Ej: Yasuo vs Syndra D3 · Min 14: +12 CS, +450 GD@14, 2 placas, pero morí en 16:20 empujando bot T2 sin TP..."></textarea>
-            <button id="runCsvAuditBtn" class="btn btn-primary">Diagnosticar Fuga con Coach Gemini →</button>
           </div>
-        </div>
-      </div>
-    </section>
+        </section>
+
+        <!-- TAB 1B: ANALIZADOR KPI (CONSTELACIÓN 8 CATEGORÍAS · GENERAL / CAMPEÓN / LÍNEA) -->
+        <section id="tab-kpi" class="tab-panel">
+          <div id="kpiConstellationRoot">
+            <div class="panel-card text-muted">Cargando analizador KPI de constelación...</div>
+          </div>
+        </section>
 
     <!-- TAB 2: BUILDS MATEMÁTICAS HD (LOLMATH 26.23) -->
     <section id="tab-builds" class="tab-panel">

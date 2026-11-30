@@ -7,6 +7,16 @@ import https from 'node:https';
 import crypto from 'node:crypto';
 import { resolveChampImages } from './opggClient.mjs';
 import { CANONICAL_ROLES, getChampionRoleRates, predictTeamRoles } from './rolePredictor.mjs';
+import {
+  classifyMatchQueue,
+  classifyTeamFate,
+  classifyTeamQuality,
+  computeCarryScore0To100,
+  isExcludedCustomOrPracticeMatch,
+  normalizeRoleCode,
+  ordinalRank,
+  scoreToTone,
+} from './profileKpiEngine.mjs';
 
 const POSSIBLE_LOL_DIRS = [
   process.env.LOL_INSTALL_DIR,
@@ -799,4 +809,423 @@ export async function applySummonerSpellsInChampSelect(spell1Id, spell2Id) {
     spell2Id: Number(spell2Id)
   });
   return { ok: true, spell1Id, spell2Id };
+}
+
+const LCU_HISTORY_CACHE_DIR = path.resolve(process.cwd(), '.cache', 'lcu-history');
+
+function resolveLcuItemObj(itemId, catalog, mayhemItemsById = {}) {
+  const id = Number(itemId || 0);
+  if (!id) return null;
+  const mayhemItem = mayhemItemsById[id] || mayhemItemsById[String(id)];
+  if (mayhemItem) {
+    return {
+      id,
+      name: mayhemItem.name || `Item ${id}`,
+      icon: mayhemItem.icon || `https://ddragon.leagueoflegends.com/cdn/16.23.1/img/item/${id}.png`,
+    };
+  }
+  const ddItem = catalog?.items?.[id] || catalog?.items?.[String(id)];
+  if (ddItem) {
+    return {
+      id,
+      name: ddItem.name || `Item ${id}`,
+      icon: ddItem.icon || `https://ddragon.leagueoflegends.com/cdn/16.23.1/img/item/${id}.png`,
+    };
+  }
+  return {
+    id,
+    name: `Item ${id}`,
+    icon: `https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/assets/items/icons2d/${id}.png`,
+  };
+}
+
+function resolveLcuSpellObj(spellId, catalog) {
+  const id = Number(spellId || 0);
+  if (!id) return null;
+  const sp = catalog?.spells?.[id] || catalog?.spells?.[String(id)];
+  if (sp) {
+    return { id, name: sp.name, icon: sp.icon };
+  }
+  return {
+    id,
+    name: `Spell ${id}`,
+    icon: `https://ddragon.leagueoflegends.com/cdn/16.23.1/img/spell/SummonerFlash.png`,
+  };
+}
+
+function normalizeLcuGameRecord(game, targetPuuid, catalog, mayhemItemsById = {}) {
+  const parts = Array.isArray(game?.participants) ? game.participants : [];
+  const identities = Array.isArray(game?.participantIdentities) ? game.participantIdentities : [];
+  const idByPid = new Map();
+  for (const ident of identities) {
+    if (ident?.participantId != null) {
+      idByPid.set(Number(ident.participantId), ident.player || {});
+    }
+  }
+
+  let myPart = parts.find((p) => {
+    const player = idByPid.get(Number(p.participantId)) || {};
+    return (targetPuuid && (p.puuid === targetPuuid || player.puuid === targetPuuid));
+  }) || parts[0];
+
+  if (!myPart) return null;
+
+  const durationSeconds = Number(game.gameDuration || game.gameLength || 0);
+  if (isExcludedCustomOrPracticeMatch({
+    queueId: game.queueId,
+    gameType: game.gameType,
+    gameMode: game.gameMode,
+    durationSeconds,
+  })) {
+    return null;
+  }
+
+  const qInfo = classifyMatchQueue({
+    queueId: game.queueId,
+    gameType: game.gameType,
+    gameMode: game.gameMode,
+  });
+
+  const durationMin = Math.max(1, durationSeconds / 60);
+  const myTeamId = Number(myPart.teamId || 100);
+  const teamsArr = Array.isArray(game.teams) ? game.teams : [];
+  const myTeamObj = teamsArr.find((t) => Number(t.teamId) === myTeamId);
+
+  // Team total kills for KP%
+  const teamTotalKills = Math.max(
+    1,
+    parts.filter((p) => Number(p.teamId) === myTeamId).reduce((acc, p) => acc + Number(p.stats?.kills || 0), 0)
+  );
+  const enemyTeamKills = Math.max(
+    1,
+    parts.filter((p) => Number(p.teamId) !== myTeamId).reduce((acc, p) => acc + Number(p.stats?.kills || 0), 0)
+  );
+
+  // Score all participants if full game detail has >= 2 players
+  const scoredParticipants = parts.map((p) => {
+    const st = p.stats || {};
+    const player = idByPid.get(Number(p.participantId)) || {};
+    const k = Number(st.kills || 0);
+    const d = Number(st.deaths || 0);
+    const a = Number(st.assists || 0);
+    const cs = Number(st.totalMinionsKilled || 0) + Number(st.neutralMinionsKilled || 0);
+    const dmg = Number(st.totalDamageDealtToChampions || 0);
+    const gold = Number(st.goldEarned || 0);
+    const vis = Number(st.visionScore || 0);
+    const pTeamKills = Math.max(
+      1,
+      parts.filter((x) => Number(x.teamId) === Number(p.teamId)).reduce((acc, x) => acc + Number(x.stats?.kills || 0), 0)
+    );
+    const pKp = parts.length > 1 ? Math.min(1, (k + a) / pTeamKills) : 0;
+    const pWin = Boolean(st.win);
+    const role = normalizeRoleCode(p.timeline?.lane || st.lane || 'FLEX');
+    const cInfo = computeCarryScore0To100(
+      {
+        kills: k,
+        deaths: d,
+        assists: a,
+        cs,
+        damage: dmg,
+        gold,
+        visionScore: vis,
+        killParticipation: pKp,
+        turretDamage: Number(st.damageDealtToTurrets || 0),
+        objectiveDamage: Number(st.damageDealtToObjectives || 0),
+        win: pWin,
+        role,
+        queueKey: qInfo.queueKey,
+      },
+      { durationMin, win: pWin, role, queueKey: qInfo.queueKey }
+    );
+    const imgs = resolveChampImages(catalog, p.championId, '');
+    const items = [st.item0, st.item1, st.item2, st.item3, st.item4, st.item5]
+      .filter((id) => Number(id) > 0)
+      .map((id) => resolveLcuItemObj(id, catalog, mayhemItemsById))
+      .filter(Boolean);
+    const trinket = Number(st.item6 || 0) > 0 ? resolveLcuItemObj(st.item6, catalog, mayhemItemsById) : null;
+    const gn = player.gameName || player.summonerName || imgs.name;
+    const tl = player.tagLine || '';
+    const riotName = tl ? `${gn}#${tl}` : gn;
+
+    return {
+      participantId: p.participantId,
+      teamId: Number(p.teamId || 100),
+      teamKey: Number(p.teamId) === 100 ? 'BLUE' : 'RED',
+      isTarget: Number(p.participantId) === Number(myPart.participantId),
+      gameName: gn,
+      tagLine: tl,
+      riotId: riotName,
+      championId: p.championId,
+      champion: imgs.name,
+      ddKey: imgs.ddKey,
+      icon: imgs.icon,
+      level: Number(st.champLevel || 18),
+      role,
+      win: pWin,
+      kills: k,
+      deaths: d,
+      assists: a,
+      cs,
+      csPerMin: Number((cs / durationMin).toFixed(1)),
+      visionPerMin: Number((vis / durationMin).toFixed(1)),
+      gold,
+      damage: dmg,
+      damagePerMin: Math.round(dmg / durationMin),
+      damageTaken: Number(st.totalDamageTaken || 0),
+      turretDamage: Number(st.damageDealtToTurrets || 0),
+      visionScore: vis,
+      controlWards: Number(st.visionWardsBoughtInGame || 0),
+      killParticipation: pKp,
+      carryScore: cInfo.carryScore,
+      ringTone: cInfo.ringTone,
+      items,
+      trinket,
+      spells: [resolveLcuSpellObj(p.spell1Id, catalog), resolveLcuSpellObj(p.spell2Id, catalog)].filter(Boolean),
+      keystone: catalog?.runeById?.[st.perk0] || null,
+      subStyle: catalog?.runeById?.[st.perkSubStyle] || null,
+      perkPrimary: st.perk0 || 0,
+      perkSubStyle: st.perkSubStyle || 0,
+    };
+  });
+
+  // Assign rank badges: #1 on Winning team = MVP, #1 on Losing team = ACE, others ordinal
+  const ranked = [...scoredParticipants].sort((a, b) => b.carryScore - a.carryScore);
+  const lcuWinMvp = ranked.find((x) => x.win);
+  const lcuLoseAce = ranked.find((x) => !x.win);
+  ranked.forEach((p, idx) => {
+    p.rank = idx + 1;
+    if (lcuWinMvp && p === lcuWinMvp) {
+      p.rankBadge = 'MVP';
+      p.badgeTone = 'mvp';
+      p.ringTone = scoreToTone(p.carryScore, true);
+    } else if (lcuLoseAce && p === lcuLoseAce) {
+      p.rankBadge = 'ACE';
+      p.badgeTone = 'ace';
+      p.ringTone = scoreToTone(p.carryScore, false);
+    } else {
+      p.rankBadge = ordinalRank(idx + 1);
+      p.badgeTone = 'ord';
+      p.ringTone = scoreToTone(p.carryScore, false);
+    }
+  });
+
+  const targetScored = scoredParticipants.find((p) => p.isTarget) || scoredParticipants[0];
+  const mySt = myPart.stats || {};
+  const win = typeof mySt.win === 'boolean' ? mySt.win : (myTeamObj?.win === 'Win');
+  const myRole = normalizeRoleCode(myPart.timeline?.lane || myPart.timeline?.role || 'FLEX');
+
+  // Direct lane opponent if full participants exist
+  let directOpponent = null;
+  if (scoredParticipants.length >= 2) {
+    const enemies = scoredParticipants.filter((p) => p.teamId !== myTeamId);
+    directOpponent = enemies.find((e) => e.role === myRole && myRole !== 'FLEX') || enemies[0] || null;
+    if (directOpponent) {
+      directOpponent = {
+        name: directOpponent.champion,
+        icon: directOpponent.icon,
+        role: directOpponent.role,
+        riotId: directOpponent.riotId,
+      };
+    }
+  }
+
+  // Teammates average carryScore for Team Quality pill
+  const teammates = scoredParticipants.filter((p) => p.teamId === myTeamId && !p.isTarget);
+  const teammateAvgScore = teammates.length
+    ? teammates.reduce((acc, t) => acc + t.carryScore, 0) / teammates.length
+    : (win ? 62 : 41);
+  const teamQuality = classifyTeamQuality({
+    teamKillRatio: teamTotalKills / Math.max(1, teamTotalKills + enemyTeamKills),
+    teammateAvgScore,
+    win,
+  });
+
+  const kda = Number(((targetScored.kills + targetScored.assists) / Math.max(1, targetScored.deaths)).toFixed(2));
+  const createdIso = game.gameCreationDate || new Date(Number(game.gameCreation || Date.now())).toISOString();
+  const targetImgs = resolveChampImages(catalog, targetScored.championId, '');
+  const keystone = catalog?.runeById?.[targetScored.perkPrimary] || null;
+  const subStyle = catalog?.runeById?.[targetScored.perkSubStyle] || null;
+
+  return {
+    id: String(game.gameId),
+    source: 'LCU',
+    queueId: Number(game.queueId || 0),
+    queueKey: qInfo.queueKey,
+    queueLabel: qInfo.queueLabel,
+    createdAt: createdIso,
+    durationSec: durationSeconds,
+    durationSeconds,
+    durationFormatted: `${Math.floor(durationSeconds / 60)}m ${String(durationSeconds % 60).padStart(2, '0')}s`,
+    gameType: qInfo.queueLabel,
+    averageTier: qInfo.queueLabel,
+    result: win ? 'WIN' : 'LOSE',
+    isWin: win,
+    win,
+    position: myRole,
+    role: myRole,
+    champion: {
+      id: targetScored.championId,
+      name: targetImgs.name,
+      ddKey: targetImgs.ddKey,
+      icon: targetImgs.icon,
+      fallbackIcon: targetImgs.fallbackIcon,
+      level: Number(mySt.champLevel || 18),
+    },
+    kills: targetScored.kills,
+    deaths: targetScored.deaths,
+    assists: targetScored.assists,
+    kda,
+    cs: targetScored.cs,
+    csPerMin: targetScored.csPerMin,
+    gold: targetScored.gold,
+    goldPerMin: Math.round(targetScored.gold / durationMin),
+    damage: targetScored.damage,
+    damagePerMin: Math.round(targetScored.damage / durationMin),
+    damageTaken: targetScored.damageTaken,
+    visionScore: targetScored.visionScore,
+    controlWards: targetScored.controlWards,
+    killParticipation: parts.length > 1 ? targetScored.killParticipation : 0,
+    opScore: Number((targetScored.carryScore / 10).toFixed(1)),
+    opScoreRank: targetScored.rank || (win ? 2 : 5),
+    carryScore: targetScored.carryScore,
+    ringTone: targetScored.ringTone,
+    rank: targetScored.rank || (win ? 2 : 5),
+    rankBadge: parts.length > 1 ? targetScored.rankBadge : (targetScored.carryScore >= 85 ? (win ? 'MVP' : 'ACE') : ordinalRank(win ? 3 : 6)),
+    teamQuality,
+    directOpponent,
+    items: targetScored.items,
+    spells: targetScored.spells,
+    keystone,
+    subStyle,
+    rune: { primary: targetScored.perkPrimary || 8010, secondary: targetScored.perkSubStyle || 8400 },
+    timeline: [],
+    teams: [100, 200].map((tid) => {
+      const tObj = teamsArr.find((t) => Number(t.teamId) === tid) || {};
+      const tParts = scoredParticipants.filter((sp) => sp.teamId === tid);
+      return {
+        key: tid === 100 ? 'BLUE' : 'RED',
+        sideLabel: tid === 100 ? 'Lado azul' : 'Lado rojo',
+        isWin: tObj.win === 'Win' || Boolean(tParts[0]?.win),
+        objectives: {
+          barons: Number(tObj.baronKills || 0),
+          dragons: Number(tObj.dragonKills || 0),
+          heralds: Number(tObj.riftHeraldKills || 0),
+          grubs: Number(tObj.hordeKills || 0),
+          towers: Number(tObj.towerKills || 0),
+          kills: tParts.reduce((s, x) => s + x.kills, 0),
+          gold: tParts.reduce((s, x) => s + x.gold, 0),
+        },
+      };
+    }),
+    participants: scoredParticipants.length >= 2 ? scoredParticipants.map((sp) => ({
+      gameName: sp.gameName,
+      tagLine: sp.tagLine,
+      riotId: sp.riotId,
+      isTarget: sp.isTarget,
+      teamKey: sp.teamKey,
+      position: sp.role,
+      tierLabel: qInfo.queueLabel,
+      tierImage: '',
+      tierColor: '#94a3b8',
+      win: sp.win,
+      champion: {
+        id: sp.championId,
+        name: sp.champion,
+        ddKey: sp.ddKey,
+        icon: sp.icon,
+        fallbackIcon: sp.icon,
+        level: sp.level,
+      },
+      kills: sp.kills,
+      deaths: sp.deaths,
+      assists: sp.assists,
+      killParticipation: sp.killParticipation,
+      cs: sp.cs,
+      csPerMin: sp.csPerMin,
+      visionPerMin: sp.visionPerMin,
+      gold: sp.gold,
+      damage: sp.damage,
+      damagePerMin: sp.damagePerMin,
+      damageTaken: sp.damageTaken,
+      turretDamage: sp.turretDamage,
+      controlWards: sp.controlWards,
+      opScore: Number((sp.carryScore / 10).toFixed(1)),
+      carryScore: sp.carryScore,
+      ringTone: sp.ringTone,
+      rankBadge: sp.rankBadge,
+      badgeTone: sp.badgeTone,
+      spells: sp.spells,
+      keystone: sp.keystone,
+      subStyle: sp.subStyle,
+      items: sp.items,
+      trinket: sp.trinket,
+    })) : null,
+  };
+}
+
+let _cachedLcuIdentity = { riotId: '', puuid: '', ts: 0 };
+
+/**
+ * Fetches recent multi-mode match history from open League Client (including ARAM Mayhem, ARAM, Normals, Arena, Solo/Flex),
+ * excluding Practice Tool, Customs, Tutorials, and Bots. Caches full game payloads locally.
+ */
+export async function fetchLcuMatchHistoryForSummoner(catalog, mayhemItemsById = {}, expectedRiotId = null) {
+  const lock = readLockfile();
+  if (!lock) return [];
+
+  if (expectedRiotId && _cachedLcuIdentity.riotId && (Date.now() - _cachedLcuIdentity.ts < 45_000)) {
+    if (_cachedLcuIdentity.riotId.toLowerCase() !== expectedRiotId.toLowerCase()) {
+      return [];
+    }
+  }
+
+  try {
+    const me = await lcuRequest(lock, 'GET', '/lol-summoner/v1/current-summoner');
+    const actualId = `${me?.gameName || ''}#${me?.tagLine || ''}`;
+    _cachedLcuIdentity = { riotId: actualId, puuid: me?.puuid || '', ts: Date.now() };
+    if (expectedRiotId && actualId.toLowerCase() !== expectedRiotId.toLowerCase()) {
+      return [];
+    }
+    const targetPuuid = me?.puuid || '';
+    const historyResp = await lcuRequest(lock, 'GET', '/lol-match-history/v1/products/lol/current-summoner/matches?begIndex=0&endIndex=50');
+    const rawGames = historyResp?.games?.games || historyResp?.games || [];
+    if (!Array.isArray(rawGames) || !rawGames.length) return [];
+
+    fs.mkdirSync(LCU_HISTORY_CACHE_DIR, { recursive: true });
+    const filtered = rawGames.filter((g) => !isExcludedCustomOrPracticeMatch({
+      queueId: g.queueId,
+      gameType: g.gameType,
+      gameMode: g.gameMode,
+      durationSeconds: g.gameDuration,
+    }));
+
+    const out = [];
+    // Fetch full 10-player details for up to 12 most recent non-cached games so Carry Score, KP%, MVP/ACE, and VS opponent are accurate
+    let detailFetches = 0;
+    for (const g of filtered.slice(0, 25)) {
+      let fullGame = g;
+      const cacheFile = path.join(LCU_HISTORY_CACHE_DIR, `${g.gameId}.json`);
+      if (fs.existsSync(cacheFile)) {
+        try {
+          fullGame = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+        } catch { /* fallback to summary */ }
+      } else if (detailFetches < 12) {
+        detailFetches += 1;
+        try {
+          const fetched = await lcuRequest(lock, 'GET', `/lol-match-history/v1/games/${g.gameId}`);
+          if (fetched && Array.isArray(fetched.participants) && fetched.participants.length >= 2) {
+            fullGame = fetched;
+            fs.writeFileSync(cacheFile, JSON.stringify(fetched), 'utf8');
+          }
+        } catch { /* ignore individual match fetch error */ }
+      }
+
+      const norm = normalizeLcuGameRecord(fullGame, targetPuuid, catalog, mayhemItemsById);
+      if (norm) out.push(norm);
+    }
+
+    return out;
+  } catch {
+    return [];
+  }
 }

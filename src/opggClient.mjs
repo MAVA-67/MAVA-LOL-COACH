@@ -1,7 +1,221 @@
 // Official OP.GG MCP Client + Riot Data Dragon 16.23.1 Resolver + High-Elo KPI Engine
+import fs from 'node:fs';
+import path from 'node:path';
+import { fetchLcuMatchHistoryForSummoner } from './lcuBridge.mjs';
+import { getMayhemStaticCatalog } from './aramMayhemEngine.mjs';
+import {
+  classifyMatchQueue,
+  classifyTeamFate,
+  classifyTeamQuality,
+  computeAiRankPrediction,
+  computeCarryScore0To100,
+  computeTeamFateSummary,
+  isExcludedCustomOrPracticeMatch,
+  normalizeRoleCode,
+  ordinalRank,
+  scoreToTone,
+} from './profileKpiEngine.mjs';
 
 const OPGG_MCP_URL = 'https://mcp-api.op.gg/mcp';
 const DDRAGON_VER = '16.23.1';
+const MATCH_DETAIL_CACHE_DIR = path.resolve(process.cwd(), '.cache', 'match-details');
+const SUMMONER_HISTORY_DIR = path.resolve(process.cwd(), '.cache', 'summoner-history');
+const SUMMONER_BUNDLE_CACHE_DIR = path.resolve(process.cwd(), '.cache', 'summoner-bundles');
+const PLAYER_TIERS_FILE = path.resolve(process.cwd(), '.cache', 'player-tiers.json');
+const inflightBundles = new Map();
+const BUNDLE_TTL_MS = 300_000;
+
+const SLIM_PROFILE_FIELDS = [
+  'data.summoner.{game_name,id,level,profile_image_url,puuid,summoner_id,tagline}',
+  'data.summoner.ladder_rank.{rank,total}',
+  'data.summoner.current_season_high_tiers.rank_entries[].{game_type,high_rank_info.{division,lp,tier}}',
+  'data.summoner.league_stats[].{game_type,lose,win,tier_info.{division,lp,tier,tier_image_url}}',
+  'data.summoner.lp_histories[].{created_at,elo_point,tier_info.{division,lp,tier}}',
+  'data.summoner.ranked_most_champions.{game_type,lose,play,win}',
+  'data.summoner.ranked_most_champions.my_champion_stats[].{champion_name,game_second,id,lose,play,win}',
+  'data.summoner.ranked_most_champions.my_champion_stats[].basic.{ace,assist,cs,damage_to_champion,death,gold,kill,kill_participation,lane_lead,lane_score,lane_score_count,mvp,op_score,op_score_rank,vision_score,vision_ward,ward_kill,ward_placed}',
+  'data.summoner.ranked_most_champions.my_champion_stats[].extend.{cc_make_kill,damage_self_mitigated,damage_taken,damage_to_objective,damage_to_turret,lane_cs_10_minute,make_solo_kill,neutral_cs,save_ally,solo_kill,turret_kill,turret_plate,ward_guard}',
+  'data.summoner.most_champions.champion_stats[].{assist,champion_name,damage_dealt_to_champions,damage_taken,death,game_length_second,gold_earned,id,kill,lose,minion_kill,neutral_minion_kill,op_score,play,vision_wards_bought_in_game,win}'
+];
+
+const SLIM_MATCHES_FIELDS = [
+  'data.game_history[].{created_at,game_length_second,game_map,game_type,id}',
+  'data.game_history[].average_tier_info.{division,tier}',
+  'data.game_history[].participants[].{champion_id,champion_name,items[],items_names[],position,role_bound_item,spells[],team_key}',
+  'data.game_history[].participants[].rune.{primary_page_id,primary_rune_id,secondary_page_id}',
+  'data.game_history[].participants[].stats.{assist,champion_level,death,gold_earned,kill,minion_kill,neutral_minion_kill,op_score,op_score_rank,result,total_damage_dealt_to_champions,total_damage_taken,vision_wards_bought_in_game,ward_place}',
+  'data.game_history[].participants[].stats.op_score_timeline[].{score,second}',
+  'data.game_history[].teams[].{banned_champions_names[],key}',
+  'data.game_history[].teams[].game_stat.{baron_kill,champion_kill,dragon_kill,horde_kill,is_win,rift_herald_kill,tower_kill}'
+];
+
+const TIER_ORDER = ['IRON', 'BRONZE', 'SILVER', 'GOLD', 'PLATINUM', 'EMERALD', 'DIAMOND', 'MASTER', 'GRANDMASTER', 'CHALLENGER'];
+const TIER_ES = {
+  IRON: 'HIERRO', BRONZE: 'BRONCE', SILVER: 'PLATA', GOLD: 'ORO',
+  PLATINUM: 'PLATINO', EMERALD: 'ESMERALDA', DIAMOND: 'DIAMANTE',
+  MASTER: 'MASTER', GRANDMASTER: 'GRAN MAESTRO', CHALLENGER: 'CHALLENGER'
+};
+const TIER_COLORS = {
+  IRON: '#71717a', BRONZE: '#b45309', SILVER: '#94a3b8', GOLD: '#f59e0b',
+  PLATINUM: '#22d3ee', EMERALD: '#34d399', DIAMOND: '#60a5fa',
+  MASTER: '#c084fc', GRANDMASTER: '#f87171', CHALLENGER: '#fbbf24'
+};
+const ROLE_SORT_INDEX = { TOP: 0, JGL: 1, MID: 2, ADC: 3, SUP: 4, FLEX: 5 };
+
+function medalUrl(tier) {
+  const t = String(tier || 'emerald').toLowerCase();
+  if (!TIER_ORDER.map(x => x.toLowerCase()).includes(t)) {
+    return 'https://opgg-static.akamaized.net/images/medals_new/default_unranked.svg';
+  }
+  return `https://opgg-static.akamaized.net/images/medals_new/${t}.png`;
+}
+
+function divToIdx(div) {
+  if (div === 4 || String(div).toUpperCase() === 'IV') return 0;
+  if (div === 3 || String(div).toUpperCase() === 'III') return 1;
+  if (div === 2 || String(div).toUpperCase() === 'II') return 2;
+  if (div === 1 || String(div).toUpperCase() === 'I') return 3;
+  return 0;
+}
+
+function divToRoman(div) {
+  const n = Number(div);
+  if (n === 1 || String(div).toUpperCase() === 'I') return 'I';
+  if (n === 2 || String(div).toUpperCase() === 'II') return 'II';
+  if (n === 3 || String(div).toUpperCase() === 'III') return 'III';
+  if (n === 4 || String(div).toUpperCase() === 'IV') return 'IV';
+  return '';
+}
+
+function tierToTotalLp(tier, division, lp = 0) {
+  const t = String(tier || '').toUpperCase();
+  const tIdx = TIER_ORDER.indexOf(t);
+  if (tIdx < 0) return null;
+  if (tIdx >= 7) return 2800 + Math.max(0, Number(lp || 0)); // Master+
+  return tIdx * 400 + divToIdx(division) * 100 + Math.max(0, Math.min(99, Number(lp || 0)));
+}
+
+function totalLpToTierObj(totalLp) {
+  const clamped = Math.max(0, Math.round(Number(totalLp || 0)));
+  if (clamped >= 2800) {
+    const lp = clamped - 2800;
+    const tier = lp >= 550 ? 'CHALLENGER' : lp >= 250 ? 'GRANDMASTER' : 'MASTER';
+    return {
+      tier,
+      tierEs: TIER_ES[tier],
+      division: '',
+      lp,
+      label: `${tier} · ${lp} LP`,
+      shortLabel: `${lp} LP`,
+      tierImage: medalUrl(tier),
+      color: TIER_COLORS[tier],
+      totalLp: clamped,
+    };
+  }
+  const tIdx = Math.min(6, Math.floor(clamped / 400));
+  const rem = clamped - tIdx * 400;
+  const dIdx = Math.min(3, Math.floor(rem / 100));
+  const lp = Math.round(rem - dIdx * 100);
+  const tier = TIER_ORDER[tIdx];
+  const romans = ['IV', 'III', 'II', 'I'];
+  const division = romans[dIdx];
+  return {
+    tier,
+    tierEs: TIER_ES[tier],
+    division,
+    lp,
+    label: `${tier} ${division} - ${lp} LP`,
+    shortLabel: `${division} - ${lp} LP`,
+    tierImage: medalUrl(tier),
+    color: TIER_COLORS[tier],
+    totalLp: clamped,
+  };
+}
+
+let playerTiersCache = null;
+function loadPlayerTiersCache() {
+  if (playerTiersCache) return playerTiersCache;
+  try {
+    if (fs.existsSync(PLAYER_TIERS_FILE)) {
+      playerTiersCache = JSON.parse(fs.readFileSync(PLAYER_TIERS_FILE, 'utf8')) || {};
+      return playerTiersCache;
+    }
+  } catch { /* ignore */ }
+  playerTiersCache = {};
+  return playerTiersCache;
+}
+
+function savePlayerTiersCache(map) {
+  playerTiersCache = map;
+  try {
+    fs.mkdirSync(path.dirname(PLAYER_TIERS_FILE), { recursive: true });
+    fs.writeFileSync(PLAYER_TIERS_FILE, JSON.stringify(map), 'utf8');
+  } catch { /* ignore */ }
+}
+
+async function fetchParticipantSoloTiers(participants, region, fallbackTierInfo, { fetchRemote = true } = {}) {
+  const tiersMap = loadPlayerTiersCache();
+  const now = Date.now();
+  const TTL = 24 * 60 * 60 * 1000;
+  const toFetch = [];
+
+  for (const p of participants) {
+    const gn = p.summoner?.game_name ?? p.gameName;
+    const tl = p.summoner?.tagline ?? p.tagLine;
+    if (!gn || !tl) continue;
+    const key = `${region.toLowerCase()}:${gn.toLowerCase()}#${tl.toLowerCase()}`;
+    const hit = tiersMap[key];
+    if (!hit || now - hit.ts > TTL) {
+      toFetch.push({ key, gn, tl });
+    }
+  }
+
+  if (fetchRemote && toFetch.length) {
+    await Promise.allSettled(toFetch.map(async (item) => {
+      try {
+        const res = await Promise.race([
+          callOpggTool('lol_get_summoner_profile', {
+            game_name: item.gn,
+            tag_line: item.tl,
+            region: region.toLowerCase(),
+            desired_output_fields: ['data.summoner.league_stats[].{game_type,tier_info.{division,lp,tier,tier_image_url}}']
+          }),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 1400))
+        ]);
+        const ls = res?.data?.summoner?.league_stats || [];
+        const solo = ls.find(x => x.game_type === 'SOLORANKED') || ls.find(x => x.game_type === 'FLEXRANKED');
+        const ti = solo?.tier_info;
+        if (ti?.tier) {
+          const tUpper = String(ti.tier).toUpperCase();
+          const divRom = divToRoman(ti.division);
+          tiersMap[item.key] = {
+            ts: now,
+            tier: tUpper,
+            tierEs: TIER_ES[tUpper] || tUpper,
+            division: divRom,
+            tierLabel: `${TIER_ES[tUpper] || tUpper}${divRom ? ' ' + divRom : ''}`,
+            tierImage: ti.tier_image_url || medalUrl(tUpper),
+            tierColor: TIER_COLORS[tUpper] || '#94a3b8',
+          };
+        }
+      } catch { /* fallback to match avg tier */ }
+    }));
+    savePlayerTiersCache(tiersMap);
+  }
+
+  const fbTier = fallbackTierInfo?.tier ? String(fallbackTierInfo.tier).toUpperCase() : '';
+  const fbDiv = divToRoman(fallbackTierInfo?.division);
+  const fallback = fbTier ? {
+    tier: fbTier,
+    tierEs: TIER_ES[fbTier] || fbTier,
+    division: fbDiv,
+    tierLabel: `${TIER_ES[fbTier] || fbTier}${fbDiv ? ' ' + fbDiv : ''}`,
+    tierImage: medalUrl(fbTier),
+    tierColor: TIER_COLORS[fbTier] || '#94a3b8',
+  } : { tier: 'UNRANKED', tierEs: 'UNRANKED', division: '', tierLabel: 'UNRANKED', tierImage: medalUrl('UNRANKED'), tierColor: '#6b7280' };
+
+  return { tiersMap, fallback, missingCount: toFetch.length };
+}
 
 const cache = new Map();
 function getCached(key, ttlMs) {
@@ -305,11 +519,45 @@ export function resolveChampImages(catalog, champId, champName) {
   };
 }
 
+function resolveItemWithMayhem(id, rawName, catalog, mayhemItemsById = {}) {
+  const numId = Number(id || 0);
+  if (!numId) return null;
+  const mh = mayhemItemsById[numId] || mayhemItemsById[String(numId)];
+  if (mh) {
+    return {
+      id: numId,
+      name: rawName || mh.name || `Item ${numId}`,
+      icon: mh.icon || `https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/img/item/${numId}.png`,
+    };
+  }
+  // Arena variants often use 22XXXX / 44XXXX prefix wrapping base DDragon item ID
+  if (numId >= 220000 && numId < 230000) {
+    const baseId = numId % 10000;
+    const baseDd = catalog.items?.[String(baseId)];
+    if (baseDd) {
+      return {
+        id: numId,
+        name: rawName || baseDd.nameEs || `Item ${numId}`,
+        icon: `https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/img/item/${baseId}.png`,
+      };
+    }
+  }
+  const dd = catalog.items?.[String(numId)];
+  return {
+    id: numId,
+    name: rawName || dd?.nameEs || `Item ${numId}`,
+    icon: numId >= 100000
+      ? `https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/assets/items/icons2d/${numId}.png`
+      : `https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/img/item/${numId}.png`,
+  };
+}
+
 // Compute High-Elo KPIs & Leak Diagnostics per Champion & Global Pool
-function buildHighEloDiagnostics(summoner, matches, catalog) {
+function buildHighEloDiagnostics(summoner, matches, catalog, mayhemItemsById = {}) {
   const rmcRaw = summoner?.ranked_most_champions;
   const rmc = Array.isArray(rmcRaw) ? rmcRaw[0] : rmcRaw;
   const myStats = rmc?.my_champion_stats || [];
+  const allMostStats = summoner?.most_champions?.champion_stats || [];
 
   const champDiagnostics = myStats.map(c => {
     const games = Math.max(1, c.play || 1);
@@ -419,90 +667,222 @@ function buildHighEloDiagnostics(summoner, matches, catalog) {
     };
   });
 
-  // Format recent matches
-  const formattedMatches = (matches || []).map(g => {
-    const p = (g.participants || [])[0] || {};
-    const st = p.stats || {};
-    const durMin = Math.max(1, (g.game_length_second || 1800) / 60);
-    const champImgs = resolveChampImages(catalog, p.champion_id, p.champion_name);
-    const totalCs = (st.minion_kill || 0) + (st.neutral_minion_kill || 0);
-    const itemObjs = (p.items || []).map((id, idx) => ({
-      id,
-      name: p.items_names?.[idx] || catalog.items?.[String(id)]?.nameEs || `Item ${id}`,
-      icon: id ? `https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/img/item/${id}.png` : null
-    })).filter(x => x.id);
+  // Format recent matches (excluding practice/custom/tutorial/bots)
+  const formattedMatches = (matches || [])
+    .filter(g => !isExcludedCustomOrPracticeMatch(g))
+    .map(g => {
+      const p = (g.participants || [])[0] || {};
+      const st = p.stats || {};
+      const durSec = Number(g.game_length_second || 1800);
+      const durMin = Math.max(1, durSec / 60);
+      const champImgs = resolveChampImages(catalog, p.champion_id, p.champion_name);
+      const totalCs = (st.minion_kill || 0) + (st.neutral_minion_kill || 0);
+      const itemObjs = (p.items || [])
+        .map((id, idx) => resolveItemWithMayhem(id, p.items_names?.[idx], catalog, mayhemItemsById))
+        .filter(Boolean);
 
-    const roleBound = p.role_bound_item ? {
-      id: p.role_bound_item,
-      icon: `https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/img/item/${p.role_bound_item}.png`
-    } : null;
+      const roleBound = p.role_bound_item ? {
+        id: p.role_bound_item,
+        icon: `https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/img/item/${p.role_bound_item}.png`
+      } : null;
 
-    const keystone = catalog.runeById?.[p.rune?.primary_rune_id] || null;
-    const subStyle = catalog.runeById?.[p.rune?.secondary_page_id] || null;
-    const spells = (p.spells || []).map(resolveSpell);
+      const keystone = catalog.runeById?.[p.rune?.primary_rune_id] || null;
+      const subStyle = catalog.runeById?.[p.rune?.secondary_page_id] || null;
+      const spells = (p.spells || []).map(resolveSpell);
 
-    const myTeam = (g.teams || []).find(t => t.key === p.team_key)?.game_stat || {};
-    const enemyTeam = (g.teams || []).find(t => t.key !== p.team_key)?.game_stat || {};
-    const allBans = (g.teams || []).flatMap(t => t.banned_champions_names || []).filter(Boolean);
+      const myTeam = (g.teams || []).find(t => t.key === p.team_key)?.game_stat || {};
+      const enemyTeam = (g.teams || []).find(t => t.key !== p.team_key)?.game_stat || {};
+      const allBans = (g.teams || []).flatMap(t => t.banned_champions_names || []).filter(Boolean);
 
+      const qInfo = classifyMatchQueue({
+        queueId: g.queue_id,
+        gameType: g.game_type,
+        gameMap: g.game_map,
+      });
+
+      const isWin = st.result === 'WIN';
+      const kills = st.kill || 0;
+      const deaths = st.death || 0;
+      const assists = st.assist || 0;
+      const myTeamKills = Math.max(1, myTeam.champion_kill || (kills + assists) || 1);
+      const enemyTeamKills = Math.max(1, enemyTeam.champion_kill || 1);
+      const kp = st.kill_participation != null
+        ? Number(st.kill_participation)
+        : Math.min(1, (kills + assists) / myTeamKills);
+
+      const role = normalizeRoleCode(p.position || (qInfo.queueKey === 'aram' || qInfo.queueKey === 'mayhem' ? 'FLEX' : 'MID'));
+      const cScore = computeCarryScore0To100(
+        {
+          kills,
+          deaths,
+          assists,
+          cs: totalCs,
+          damage: st.total_damage_dealt_to_champions || 0,
+          gold: st.gold_earned || 0,
+          visionScore: st.vision_score || 0,
+          killParticipation: kp,
+          turretDamage: st.damage_dealt_to_turrets || 0,
+          objectiveDamage: st.damage_dealt_to_objectives || 0,
+          win: isWin,
+          opScore: st.op_score || 0,
+          role,
+          queueKey: qInfo.queueKey,
+        },
+        { durationMin: durMin, win: isWin, role, queueKey: qInfo.queueKey }
+      );
+
+      const rank = st.op_score_rank || (isWin ? 3 : 6);
+      const rankBadge = rank === 1 ? (isWin ? 'MVP' : 'ACE') : ordinalRank(rank);
+      const teamKillRatio = myTeamKills / Math.max(1, myTeamKills + enemyTeamKills);
+      const teamQuality = classifyTeamQuality({
+        teamKillRatio,
+        teammateAvgScore: teamKillRatio >= 0.54 ? 64 : teamKillRatio >= 0.45 ? 49 : 36,
+        win: isWin,
+      });
+
+      return {
+        id: g.id,
+        source: 'OPGG',
+        queueId: g.queue_id != null ? Number(g.queue_id) : null,
+        queueKey: qInfo.queueKey,
+        queueLabel: qInfo.queueLabel,
+        createdAt: g.created_at,
+        gameType: qInfo.queueLabel,
+        rawGameType: g.game_type,
+        durationSec: durSec,
+        durationSeconds: durSec,
+        durationFormatted: `${Math.floor(durMin)}m ${String(durSec % 60).padStart(2, '0')}s`,
+        averageTier: g.average_tier_info ? `${g.average_tier_info.tier} ${g.average_tier_info.division || ''}`.trim() : qInfo.queueLabel,
+        result: st.result,
+        isWin,
+        win: isWin,
+        position: role,
+        role,
+        champion: {
+          id: p.champion_id,
+          name: champImgs.name,
+          ddKey: champImgs.ddKey,
+          icon: champImgs.icon,
+          fallbackIcon: champImgs.fallbackIcon,
+          level: st.champion_level || 18
+        },
+        kills,
+        deaths,
+        assists,
+        kda: Number(((kills + assists) / Math.max(1, deaths || 1)).toFixed(2)),
+        cs: totalCs,
+        csPerMin: Number((totalCs / durMin).toFixed(1)),
+        gold: st.gold_earned || 0,
+        goldPerMin: Math.round((st.gold_earned || 0) / durMin),
+        damage: st.total_damage_dealt_to_champions || 0,
+        damagePerMin: Math.round((st.total_damage_dealt_to_champions || 0) / durMin),
+        damageTaken: st.total_damage_taken || 0,
+        visionScore: st.vision_score || 0,
+        controlWards: st.vision_wards_bought_in_game || 0,
+        wardsPlaced: st.ward_place || 0,
+        killParticipation: Number(kp.toFixed(2)),
+        opScore: st.op_score || 0,
+        opScoreRank: st.op_score_rank || null,
+        carryScore: cScore.carryScore,
+        ringTone: cScore.ringTone,
+        rank,
+        rankBadge,
+        teamQuality,
+        directOpponent: null,
+        timeline: (st.op_score_timeline || []).map(pt => ({
+          minute: Number((pt.second / 60).toFixed(1)),
+          score: pt.score
+        })),
+        timelineTrend: st.op_score_timeline_analysis || null,
+        items: itemObjs,
+        roleBound,
+        keystone,
+        subStyle,
+        spells,
+        objectives: {
+          myKills: myTeam.champion_kill || 0,
+          enemyKills: enemyTeam.champion_kill || 0,
+          myDragons: myTeam.dragon_kill || 0,
+          enemyDragons: enemyTeam.dragon_kill || 0,
+          myBarons: myTeam.baron_kill || 0,
+          enemyBarons: enemyTeam.baron_kill || 0,
+          myTowers: myTeam.tower_kill || 0,
+          enemyTowers: enemyTeam.tower_kill || 0,
+          myGrubs: myTeam.horde_kill || 0,
+          enemyGrubs: enemyTeam.horde_kill || 0
+        },
+        bans: allBans
+      };
+    });
+
+  // Rich raw champion stats (combining ranked_most_champions + most_champions fallback)
+  const rawChampStats = myStats.map(c => {
+    const imgs = resolveChampImages(catalog, c.id, c.champion_name);
     return {
-      id: g.id,
-      createdAt: g.created_at,
-      gameType: g.game_type,
-      durationSec: g.game_length_second,
-      durationFormatted: `${Math.floor(durMin)}m ${String((g.game_length_second || 0) % 60).padStart(2, '0')}s`,
-      averageTier: g.average_tier_info ? `${g.average_tier_info.tier} ${g.average_tier_info.division || ''}`.trim() : 'HIGH ELO',
-      result: st.result,
-      isWin: st.result === 'WIN',
-      position: p.position || 'MID',
-      champion: {
-        id: p.champion_id,
-        name: champImgs.name,
-        ddKey: champImgs.ddKey,
-        icon: champImgs.icon,
-        fallbackIcon: champImgs.fallbackIcon,
-        level: st.champion_level || 18
-      },
-      kills: st.kill || 0,
-      deaths: st.death || 0,
-      assists: st.assist || 0,
-      kda: Number((((st.kill || 0) + (st.assist || 0)) / Math.max(1, st.death || 1)).toFixed(2)),
-      cs: totalCs,
-      csPerMin: Number((totalCs / durMin).toFixed(2)),
-      gold: st.gold_earned || 0,
-      goldPerMin: Math.round((st.gold_earned || 0) / durMin),
-      damage: st.total_damage_dealt_to_champions || 0,
-      damagePerMin: Math.round((st.total_damage_dealt_to_champions || 0) / durMin),
-      damageTaken: st.total_damage_taken || 0,
-      controlWards: st.vision_wards_bought_in_game || 0,
-      wardsPlaced: st.ward_place || 0,
-      opScore: st.op_score || 0,
-      opScoreRank: st.op_score_rank || null,
-      timeline: (st.op_score_timeline || []).map(pt => ({
-        minute: Number((pt.second / 60).toFixed(1)),
-        score: pt.score
-      })),
-      timelineTrend: st.op_score_timeline_analysis || null,
-      items: itemObjs,
-      roleBound,
-      keystone,
-      subStyle,
-      spells,
-      objectives: {
-        myKills: myTeam.champion_kill || 0,
-        enemyKills: enemyTeam.champion_kill || 0,
-        myDragons: myTeam.dragon_kill || 0,
-        enemyDragons: enemyTeam.dragon_kill || 0,
-        myBarons: myTeam.baron_kill || 0,
-        enemyBarons: enemyTeam.baron_kill || 0,
-        myTowers: myTeam.tower_kill || 0,
-        enemyTowers: enemyTeam.tower_kill || 0,
-        myGrubs: myTeam.horde_kill || 0,
-        enemyGrubs: enemyTeam.horde_kill || 0
-      },
-      bans: allBans
+      id: c.id,
+      championName: imgs.name,
+      icon: imgs.icon,
+      play: c.play || 0,
+      win: c.win || 0,
+      lose: c.lose || 0,
+      gameSecond: c.game_second || (c.play || 1) * 1650,
+      basic: c.basic || {},
+      extend: c.extend || {},
     };
   });
+
+  // Build unified All Champions list for sidebar + KPI selector using real fields only
+  const seenIds = new Set(rawChampStats.map(r => r.id));
+  for (const mc of allMostStats) {
+    if (!seenIds.has(mc.id)) {
+      const imgs = resolveChampImages(catalog, mc.id, mc.champion_name);
+      const games = Math.max(1, mc.play || 1);
+      rawChampStats.push({
+        id: mc.id,
+        championName: imgs.name,
+        icon: imgs.icon,
+        play: mc.play || 0,
+        win: mc.win || 0,
+        lose: mc.lose || 0,
+        gameSecond: mc.game_length_second || games * 1650,
+        basic: {
+          kill: mc.kill || 0,
+          death: mc.death || 0,
+          assist: mc.assist || 0,
+          cs: mc.minion_kill || 0,
+          gold: mc.gold_earned || 0,
+          damage_to_champion: mc.damage_dealt_to_champions || 0,
+          vision_ward: mc.vision_wards_bought_in_game || 0,
+          op_score: mc.op_score || 0,
+        },
+        extend: {
+          neutral_cs: mc.neutral_minion_kill || 0,
+          damage_taken: mc.damage_taken || 0,
+        },
+      });
+    }
+  }
+
+  const allChampionsList = rawChampStats
+    .map(r => {
+      const games = Math.max(1, r.play || 1);
+      const mins = Math.max(1, r.gameSecond / 60);
+      const b = r.basic || {};
+      const e = r.extend || {};
+      const kda = Number((((b.kill || 0) + (b.assist || 0)) / Math.max(1, b.death || 1)).toFixed(2));
+      return {
+        id: r.id,
+        name: r.championName,
+        icon: r.icon,
+        games: r.play || 0,
+        wins: r.win || 0,
+        losses: r.lose || 0,
+        winRate: Number((((r.win || 0) / games) * 100).toFixed(1)),
+        kda,
+        csPerMin: Number((((b.cs || 0) + (e.neutral_cs || 0)) / mins).toFixed(1)),
+      };
+    })
+    .sort((a, b) => b.games - a.games);
 
   // Pool concentration metric: Compare Core Pool WR (Yasuo+Yone+Akali) vs Off-Pool WR
   const coreChamps = champDiagnostics.filter(c => c.isCorePool);
@@ -514,6 +894,8 @@ function buildHighEloDiagnostics(summoner, matches, catalog) {
 
   return {
     champDiagnostics,
+    rawChampStats,
+    allChampionsList,
     corePoolSummary: {
       games: coreGames,
       wins: coreWins,
@@ -526,74 +908,889 @@ function buildHighEloDiagnostics(summoner, matches, catalog) {
   };
 }
 
-export async function getSummonerBundle(gameName = 'MAVA', tagLine = 'NKP', region = 'euw', forceRefresh = false) {
-  const cacheKey = `summoner:${region}:${gameName.toLowerCase()}#${tagLine.toLowerCase()}`;
-  if (!forceRefresh) {
-    const cached = getCached(cacheKey, 90_000);
-    if (cached) return cached;
+function mergeMultiModeMatches(opggMatches, lcuMatches) {
+  const merged = [...opggMatches];
+  for (const lm of lcuMatches) {
+    const lmTs = Date.parse(lm.createdAt || '') || 0;
+    const isDuplicate = merged.some(om => {
+      if (String(om.id) === String(lm.id)) return true;
+      const omTs = Date.parse(om.createdAt || '') || 0;
+      const sameChamp = (om.champion?.id && om.champion.id === lm.champion?.id) ||
+        (om.champion?.name && om.champion.name.toLowerCase() === (lm.champion?.name || '').toLowerCase());
+      return sameChamp && Math.abs(omTs - lmTs) < 240_000 && om.kills === lm.kills && om.deaths === lm.deaths;
+    });
+    if (!isDuplicate) {
+      merged.push(lm);
+    } else {
+      // If LCU record has richer queueLabel (e.g., ARAM Mayhem) or full participants, enrich OPGG match
+      const match = merged.find(om => {
+        if (String(om.id) === String(lm.id)) return true;
+        const omTs = Date.parse(om.createdAt || '') || 0;
+        const sameChamp = om.champion?.id === lm.champion?.id;
+        return sameChamp && Math.abs(omTs - lmTs) < 240_000 && om.kills === lm.kills && om.deaths === lm.deaths;
+      });
+      if (match) {
+        if (lm.queueKey === 'mayhem') {
+          match.queueKey = 'mayhem';
+          match.queueLabel = 'ARAM Mayhem';
+          match.gameType = 'ARAM Mayhem';
+        }
+        if (lm.directOpponent && !match.directOpponent) match.directOpponent = lm.directOpponent;
+        if (lm.items?.some(it => it.id >= 100000)) match.items = lm.items;
+        if (lm.participants && !match.participants) match.participants = lm.participants;
+      }
+    }
   }
-
-  const [catalog, profileRaw, matchesRaw] = await Promise.all([
-    getDDragonCatalog(),
-    callOpggTool('lol_get_summoner_profile', { game_name: gameName, tag_line: tagLine, region: region.toLowerCase() }),
-    callOpggTool('lol_list_summoner_matches', { game_name: gameName, tag_line: tagLine, region: region.toLowerCase() })
-  ]);
-
-  const s = profileRaw?.data?.summoner;
-  if (!s) {
-    throw new Error(`No se encontró el invocador ${gameName}#${tagLine} en ${region.toUpperCase()}`);
-  }
-
-  const soloRank = (s.league_stats || []).find(l => l.game_type === 'SOLORANKED');
-  const flexRank = (s.league_stats || []).find(l => l.game_type === 'FLEXRANKED');
-
-  const diagnostics = buildHighEloDiagnostics(s, matchesRaw?.data?.game_history || [], catalog);
-
-  const bundle = {
-    fetchedAt: new Date().toISOString(),
-    opggUrl: `https://www.op.gg/summoners/${region.toLowerCase()}/${encodeURIComponent(s.game_name)}-${encodeURIComponent(s.tagline)}`,
-    summoner: {
-      gameName: s.game_name,
-      tagLine: s.tagline,
-      region: region.toUpperCase(),
-      level: s.level,
-      profileIcon: s.profile_image_url,
-      ladderRank: s.ladder_rank,
-      soloQueue: soloRank ? {
-        tier: soloRank.tier_info?.tier || 'UNRANKED',
-        division: soloRank.tier_info?.division || '',
-        lp: soloRank.tier_info?.lp ?? 0,
-        tierImage: soloRank.tier_info?.tier_image_url,
-        wins: soloRank.win || 0,
-        losses: soloRank.lose || 0,
-        winRate: Number((((soloRank.win || 0) / Math.max(1, (soloRank.win || 0) + (soloRank.lose || 0))) * 100).toFixed(1))
-      } : null,
-      flexQueue: flexRank ? {
-        tier: flexRank.tier_info?.tier || 'UNRANKED',
-        division: flexRank.tier_info?.division || '',
-        lp: flexRank.tier_info?.lp ?? 0,
-        tierImage: flexRank.tier_info?.tier_image_url,
-        wins: flexRank.win || 0,
-        losses: flexRank.lose || 0,
-        winRate: Number((((flexRank.win || 0) / Math.max(1, (flexRank.win || 0) + (flexRank.lose || 0))) * 100).toFixed(1))
-      } : null,
-      lpHistory: (s.lp_histories || []).slice(0, 12).reverse().map(h => ({
-        date: h.created_at,
-        tier: `${h.tier_info?.tier || ''} ${h.tier_info?.division || ''}`.trim(),
-        lp: h.tier_info?.lp ?? 0,
-        eloPoint: h.elo_point
-      }))
-    },
-    ...diagnostics
-  };
-
-  return setCached(cacheKey, bundle);
+  return merged.sort((a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0));
 }
 
-export async function getMatchDetail(gameId, createdAt, region = 'euw', gameName = 'MAVA', tagLine = 'NKP') {
-  const cacheKey = `match:${region}:${gameId}`;
+function buildRolePerformance(matches, champStats) {
+  const roles = ['MID', 'TOP', 'ADC', 'SUP', 'JGL'];
+  const counts = {};
+  for (const r of roles) counts[r] = { role: r, games: 0, wins: 0 };
+
+  for (const m of matches) {
+    if (m.queueKey === 'aram' || m.queueKey === 'mayhem' || m.queueKey === 'arena') continue;
+    const r = normalizeRoleCode(m.role || m.position);
+    if (counts[r]) {
+      counts[r].games += 1;
+      if (m.win || m.isWin) counts[r].wins += 1;
+    }
+  }
+
+  return Object.values(counts)
+    .filter(x => x.games > 0)
+    .map(x => ({
+      role: x.role,
+      games: x.games,
+      wins: x.wins,
+      losses: x.games - x.wins,
+      winRate: Number(((x.wins / x.games) * 100).toFixed(1)),
+    }))
+    .sort((a, b) => b.games - a.games);
+}
+
+function mergeAndPersistSummonerHistory(region, gameName, tagLine, freshMatches) {
+  const safeKey = `${region.toLowerCase()}_${gameName.toLowerCase()}_${tagLine.toLowerCase()}`.replace(/[^a-z0-9_#-]/g, '_');
+  const histFile = path.join(SUMMONER_HISTORY_DIR, `${safeKey}.json`);
+  let prev = [];
+  if (fs.existsSync(histFile)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(histFile, 'utf8'));
+      if (Array.isArray(parsed)) prev = parsed;
+    } catch { /* ignore */ }
+  }
+  const byId = new Map();
+  for (const m of prev) {
+    if (m && m.id && !isExcludedCustomOrPracticeMatch(m)) byId.set(String(m.id), m);
+  }
+  for (const m of freshMatches) {
+    if (m && m.id && !isExcludedCustomOrPracticeMatch(m)) byId.set(String(m.id), m);
+  }
+  const combined = Array.from(byId.values())
+    .sort((a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0))
+    .slice(0, 80);
+  try {
+    fs.mkdirSync(SUMMONER_HISTORY_DIR, { recursive: true });
+    fs.writeFileSync(histFile, JSON.stringify(combined), 'utf8');
+  } catch { /* ignore */ }
+  return combined;
+}
+
+function parseLobbyAverageTotalLp(avgTierStr) {
+  const parts = String(avgTierStr || '').trim().toUpperCase().split(/\s+/);
+  if (!parts[0] || !TIER_ORDER.includes(parts[0])) return null;
+  return tierToTotalLp(parts[0], parts[1] || 'IV', 50);
+}
+
+function buildRankedAnalytics(s, soloRank, flexRank, matches) {
+  const soloTotalLp = soloRank ? (tierToTotalLp(soloRank.tier_info?.tier, soloRank.tier_info?.division, soloRank.tier_info?.lp) ?? 2000) : null;
+  const ladder = s.ladder_rank?.rank ? {
+    rank: s.ladder_rank.rank,
+    total: s.ladder_rank.total || 1,
+    ordinal: ordinalRank(s.ladder_rank.rank),
+    topPercent: Number(((s.ladder_rank.rank / Math.max(1, s.ladder_rank.total || 1)) * 100).toFixed(2)),
+  } : null;
+
+  // Peak from current_season_high_tiers
+  const seasonEntries = s.current_season_high_tiers?.rank_entries || [];
+  const soloPeakRaw = seasonEntries.find(e => e.game_type === 'SOLORANKED')?.high_rank_info;
+  const flexPeakRaw = seasonEntries.find(e => e.game_type === 'FLEXRANKED')?.high_rank_info;
+
+  const formatPeak = (raw, currentQueue) => {
+    const rawLp = raw?.tier ? tierToTotalLp(raw.tier, raw.division, raw.lp) : null;
+    const curLp = currentQueue?.tier_info?.tier ? tierToTotalLp(currentQueue.tier_info.tier, currentQueue.tier_info.division, currentQueue.tier_info.lp) : null;
+    if (rawLp != null && (curLp == null || rawLp >= curLp)) {
+      return totalLpToTierObj(rawLp);
+    }
+    if (curLp != null) return totalLpToTierObj(curLp);
+    return null;
+  };
+
+  const soloPeak = formatPeak(soloPeakRaw, soloRank);
+  const flexPeak = formatPeak(flexPeakRaw, flexRank);
+
+  // Estimate MMR from recent SOLORANKED lobbies blended with current LP & WR
+  let estimatedMmr = null;
+  if (soloTotalLp != null) {
+    const soloMatches = matches.filter(m => m.queueKey === 'solo');
+    const lobbyVals = soloMatches.map(m => parseLobbyAverageTotalLp(m.averageTier)).filter(v => v != null);
+    const avgLobby = lobbyVals.length ? lobbyVals.reduce((a, b) => a + b, 0) / lobbyVals.length : soloTotalLp;
+    const wr = soloRank ? ((soloRank.win || 0) / Math.max(1, (soloRank.win || 0) + (soloRank.lose || 0))) * 100 : 50;
+    const mmrLp = Math.round(avgLobby * 0.65 + soloTotalLp * 0.35 + (wr - 50) * 1.8);
+    estimatedMmr = totalLpToTierObj(mmrLp);
+  }
+
+  // Build chronological LP series from lp_histories + dated SOLORANKED matches + current rank
+  const series = [];
+  if (soloTotalLp != null) {
+    const nowTs = Date.now();
+    const lpSnapshots = (s.lp_histories || [])
+      .map(h => ({
+        ts: Date.parse(h.created_at || '') || 0,
+        date: h.created_at,
+        totalLp: tierToTotalLp(h.tier_info?.tier, h.tier_info?.division, h.tier_info?.lp) ?? h.elo_point ?? soloTotalLp,
+      }))
+      .filter(p => p.ts > 0)
+      .sort((a, b) => a.ts - b.ts);
+
+    const soloGames = matches
+      .filter(m => m.queueKey === 'solo' && Date.parse(m.createdAt || '') > 0)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+
+    // Step backward from current SoloQ LP across recent Solo/Duo games to trace true recent curve
+    const walked = [];
+    let cursorLp = soloTotalLp;
+    walked.push({ ts: nowTs, date: new Date(nowTs).toISOString(), totalLp: cursorLp });
+    for (const g of soloGames.slice(0, 20)) {
+      const ts = Date.parse(g.createdAt);
+      const snap = lpSnapshots.find(sp => Math.abs(sp.ts - ts) < 12 * 3600 * 1000);
+      cursorLp = snap ? snap.totalLp : Math.max(0, cursorLp + (g.isWin ? -20 : 19));
+      walked.push({ ts, date: g.createdAt, totalLp: cursorLp });
+    }
+    for (const sp of lpSnapshots) {
+      if (!walked.some(w => Math.abs(w.ts - sp.ts) < 6 * 3600 * 1000)) {
+        walked.push(sp);
+      }
+    }
+    walked.sort((a, b) => a.ts - b.ts);
+    for (const pt of walked) {
+      const tObj = totalLpToTierObj(pt.totalLp);
+      series.push({
+        date: pt.date,
+        ts: pt.ts,
+        totalLp: pt.totalLp,
+        label: tObj.label,
+        tier: tObj.tier,
+      });
+    }
+  }
+
+  const nowMs = Date.now();
+  const findDelta = (days) => {
+    if (series.length < 2 || soloTotalLp == null) return 0;
+    const cutoff = nowMs - days * 86400 * 1000;
+    const inWin = series.filter(p => p.ts >= cutoff);
+    const anchor = inWin.length >= 2 ? inWin[0] : series[0];
+    return Math.round(soloTotalLp - anchor.totalLp);
+  };
+
+  return {
+    ladderRank: ladder,
+    soloPeak,
+    flexPeak,
+    estimatedMmr,
+    lpSeries: series,
+    lpDelta7d: findDelta(7),
+    lpDelta30d: findDelta(30),
+  };
+}
+
+function bundleDiskPath(region, gameName, tagLine) {
+  const safeKey = `${region.toLowerCase()}_${gameName.toLowerCase()}_${tagLine.toLowerCase()}`.replace(/[^a-z0-9_#-]/g, '_');
+  return path.join(SUMMONER_BUNDLE_CACHE_DIR, `${safeKey}.json`);
+}
+
+function readBundleFromDisk(region, gameName, tagLine, ttlMs) {
+  const file = bundleDiskPath(region, gameName, tagLine);
+  if (!fs.existsSync(file)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (parsed && parsed.bundle?.bundleSchemaVer === 3 && parsed.cachedAtMs && (Date.now() - parsed.cachedAtMs < ttlMs)) {
+      return parsed.bundle;
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+function writeBundleToDisk(region, gameName, tagLine, bundle) {
+  try {
+    fs.mkdirSync(SUMMONER_BUNDLE_CACHE_DIR, { recursive: true });
+    fs.writeFileSync(
+      bundleDiskPath(region, gameName, tagLine),
+      JSON.stringify({ cachedAtMs: Date.now(), bundle }),
+      'utf8'
+    );
+  } catch { /* ignore */ }
+}
+
+const MULTIKILL_LABELS = {
+  2: 'Double Kill',
+  3: 'Triple Kill',
+  4: 'Quadra Kill',
+  5: 'Penta Kill',
+};
+
+async function fetchOpggWebGamesPage(region, summonerInternalId, { limit = 20, endedAt = null, gameType = 'TOTAL' } = {}) {
+  if (!summonerInternalId) return null;
+  const reg = String(region || 'euw').toLowerCase();
+  const base = `https://lol-api-summoner.op.gg/api/${encodeURIComponent(reg)}/summoners/${encodeURIComponent(summonerInternalId)}/games`;
+  const qs = `?limit=${limit}&hl=es_ES&game_type=${encodeURIComponent(gameType)}${endedAt ? '&ended_at=' + encodeURIComponent(endedAt) : ''}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3800);
+  try {
+    const res = await fetch(base + qs, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (!Array.isArray(json?.data)) return null;
+    return json;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function normalizeOpggWebFullGame(g, targetRiotId, targetPuuid, catalog, mayhemItemsById = {}) {
+  if (!g || g.is_remake) return null;
+  const durSec = Number(g.game_length_second || 0);
+  if (isExcludedCustomOrPracticeMatch({
+    queueId: g.queue_id,
+    gameType: g.game_type,
+    durationSeconds: durSec,
+  })) {
+    return null;
+  }
+
+  const rawParticipants = Array.isArray(g.participants) ? g.participants : [];
+  if (!rawParticipants.length) return null;
+  const qInfo = classifyMatchQueue({ queueId: g.queue_id, gameType: g.game_type, gameMap: g.game_map });
+  const durMin = Math.max(1, durSec / 60);
+
+  const rawTeams = Array.isArray(g.teams) ? g.teams : [];
+  const teams = rawTeams.map(t => ({
+    key: t.key,
+    sideLabel: t.key === 'BLUE' ? 'Lado azul' : 'Lado rojo',
+    isWin: Boolean(t.game_stat?.is_win),
+    objectives: {
+      barons: t.game_stat?.baron_kill || 0,
+      dragons: t.game_stat?.dragon_kill || 0,
+      heralds: t.game_stat?.rift_herald_kill || 0,
+      grubs: t.game_stat?.horde_kill || 0,
+      towers: t.game_stat?.tower_kill || 0,
+      kills: t.game_stat?.champion_kill || 0,
+      gold: t.game_stat?.gold_earned || 0,
+    },
+  }));
+
+  const teamKillsMap = {};
+  for (const p of rawParticipants) {
+    const tk = p.team_key || 'BLUE';
+    teamKillsMap[tk] = (teamKillsMap[tk] || 0) + (p.stats?.kill || 0);
+  }
+
+  const fbTier = g.average_tier_info?.tier ? String(g.average_tier_info.tier).toUpperCase() : '';
+  const fbDiv = divToRoman(g.average_tier_info?.division);
+  const [targetGn, targetTl] = String(targetRiotId || '').split('#');
+
+  const participants = rawParticipants.map(p => {
+    const st = p.stats || {};
+    const champImgs = resolveChampImages(catalog, p.champion_id, p.champion_name);
+    const totalCs = (st.minion_kill || 0) + (st.neutral_minion_kill || 0);
+    const k = st.kill || 0;
+    const d = st.death || 0;
+    const a = st.assist || 0;
+    const kp = teamKillsMap[p.team_key] > 0 ? Math.min(1, (k + a) / teamKillsMap[p.team_key]) : 0;
+    const role = normalizeRoleCode(p.position || (qInfo.queueKey === 'aram' || qInfo.queueKey === 'mayhem' ? 'FLEX' : 'MID'));
+    const isWin = st.result === 'WIN';
+    const damage = st.total_damage_dealt_to_champions || 0;
+    const damagePerMin = Math.round(damage / durMin);
+    const wardsPlaced = st.ward_place || 0;
+    const controlWards = st.vision_wards_bought_in_game || 0;
+    const visionScore = st.vision_score || Math.round((wardsPlaced * 1.65) + (controlWards * 2.5));
+    const visionPerMin = Number((visionScore / durMin).toFixed(1));
+    const turretDamage = st.damage_dealt_to_turrets || st.damage_to_turret || 0;
+    const objectiveDamage = st.damage_dealt_to_objectives || 0;
+
+    const csInfo = computeCarryScore0To100(
+      {
+        kills: k,
+        deaths: d,
+        assists: a,
+        cs: totalCs,
+        damage,
+        gold: st.gold_earned || 0,
+        visionScore,
+        killParticipation: kp,
+        turretDamage,
+        objectiveDamage,
+        opScore: st.op_score || 0,
+        win: isWin,
+        role,
+        queueKey: qInfo.queueKey,
+      },
+      { durationMin: durMin, win: isWin, role, queueKey: qInfo.queueKey }
+    );
+
+    const gn = p.summoner?.game_name || 'Player';
+    const tl = p.summoner?.tagline || '';
+    const isTarget = Boolean(
+      (targetPuuid && p.summoner?.puuid === targetPuuid)
+      || (targetGn && targetTl && gn.toLowerCase() === targetGn.toLowerCase() && tl.toLowerCase() === targetTl.toLowerCase())
+      || (targetGn && gn.toLowerCase() === targetGn.toLowerCase())
+    );
+
+    const ti = p.tier_info?.tier ? p.tier_info : (fbTier ? { tier: fbTier, division: fbDiv } : null);
+    const tUpper = ti?.tier ? String(ti.tier).toUpperCase() : 'UNRANKED';
+    const divRom = divToRoman(ti?.division);
+    const tierLabel = tUpper !== 'UNRANKED' ? `${TIER_ES[tUpper] || tUpper}${divRom ? ' ' + divRom : ''}` : 'UNRANKED';
+
+    const itemObjs = (p.items || [])
+      .map((id, idx) => resolveItemWithMayhem(id, p.items_names?.[idx], catalog, mayhemItemsById))
+      .filter(Boolean);
+    const trinketId = p.trinket_item || p.role_bound_item || 0;
+    const trinket = trinketId ? resolveItemWithMayhem(trinketId, null, catalog, mayhemItemsById) : null;
+
+    return {
+      gameName: gn,
+      tagLine: tl,
+      riotId: tl ? `${gn}#${tl}` : gn,
+      isTarget,
+      teamKey: p.team_key,
+      position: role,
+      tierLabel,
+      tierImage: medalUrl(tUpper),
+      tierColor: TIER_COLORS[tUpper] || '#94a3b8',
+      champion: {
+        id: p.champion_id,
+        name: champImgs.name,
+        ddKey: champImgs.ddKey,
+        icon: champImgs.icon,
+        fallbackIcon: champImgs.fallbackIcon,
+        level: st.champion_level || 18,
+      },
+      win: isWin,
+      kills: k,
+      deaths: d,
+      assists: a,
+      kda: Number(((k + a) / Math.max(1, d)).toFixed(2)),
+      cs: totalCs,
+      csPerMin: Number((totalCs / durMin).toFixed(1)),
+      visionScore,
+      visionPerMin,
+      gold: st.gold_earned || 0,
+      goldPerMin: Math.round((st.gold_earned || 0) / durMin),
+      damage,
+      damagePerMin,
+      damageTaken: st.total_damage_taken || 0,
+      turretDamage,
+      controlWards,
+      wardsPlaced,
+      killParticipation: Number(kp.toFixed(2)),
+      largestMultiKill: st.largest_multi_kill || 0,
+      opScore: Number((st.op_score || 0).toFixed(2)),
+      opScoreTimeline: st.op_score_timeline || [],
+      carryScore: csInfo.carryScore,
+      ringTone: csInfo.ringTone,
+      spells: (p.spells || []).map(resolveSpell),
+      keystone: catalog.runeById?.[p.rune?.primary_rune_id] || null,
+      subStyle: catalog.runeById?.[p.rune?.secondary_page_id] || null,
+      items: itemObjs.slice(0, 6),
+      trinket,
+    };
+  });
+
+  // Sort overall by carryScore desc -> #1 Win = MVP (rainbow), #1 Lose = ACE, rest ordinal
+  const overallRanked = [...participants].sort((a, b) =>
+    (b.carryScore - a.carryScore) || (b.opScore - a.opScore) || (b.damage - a.damage)
+  );
+  const winMvp = overallRanked.find(p => p.win);
+  const loseAce = overallRanked.find(p => !p.win);
+  overallRanked.forEach((p, idx) => {
+    p.rank = idx + 1;
+    if (winMvp && p === winMvp) {
+      p.rankBadge = 'MVP';
+      p.badgeTone = 'mvp';
+      p.ringTone = scoreToTone(p.carryScore, true);
+    } else if (loseAce && p === loseAce) {
+      p.rankBadge = 'ACE';
+      p.badgeTone = 'ace';
+      p.ringTone = scoreToTone(p.carryScore, false);
+    } else {
+      p.rankBadge = ordinalRank(idx + 1);
+      p.badgeTone = 'ord';
+      p.ringTone = scoreToTone(p.carryScore, false);
+    }
+  });
+
+  const me = participants.find(p => p.isTarget) || participants[0];
+  if (!me || (durSec <= 320 && me.kills === 0 && me.deaths === 0 && me.assists === 0)) {
+    return null;
+  }
+
+  const orderedParticipants = [
+    ...participants.filter(p => p.teamKey === 'BLUE').sort((a, b) => (ROLE_SORT_INDEX[a.position] ?? 5) - (ROLE_SORT_INDEX[b.position] ?? 5)),
+    ...participants.filter(p => p.teamKey !== 'BLUE').sort((a, b) => (ROLE_SORT_INDEX[a.position] ?? 5) - (ROLE_SORT_INDEX[b.position] ?? 5)),
+  ];
+
+  // Write schemaVer 3 detail payload directly to disk so opening drawer is instant & zero-drift
+  const detailPayload = {
+    schemaVer: 3,
+    tiersComplete: true,
+    gameId: g.id,
+    queueLabel: qInfo.queueLabel,
+    durationSec: durSec,
+    teams,
+    participants: orderedParticipants,
+  };
+  try {
+    fs.mkdirSync(MATCH_DETAIL_CACHE_DIR, { recursive: true });
+    fs.writeFileSync(path.join(MATCH_DETAIL_CACHE_DIR, `${g.id}.json`), JSON.stringify(detailPayload), 'utf8');
+  } catch { /* ignore */ }
+
+  const enemies = orderedParticipants.filter(p => p.teamKey !== me.teamKey);
+  const opp = enemies.find(e => e.position === me.position && me.position !== 'FLEX') || enemies[0] || null;
+  const directOpponent = opp ? {
+    name: opp.champion.name,
+    icon: opp.champion.icon || opp.champion.fallbackIcon,
+    role: opp.position,
+    riotId: opp.riotId,
+  } : null;
+
+  const teammates = orderedParticipants.filter(p => p.teamKey === me.teamKey && p !== me);
+  const teammateAvgScore = teammates.length
+    ? teammates.reduce((acc, t) => acc + (t.carryScore || 50), 0) / teammates.length
+    : (me.win ? 58 : 40);
+  const myTeamStat = rawTeams.find(t => t.key === me.teamKey)?.game_stat || {};
+  const enemyTeamStat = rawTeams.find(t => t.key !== me.teamKey)?.game_stat || {};
+  const myTeamKills = Math.max(1, myTeamStat.champion_kill || 1);
+  const enemyTeamKills = Math.max(1, enemyTeamStat.champion_kill || 1);
+  const teamFate = classifyTeamFate({
+    teammateAvgScore,
+    teamKillRatio: myTeamKills / Math.max(1, myTeamKills + enemyTeamKills),
+    win: me.win,
+  });
+
+  const allBans = rawTeams.flatMap(t => t.banned_champions_names || []).filter(Boolean);
+  const compactRoster = orderedParticipants.map(p => ({
+    riotId: p.riotId,
+    gameName: p.gameName,
+    teamKey: p.teamKey,
+    isTarget: p.isTarget,
+    champIcon: p.champion.icon,
+    champName: p.champion.name,
+  }));
+
+  return {
+    id: g.id,
+    source: 'OPGG_WEB',
+    queueId: g.queue_id != null ? Number(g.queue_id) : null,
+    queueKey: qInfo.queueKey,
+    queueLabel: qInfo.queueLabel,
+    createdAt: g.created_at,
+    gameType: qInfo.queueLabel,
+    rawGameType: g.game_type,
+    durationSec: durSec,
+    durationSeconds: durSec,
+    durationFormatted: `${Math.floor(durMin)}m ${String(durSec % 60).padStart(2, '0')}s`,
+    averageTier: fbTier ? `${fbTier} ${fbDiv}`.trim() : qInfo.queueLabel,
+    result: me.win ? 'WIN' : 'LOSE',
+    isWin: me.win,
+    win: me.win,
+    position: me.position,
+    role: me.position,
+    champion: me.champion,
+    kills: me.kills,
+    deaths: me.deaths,
+    assists: me.assists,
+    kda: me.kda,
+    cs: me.cs,
+    csPerMin: me.csPerMin,
+    gold: me.gold,
+    goldPerMin: me.goldPerMin,
+    damage: me.damage,
+    damagePerMin: me.damagePerMin,
+    damageTaken: me.damageTaken,
+    turretDamage: me.turretDamage,
+    visionScore: me.visionScore,
+    visionPerMin: me.visionPerMin,
+    controlWards: me.controlWards,
+    wardsPlaced: me.wardsPlaced,
+    killParticipation: me.killParticipation,
+    largestMultiKill: me.largestMultiKill,
+    largestMultiKillLabel: MULTIKILL_LABELS[me.largestMultiKill] || null,
+    opScore: me.opScore,
+    opScoreRank: me.rank,
+    carryScore: me.carryScore,
+    ringTone: me.ringTone,
+    rank: me.rank,
+    rankBadge: me.rankBadge,
+    badgeTone: me.badgeTone,
+    teamFate,
+    teamQuality: teamFate,
+    directOpponent,
+    compactRoster,
+    teams,
+    participants: orderedParticipants.map(({ opScoreTimeline, ...rest }) => rest),
+    timeline: (me.opScoreTimeline || []).map(pt => ({
+      minute: Number((pt.second / 60).toFixed(1)),
+      score: pt.score,
+    })),
+    items: me.items,
+    trinket: me.trinket,
+    keystone: me.keystone,
+    subStyle: me.subStyle,
+    spells: me.spells,
+    objectives: {
+      myKills: myTeamStat.champion_kill || 0,
+      enemyKills: enemyTeamStat.champion_kill || 0,
+      myDragons: myTeamStat.dragon_kill || 0,
+      enemyDragons: enemyTeamStat.dragon_kill || 0,
+      myBarons: myTeamStat.baron_kill || 0,
+      enemyBarons: enemyTeamStat.baron_kill || 0,
+      myTowers: myTeamStat.tower_kill || 0,
+      enemyTowers: enemyTeamStat.tower_kill || 0,
+      myGrubs: myTeamStat.horde_kill || 0,
+      enemyGrubs: enemyTeamStat.horde_kill || 0,
+    },
+    bans: allBans,
+  };
+}
+
+function applyDetailToMatch(m, detail, gameName, tagLine) {
+  if (!detail?.participants?.length) return false;
+  const fullId = `${gameName}#${tagLine}`.toLowerCase();
+  const me = detail.participants.find(p => p.isTarget)
+    || detail.participants.find(p => `${p.gameName || ''}#${p.tagLine || ''}`.toLowerCase() === fullId)
+    || detail.participants.find(p => p.champion?.id === m.champion?.id);
+  if (!me) return false;
+
+  m.carryScore = me.carryScore ?? m.carryScore;
+  m.rank = me.rank ?? m.rank;
+  m.rankBadge = me.rankBadge ?? m.rankBadge;
+  m.badgeTone = me.badgeTone ?? m.badgeTone;
+  m.ringTone = scoreToTone(m.carryScore, m.rankBadge === 'MVP');
+  if (me.killParticipation > 0) m.killParticipation = me.killParticipation;
+  if (me.visionPerMin > 0) m.visionPerMin = me.visionPerMin;
+  m.participants = detail.participants;
+  m.teams = detail.teams;
+  const enemies = detail.participants.filter(p => p.teamKey !== me.teamKey);
+  const opp = enemies.find(e => normalizeRoleCode(e.position) === normalizeRoleCode(me.position || m.role)) || enemies[0];
+  if (opp) {
+    m.directOpponent = {
+      name: opp.champion?.name || 'Rival',
+      icon: opp.champion?.icon || opp.champion?.fallbackIcon || '',
+      role: normalizeRoleCode(opp.position),
+      riotId: opp.riotId || '',
+    };
+  }
+  const teammates = detail.participants.filter(p => p.teamKey === me.teamKey && p !== me);
+  if (teammates.length) {
+    const avgMate = teammates.reduce((s, t) => s + (t.carryScore || 50), 0) / teammates.length;
+    const fate = classifyTeamFate({ teammateAvgScore: avgMate, win: m.win });
+    m.teamFate = fate;
+    m.teamQuality = fate;
+  }
+  return true;
+}
+
+function applyCachedMatchDetailsSync(matches, gameName, tagLine) {
+  fs.mkdirSync(MATCH_DETAIL_CACHE_DIR, { recursive: true });
+  const uncached = [];
+  for (const m of matches.slice(0, 12)) {
+    if (!m.id || m.source === 'LCU' || m.source === 'OPGG_WEB') continue;
+    const diskFile = path.join(MATCH_DETAIL_CACHE_DIR, `${m.id}.json`);
+    if (fs.existsSync(diskFile)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(diskFile, 'utf8'));
+        if (parsed?.schemaVer === 3) {
+          applyDetailToMatch(m, parsed, gameName, tagLine);
+          continue;
+        }
+      } catch { /* ignore */ }
+    }
+    if (!m.directOpponent && m.createdAt) {
+      uncached.push(m);
+    }
+  }
+  return uncached;
+}
+
+async function warmUncachedMatchDetailsBackground(bundle, uncachedMatches, region, gameName, tagLine, cacheKey) {
+  if (!uncachedMatches.length) return;
+  try {
+    const batch = uncachedMatches.slice(0, 4);
+    const details = await Promise.allSettled(
+      batch.map(m => getMatchDetail(m.id, m.createdAt, region, gameName, tagLine, { includeTiers: false }))
+    );
+    let updated = false;
+    batch.forEach((m, idx) => {
+      const r = details[idx];
+      if (r.status === 'fulfilled' && r.value) {
+        if (applyDetailToMatch(m, r.value, gameName, tagLine)) updated = true;
+      }
+    });
+    if (updated) {
+      bundle.teamFateSummary = computeTeamFateSummary(bundle.recentMatches);
+      setCached(cacheKey, bundle);
+      writeBundleToDisk(region, gameName, tagLine, bundle);
+    }
+  } catch { /* non-fatal background warm */ }
+}
+
+export async function getSummonerBundle(gameName = 'MAVA', tagLine = 'NKP', region = 'euw', forceRefresh = false) {
+  const reg = region.toLowerCase();
+  const cacheKey = `summoner:v3:${reg}:${gameName.toLowerCase()}#${tagLine.toLowerCase()}`;
+  if (!forceRefresh) {
+    const memHit = getCached(cacheKey, BUNDLE_TTL_MS);
+    if (memHit) return memHit;
+    const diskHit = readBundleFromDisk(reg, gameName, tagLine, BUNDLE_TTL_MS);
+    if (diskHit) return setCached(cacheKey, diskHit);
+  }
+
+  const inflightKey = `${cacheKey}:${forceRefresh ? '1' : '0'}`;
+  if (inflightBundles.has(inflightKey)) {
+    return inflightBundles.get(inflightKey);
+  }
+
+  const job = (async () => {
+    const [mayhemCat, catalog, profileRaw] = await Promise.all([
+      getMayhemStaticCatalog().catch(() => ({ itemsById: {} })),
+      getDDragonCatalog(),
+      callOpggTool('lol_get_summoner_profile', {
+        game_name: gameName,
+        tag_line: tagLine,
+        region: reg,
+        desired_output_fields: SLIM_PROFILE_FIELDS,
+      }),
+    ]);
+
+    const mayhemItemsById = mayhemCat?.itemsById || {};
+    const s = profileRaw?.data?.summoner;
+    if (!s) {
+      throw new Error(`No se encontró el invocador ${gameName}#${tagLine} en ${region.toUpperCase()}`);
+    }
+
+    const soloRank = (s.league_stats || []).find(l => l.game_type === 'SOLORANKED');
+    const flexRank = (s.league_stats || []).find(l => l.game_type === 'FLEXRANKED');
+    const targetRiotId = `${s.game_name}#${s.tagline}`;
+
+    // Primary fast paginated fetch: Page 1 + Page 2 (~36-40 full 10-player matches)
+    let webMatches = [];
+    let nextMatchesCursor = null;
+    if (s.summoner_id) {
+      const p1 = await fetchOpggWebGamesPage(reg, s.summoner_id, { limit: 20 });
+      if (p1?.data?.length) {
+        const p2 = p1.meta?.last_game_created_at
+          ? await fetchOpggWebGamesPage(reg, s.summoner_id, { limit: 20, endedAt: p1.meta.last_game_created_at })
+          : null;
+        const rawCombined = [...p1.data, ...(p2?.data || [])];
+        const seenGameIds = new Set();
+        for (const g of rawCombined) {
+          if (!g?.id || seenGameIds.has(g.id)) continue;
+          seenGameIds.add(g.id);
+          const norm = normalizeOpggWebFullGame(g, targetRiotId, s.puuid, catalog, mayhemItemsById);
+          if (norm) webMatches.push(norm);
+        }
+        nextMatchesCursor = p2?.meta?.last_game_created_at || p1.meta?.last_game_created_at || null;
+      }
+    }
+
+    // Fallback to MCP matches only if paginated OP.GG endpoint failed
+    let fallbackRawHistory = [];
+    if (!webMatches.length) {
+      const matchesRaw = await callOpggTool('lol_list_summoner_matches', {
+        game_name: gameName,
+        tag_line: tagLine,
+        region: reg,
+        limit: 20,
+        desired_output_fields: SLIM_MATCHES_FIELDS,
+      }).catch(() => ({}));
+      fallbackRawHistory = matchesRaw?.data?.game_history || [];
+    }
+
+    const diagnostics = buildHighEloDiagnostics(s, fallbackRawHistory, catalog, mayhemItemsById);
+    const baseOpggMatches = webMatches.length ? webMatches : diagnostics.recentMatches;
+    const fullLcu = await fetchLcuMatchHistoryForSummoner(catalog, mayhemItemsById, targetRiotId).catch(() => []);
+    const combinedMatches = mergeMultiModeMatches(baseOpggMatches, fullLcu);
+    diagnostics.recentMatches = mergeAndPersistSummonerHistory(reg, s.game_name, s.tagline, combinedMatches);
+
+    const uncachedForWarm = applyCachedMatchDetailsSync(diagnostics.recentMatches, s.game_name, s.tagline);
+    const rolePerformance = buildRolePerformance(diagnostics.recentMatches, diagnostics.rawChampStats);
+    const rankedAnalytics = buildRankedAnalytics(s, soloRank, flexRank, diagnostics.recentMatches);
+    const teamFateSummary = computeTeamFateSummary(diagnostics.recentMatches);
+
+    const soloQueueObj = soloRank ? {
+      tier: soloRank.tier_info?.tier || 'UNRANKED',
+      tierEs: TIER_ES[String(soloRank.tier_info?.tier || '').toUpperCase()] || soloRank.tier_info?.tier || 'UNRANKED',
+      division: divToRoman(soloRank.tier_info?.division) || String(soloRank.tier_info?.division || ''),
+      lp: soloRank.tier_info?.lp ?? 0,
+      tierImage: soloRank.tier_info?.tier_image_url || medalUrl(soloRank.tier_info?.tier),
+      tierColor: TIER_COLORS[String(soloRank.tier_info?.tier || '').toUpperCase()] || '#94a3b8',
+      wins: soloRank.win || 0,
+      losses: soloRank.lose || 0,
+      winRate: Number((((soloRank.win || 0) / Math.max(1, (soloRank.win || 0) + (soloRank.lose || 0))) * 100).toFixed(1))
+    } : null;
+
+    const currentTotalLp = soloQueueObj
+      ? tierToTotalLp(soloQueueObj.tier, soloQueueObj.division, soloQueueObj.lp)
+      : null;
+    const predBase = computeAiRankPrediction({
+      soloQueue: soloQueueObj,
+      soloPeak: rankedAnalytics.soloPeak,
+      estimatedMmr: rankedAnalytics.estimatedMmr,
+      currentTotalLp,
+      recentMatches: diagnostics.recentMatches,
+      teamFateSummary,
+    });
+    const aiRankPrediction = predBase ? {
+      ...predBase,
+      predictedRank: totalLpToTierObj(predBase.predictedTotalLp),
+      currentRank: currentTotalLp != null ? totalLpToTierObj(currentTotalLp) : null,
+    } : null;
+
+    const bundle = {
+      bundleSchemaVer: 3,
+      fetchedAt: new Date().toISOString(),
+      opggUrl: `https://www.op.gg/summoners/${reg}/${encodeURIComponent(s.game_name)}-${encodeURIComponent(s.tagline)}`,
+      summonerInternalId: s.summoner_id || null,
+      nextMatchesCursor,
+      summoner: {
+        gameName: s.game_name,
+        tagLine: s.tagline,
+        puuid: s.puuid || null,
+        summonerId: s.summoner_id || null,
+        region: region.toUpperCase(),
+        level: s.level,
+        profileIcon: s.profile_image_url,
+        ladderRank: rankedAnalytics.ladderRank,
+        soloPeak: rankedAnalytics.soloPeak,
+        flexPeak: rankedAnalytics.flexPeak,
+        estimatedMmr: rankedAnalytics.estimatedMmr,
+        lpSeries: rankedAnalytics.lpSeries,
+        lpDelta7d: rankedAnalytics.lpDelta7d,
+        lpDelta30d: rankedAnalytics.lpDelta30d,
+        soloQueue: soloQueueObj,
+        flexQueue: flexRank ? {
+          tier: flexRank.tier_info?.tier || 'UNRANKED',
+          tierEs: TIER_ES[String(flexRank.tier_info?.tier || '').toUpperCase()] || flexRank.tier_info?.tier || 'UNRANKED',
+          division: divToRoman(flexRank.tier_info?.division) || String(flexRank.tier_info?.division || ''),
+          lp: flexRank.tier_info?.lp ?? 0,
+          tierImage: flexRank.tier_info?.tier_image_url || medalUrl(flexRank.tier_info?.tier),
+          tierColor: TIER_COLORS[String(flexRank.tier_info?.tier || '').toUpperCase()] || '#94a3b8',
+          wins: flexRank.win || 0,
+          losses: flexRank.lose || 0,
+          winRate: Number((((flexRank.win || 0) / Math.max(1, (flexRank.win || 0) + (flexRank.lose || 0))) * 100).toFixed(1))
+        } : null,
+        lpHistory: rankedAnalytics.lpSeries
+      },
+      teamFateSummary,
+      aiRankPrediction,
+      rolePerformance,
+      ...diagnostics
+    };
+
+    setCached(cacheKey, bundle);
+    writeBundleToDisk(reg, s.game_name, s.tagline, bundle);
+    if (uncachedForWarm.length) {
+      void warmUncachedMatchDetailsBackground(bundle, uncachedForWarm, reg, s.game_name, s.tagline, cacheKey);
+    }
+    return bundle;
+  })();
+
+  inflightBundles.set(inflightKey, job);
+  try {
+    return await job;
+  } finally {
+    inflightBundles.delete(inflightKey);
+  }
+}
+
+export async function loadMoreSummonerMatches({ region = 'euw', summonerId, riotId = 'MAVA#NKP', puuid = '', endedAt }) {
+  if (!summonerId || !endedAt) return { matches: [], nextCursor: null };
+  const [mayhemCat, catalog, page] = await Promise.all([
+    getMayhemStaticCatalog().catch(() => ({ itemsById: {} })),
+    getDDragonCatalog(),
+    fetchOpggWebGamesPage(region, summonerId, { limit: 20, endedAt }),
+  ]);
+  const mayhemItemsById = mayhemCat?.itemsById || {};
+  const raw = page?.data || [];
+  const matches = [];
+  for (const g of raw) {
+    const norm = normalizeOpggWebFullGame(g, riotId, puuid, catalog, mayhemItemsById);
+    if (norm) matches.push(norm);
+  }
+  const [gn, tl] = String(riotId || 'MAVA#NKP').split('#');
+  if (gn && tl && matches.length) {
+    mergeAndPersistSummonerHistory(region, gn, tl, matches);
+  }
+  return {
+    matches,
+    nextCursor: page?.meta?.last_game_created_at || null,
+  };
+}
+
+export async function getMatchDetail(gameId, createdAt, region = 'euw', gameName = 'MAVA', tagLine = 'NKP', options = {}) {
+  const includeTiers = Boolean(options?.includeTiers);
+  const cacheKey = `match:v3:${region}:${gameId}:${gameName.toLowerCase()}#${tagLine.toLowerCase()}:t${includeTiers ? 1 : 0}`;
   const cached = getCached(cacheKey, 600_000);
   if (cached) return cached;
+
+  const retargetList = (list) => list.map(p => ({
+    ...p,
+    isTarget: `${p.gameName}#${p.tagLine}`.toLowerCase() === `${gameName}#${tagLine}`.toLowerCase()
+      || p.gameName?.toLowerCase() === gameName.toLowerCase(),
+  }));
+
+  const diskFile = path.join(MATCH_DETAIL_CACHE_DIR, `${gameId}.json`);
+  let diskParsed = null;
+  if (fs.existsSync(diskFile)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(diskFile, 'utf8'));
+      if (parsed?.schemaVer === 3 && parsed?.participants?.length) {
+        diskParsed = parsed;
+        if (!includeTiers || parsed.tiersComplete) {
+          return setCached(cacheKey, { ...parsed, participants: retargetList(parsed.participants) });
+        }
+      }
+    } catch { /* ignore */ }
+  }
+
+  // If Stage 1 is already cached on disk and caller requests ?tiers=1, only enrich tiers without re-fetching match detail!
+  if (diskParsed && includeTiers && !diskParsed.tiersComplete) {
+    const tierLookup = diskParsed.queueLabel !== 'Arena'
+      ? await fetchParticipantSoloTiers(diskParsed.participants, region, null, { fetchRemote: true })
+      : { tiersMap: {}, fallback: null };
+
+    const updatedParticipants = diskParsed.participants.map(p => {
+      const tKey = `${region.toLowerCase()}:${String(p.gameName || '').toLowerCase()}#${String(p.tagLine || '').toLowerCase()}`;
+      const hit = tierLookup.tiersMap[tKey];
+      return hit
+        ? { ...p, tierLabel: hit.tierLabel, tierImage: hit.tierImage, tierColor: hit.tierColor }
+        : p;
+    });
+    const updatedPayload = { ...diskParsed, tiersComplete: true, participants: updatedParticipants };
+    try {
+      fs.writeFileSync(diskFile, JSON.stringify(updatedPayload), 'utf8');
+    } catch { /* ignore */ }
+    return setCached(cacheKey, { ...updatedPayload, participants: retargetList(updatedParticipants) });
+  }
+
+  const mayhemCat = await getMayhemStaticCatalog().catch(() => ({ itemsById: {} }));
+  const mayhemItemsById = mayhemCat?.itemsById || {};
 
   const [catalog, detailRaw] = await Promise.all([
     getDDragonCatalog(),
@@ -608,20 +1805,97 @@ export async function getMatchDetail(gameId, createdAt, region = 'euw', gameName
   ]);
 
   const gd = detailRaw?.data?.game_detail || detailRaw?.data || detailRaw;
-  const rawParticipants = gd?.participants || (gd?.teams || []).flatMap(t =>
+  const rawTeams = Array.isArray(gd?.teams) ? gd.teams : [];
+  const rawParticipants = gd?.participants || rawTeams.flatMap(t =>
     (t.participants || []).map(p => ({ ...p, team_key: p.team_key || t.key }))
   );
+  const qInfo = classifyMatchQueue({ queueId: gd?.queue_id, gameType: gd?.game_type, gameMap: gd?.game_map });
+  const durMin = Math.max(1, (gd?.game_length_second || 1800) / 60);
+
+  const teams = rawTeams.map(t => ({
+    key: t.key,
+    sideLabel: t.key === 'BLUE' ? 'Lado azul' : 'Lado rojo',
+    isWin: Boolean(t.game_stat?.is_win),
+    objectives: {
+      barons: t.game_stat?.baron_kill || 0,
+      dragons: t.game_stat?.dragon_kill || 0,
+      heralds: t.game_stat?.rift_herald_kill || 0,
+      grubs: t.game_stat?.horde_kill || 0,
+      towers: t.game_stat?.tower_kill || 0,
+      kills: t.game_stat?.champion_kill || 0,
+      gold: t.game_stat?.gold_earned || 0,
+    }
+  }));
+
+  const teamKillsMap = {};
+  for (const p of rawParticipants) {
+    const tk = p.team_key || 'BLUE';
+    teamKillsMap[tk] = (teamKillsMap[tk] || 0) + (p.stats?.kill || 0);
+  }
+
+  const tierLookup = qInfo.queueKey !== 'arena'
+    ? await fetchParticipantSoloTiers(rawParticipants, region, gd?.average_tier_info, { fetchRemote: includeTiers })
+    : { tiersMap: {}, fallback: { tier: 'ARENA', tierLabel: 'ARENA', tierImage: medalUrl('UNRANKED'), tierColor: '#94a3b8' }, missingCount: 0 };
+
+  const tiersComplete = qInfo.queueKey === 'arena' || includeTiers || tierLookup.missingCount === 0;
+
   const participants = rawParticipants.map(p => {
     const st = p.stats || {};
-    const durMin = Math.max(1, (gd?.game_length_second || 1800) / 60);
     const champImgs = resolveChampImages(catalog, p.champion_id, p.champion_name);
     const totalCs = (st.minion_kill || 0) + (st.neutral_minion_kill || 0);
+    const k = st.kill || 0;
+    const d = st.death || 0;
+    const a = st.assist || 0;
+    const kp = teamKillsMap[p.team_key] > 0 ? Math.min(1, (k + a) / teamKillsMap[p.team_key]) : 0;
+    const role = normalizeRoleCode(p.position || 'MID');
+    const isWin = st.result === 'WIN';
+    const damage = st.total_damage_dealt_to_champions || 0;
+    const damagePerMin = Math.round(damage / durMin);
+    const wardsPlaced = st.ward_place || 0;
+    const controlWards = st.vision_wards_bought_in_game || 0;
+    const visionPerMin = Number((((wardsPlaced * 1.65) + (controlWards * 2.5)) / durMin).toFixed(1));
+
+    const csInfo = computeCarryScore0To100(
+      {
+        kills: k,
+        deaths: d,
+        assists: a,
+        cs: totalCs,
+        damage,
+        gold: st.gold_earned || 0,
+        visionScore: Math.round(visionPerMin * durMin),
+        killParticipation: kp,
+        turretDamage: st.damage_dealt_to_turrets || st.damage_to_turret || 0,
+        opScore: st.op_score || 0,
+        win: isWin,
+        role,
+        queueKey: qInfo.queueKey,
+      },
+      { durationMin: durMin, win: isWin, role, queueKey: qInfo.queueKey }
+    );
+
+    const gn = p.summoner?.game_name || 'Player';
+    const tl = p.summoner?.tagline || '';
+    const tKey = `${region.toLowerCase()}:${gn.toLowerCase()}#${tl.toLowerCase()}`;
+    const tierObj = tierLookup.tiersMap[tKey] || tierLookup.fallback;
+
+    const itemObjs = (p.items || [])
+      .map((id, idx) => resolveItemWithMayhem(id, p.items_names?.[idx], catalog, mayhemItemsById))
+      .filter(Boolean);
+    const trinket = p.role_bound_item
+      ? resolveItemWithMayhem(p.role_bound_item, null, catalog, mayhemItemsById)
+      : null;
+
     return {
-      riotId: `${p.summoner?.game_name || 'Player'}#${p.summoner?.tagline || ''}`,
-      isTarget: Boolean(p.is_target) || (p.summoner?.game_name?.toLowerCase() === gameName.toLowerCase()),
+      gameName: gn,
+      tagLine: tl,
+      riotId: tl ? `${gn}#${tl}` : gn,
+      isTarget: Boolean(p.is_target) || (`${gn}#${tl}`.toLowerCase() === `${gameName}#${tagLine}`.toLowerCase()),
       teamKey: p.team_key,
-      position: p.position,
-      tier: p.tier_info ? `${p.tier_info.tier || ''} ${p.tier_info.division || ''}`.trim() : '',
+      position: role,
+      tierLabel: tierObj.tierLabel,
+      tierImage: tierObj.tierImage,
+      tierColor: tierObj.tierColor,
       champion: {
         id: p.champion_id,
         name: champImgs.name,
@@ -630,30 +1904,76 @@ export async function getMatchDetail(gameId, createdAt, region = 'euw', gameName
         fallbackIcon: champImgs.fallbackIcon,
         level: st.champion_level || 18
       },
-      kills: st.kill || 0,
-      deaths: st.death || 0,
-      assists: st.assist || 0,
+      win: isWin,
+      kills: k,
+      deaths: d,
+      assists: a,
       cs: totalCs,
-      csPerMin: Number((totalCs / durMin).toFixed(2)),
+      csPerMin: Number((totalCs / durMin).toFixed(1)),
+      visionPerMin,
       gold: st.gold_earned || 0,
-      damage: st.total_damage_dealt_to_champions || 0,
+      damage,
+      damagePerMin,
       damageTaken: st.total_damage_taken || 0,
       turretDamage: st.damage_dealt_to_turrets || st.damage_to_turret || 0,
-      controlWards: st.vision_wards_bought_in_game || 0,
+      controlWards,
+      wardsPlaced,
+      killParticipation: Number(kp.toFixed(2)),
       opScore: st.op_score || 0,
-      items: (p.items || []).filter(Boolean).map((id, idx) => ({
-        id,
-        name: p.items_names?.[idx] || catalog.items?.[String(id)]?.nameEs || `Item ${id}`,
-        icon: `https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/img/item/${id}.png`
-      }))
+      carryScore: csInfo.carryScore,
+      ringTone: csInfo.ringTone,
+      spells: (p.spells || []).map(resolveSpell),
+      keystone: catalog.runeById?.[p.rune?.primary_rune_id] || null,
+      subStyle: catalog.runeById?.[p.rune?.secondary_page_id] || null,
+      items: itemObjs.slice(0, 6),
+      trinket,
     };
   });
 
-  return setCached(cacheKey, {
-    gameId,
-    durationSec: gd?.game_length_second || 1800,
-    participants
+  // Sort overall by carryScore desc; Winning #1 = MVP, Losing #1 = ACE, others ordinal
+  const overallRanked = [...participants].sort((a, b) =>
+    (b.carryScore - a.carryScore) || (b.opScore - a.opScore) || (b.damage - a.damage)
+  );
+  const winMvp = overallRanked.find(p => p.win);
+  const loseAce = overallRanked.find(p => !p.win);
+  overallRanked.forEach((p, idx) => {
+    p.rank = idx + 1;
+    if (winMvp && p === winMvp) {
+      p.rankBadge = 'MVP';
+      p.badgeTone = 'mvp';
+      p.ringTone = scoreToTone(p.carryScore, true);
+    } else if (loseAce && p === loseAce) {
+      p.rankBadge = 'ACE';
+      p.badgeTone = 'ace';
+      p.ringTone = scoreToTone(p.carryScore, false);
+    } else {
+      p.rankBadge = ordinalRank(idx + 1);
+      p.badgeTone = 'ord';
+      p.ringTone = scoreToTone(p.carryScore, false);
+    }
   });
+
+  // Order within teams: BLUE (TOP..SUP) then RED (TOP..SUP)
+  const orderedParticipants = [
+    ...participants.filter(p => p.teamKey === 'BLUE').sort((a, b) => (ROLE_SORT_INDEX[a.position] ?? 5) - (ROLE_SORT_INDEX[b.position] ?? 5)),
+    ...participants.filter(p => p.teamKey !== 'BLUE').sort((a, b) => (ROLE_SORT_INDEX[a.position] ?? 5) - (ROLE_SORT_INDEX[b.position] ?? 5)),
+  ];
+
+  const payload = {
+    schemaVer: 3,
+    tiersComplete,
+    gameId,
+    queueLabel: qInfo.queueLabel,
+    durationSec: gd?.game_length_second || 1800,
+    teams,
+    participants: orderedParticipants,
+  };
+  try {
+    fs.mkdirSync(MATCH_DETAIL_CACHE_DIR, { recursive: true });
+    fs.writeFileSync(diskFile, JSON.stringify(payload), 'utf8');
+  } catch { /* ignore */ }
+
+  return setCached(cacheKey, payload);
 }
 
 export async function getChampionMeta(champion = 'YASUO', position = 'mid') {
@@ -697,4 +2017,179 @@ export async function getChampionMeta(champion = 'YASUO', position = 'mid') {
     hardMatchups: (d.strong_counters || []).slice(0, 6).map(mapCounter),
     favorableMatchups: (d.weak_counters || []).slice(0, 6).map(mapCounter)
   });
+}
+
+function parseOpggSearchPageHtml(html, reg) {
+  if (!html || typeof html !== 'string') return [];
+  const unescaped = html.replace(/\\"/g, '"');
+  const results = [];
+  const seen = new Set();
+  const re = /"game_name":"([^"]+)","tagline":"([^"]+)"[\s\S]{0,420}?"profile_image_url":"([^"]+)"[\s\S]{0,120}?"level":(\d+)[\s\S]{0,220}?(?:"solo_tier_info":(\{[^}]+\}|null))/g;
+  let m;
+  while ((m = re.exec(unescaped)) !== null) {
+    const gn = m[1];
+    const tl = m[2];
+    const rUpper = String(reg || 'euw').toUpperCase();
+    const key = `${gn}#${tl}:${rUpper}`.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    let tierObj = null;
+    if (m[5] && m[5] !== 'null') {
+      try { tierObj = JSON.parse(m[5]); } catch { /* ignore */ }
+    }
+    const tUpper = tierObj?.tier ? String(tierObj.tier).toUpperCase() : '';
+    const divRom = divToRoman(tierObj?.division);
+    results.push({
+      gameName: gn,
+      tagLine: tl,
+      riotId: `${gn}#${tl}`,
+      region: rUpper,
+      profileIcon: m[3],
+      level: Number(m[4] || 1),
+      tier: tUpper || null,
+      tierLabel: tUpper ? `${TIER_ES[tUpper] || tUpper}${divRom ? ' ' + divRom : ''}` : null,
+      tierImage: tUpper ? medalUrl(tUpper) : null,
+      tierColor: TIER_COLORS[tUpper] || '#94a3b8',
+      lp: tierObj?.lp ?? null,
+    });
+  }
+  return results;
+}
+
+export async function searchSummonersAutocomplete(query, region = 'euw') {
+  const q = String(query || '').trim();
+  const reg = String(region || 'euw').toLowerCase();
+  if (!q) return [];
+
+  const cacheKey = `autocomplete:${reg}:${q.toLowerCase()}`;
+  const cached = getCached(cacheKey, 120_000);
+  if (cached) return cached;
+
+  const qLower = q.toLowerCase();
+  const [qName, qTag] = q.includes('#') ? q.split('#').map(x => x.trim()) : [q, ''];
+  const qNameLower = qName.toLowerCase();
+
+  // Check local cached bundles first for instant offline/visited hits
+  const localHits = [];
+  try {
+    if (fs.existsSync(SUMMONER_BUNDLE_CACHE_DIR)) {
+      for (const fname of fs.readdirSync(SUMMONER_BUNDLE_CACHE_DIR)) {
+        if (!fname.endsWith('.json')) continue;
+        try {
+          const parsed = JSON.parse(fs.readFileSync(path.join(SUMMONER_BUNDLE_CACHE_DIR, fname), 'utf8'));
+          const s = parsed?.bundle?.summoner;
+          if (!s?.gameName) continue;
+          const full = `${s.gameName}#${s.tagLine}`.toLowerCase();
+          if (full.includes(qLower) || s.gameName.toLowerCase().includes(qNameLower)) {
+            localHits.push({
+              gameName: s.gameName,
+              tagLine: s.tagLine,
+              riotId: `${s.gameName}#${s.tagLine}`,
+              region: String(s.region || 'EUW').toUpperCase(),
+              profileIcon: s.profileIcon,
+              level: s.level || 1,
+              tier: s.soloQueue?.tier || null,
+              tierLabel: s.soloQueue ? `${s.soloQueue.tierEs || s.soloQueue.tier} ${s.soloQueue.division || ''}`.trim() : null,
+              tierImage: s.soloQueue?.tierImage || null,
+              tierColor: s.soloQueue?.tierColor || '#94a3b8',
+              lp: s.soloQueue?.lp ?? null,
+              isCachedLocal: true,
+            });
+          }
+        } catch { /* ignore */ }
+      }
+    }
+  } catch { /* ignore */ }
+
+  // Determine regions to query in parallel (selected region + popular global regions when no tag specified)
+  const targetRegions = reg === 'all'
+    ? ['euw', 'kr', 'na', 'eune']
+    : (qTag ? [reg] : [reg, ...['euw', 'na', 'kr'].filter(r => r !== reg).slice(0, 2)]);
+
+  const tasks = targetRegions.map(async (rCode) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2400);
+    try {
+      const url = `https://op.gg/summoners/search?q=${encodeURIComponent(qName)}&region=${encodeURIComponent(rCode)}`;
+      const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: controller.signal });
+      if (!res.ok) return [];
+      const html = await res.text();
+      return parseOpggSearchPageHtml(html, rCode);
+    } catch {
+      return [];
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  // If user typed Name#TAG, also resolve exact Riot ID via MCP in parallel
+  if (qName && qTag) {
+    const checkReg = reg === 'all' ? 'euw' : reg;
+    tasks.push((async () => {
+      try {
+        const res = await Promise.race([
+          callOpggTool('lol_get_summoner_profile', {
+            game_name: qName,
+            tag_line: qTag,
+            region: checkReg,
+            desired_output_fields: [
+              'data.summoner.{game_name,level,profile_image_url,tagline}',
+              'data.summoner.league_stats[].{game_type,tier_info.{division,lp,tier}}'
+            ]
+          }),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 2200))
+        ]);
+        const s = res?.data?.summoner;
+        if (!s?.game_name) return [];
+        const solo = (s.league_stats || []).find(l => l.game_type === 'SOLORANKED')?.tier_info;
+        const tUpper = solo?.tier ? String(solo.tier).toUpperCase() : '';
+        const divRom = divToRoman(solo?.division);
+        return [{
+          gameName: s.game_name,
+          tagLine: s.tagline,
+          riotId: `${s.game_name}#${s.tagline}`,
+          region: checkReg.toUpperCase(),
+          profileIcon: s.profile_image_url,
+          level: s.level || 1,
+          tier: tUpper || null,
+          tierLabel: tUpper ? `${TIER_ES[tUpper] || tUpper}${divRom ? ' ' + divRom : ''}` : null,
+          tierImage: tUpper ? medalUrl(tUpper) : null,
+          tierColor: TIER_COLORS[tUpper] || '#94a3b8',
+          lp: solo?.lp ?? null,
+        }];
+      } catch {
+        return [];
+      }
+    })());
+  }
+
+  const batches = await Promise.all(tasks);
+  const mergedMap = new Map();
+  for (const item of [...localHits, ...batches.flat()]) {
+    if (!item?.gameName) continue;
+    if (qTag && !String(item.tagLine || '').toLowerCase().startsWith(qTag.toLowerCase())) continue;
+    const key = `${item.riotId}:${item.region}`.toLowerCase();
+    const prev = mergedMap.get(key);
+    if (!prev || (!prev.tier && item.tier) || item.isCachedLocal) {
+      mergedMap.set(key, item);
+    }
+  }
+
+  const ranked = Array.from(mergedMap.values()).map(item => {
+    let score = 0;
+    const gnLow = item.gameName.toLowerCase();
+    const fullLow = item.riotId.toLowerCase();
+    if (fullLow === qLower) score += 120;
+    if (gnLow === qNameLower) score += 45;
+    else if (gnLow.startsWith(qNameLower)) score += 22;
+    if (reg !== 'all' && item.region.toLowerCase() === reg) score += 28;
+    if (item.tier) score += 20;
+    if (item.isCachedLocal) score += 8;
+    score += Math.min(10, (item.level || 0) / 100);
+    return { ...item, _score: score };
+  });
+
+  ranked.sort((a, b) => b._score - a._score);
+  const finalResults = ranked.slice(0, 10).map(({ _score, isCachedLocal, ...clean }) => clean);
+  return setCached(cacheKey, finalResults);
 }

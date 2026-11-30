@@ -798,12 +798,12 @@ async function createWindow() {
     show: true,
     title: 'MAVA#NKP · High-Elo LoL Coach',
     icon: nativeImage.createFromPath(process.platform === 'win32' ? ICON_ICO : ICON_PNG),
-    backgroundColor: '#060912',
+    backgroundColor: '#050507',
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',
     titleBarOverlay: {
-      color: '#0a0f1c',
-      symbolColor: '#cbd5e1',
+      color: '#08080b',
+      symbolColor: '#e2e8f0',
       height: 38
     },
     webPreferences: {
