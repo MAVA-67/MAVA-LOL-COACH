@@ -1301,10 +1301,28 @@ function renderDpmProfileTab() {
       const url = `/api/summoner-more-matches?region=${encodeURIComponent(reg)}&summonerId=${encodeURIComponent(b.summonerInternalId)}&riotId=${encodeURIComponent(`${s.gameName}#${s.tagLine}`)}&puuid=${encodeURIComponent(s.puuid || '')}&endedAt=${encodeURIComponent(b.nextMatchesCursor)}`;
       const res = await fetch(url).then((r) => r.json());
       if (Array.isArray(res?.matches) && res.matches.length) {
-        const seen = new Set((b.recentMatches || []).map((x) => String(x.id)));
+        const list = Array.isArray(b.recentMatches) ? b.recentMatches : [];
+        const normEnd = (m) => {
+          const ts = Date.parse(m?.createdAt || '') || 0;
+          const durMs = Number(m?.durationSec || m?.durationSeconds || 0) * 1000;
+          return m?.source === 'LCU' ? ts + durMs : ts;
+        };
         for (const nm of res.matches) {
-          if (!seen.has(String(nm.id))) b.recentMatches.push(nm);
+          const dupIdx = list.findIndex((x) => {
+            if (String(x.id) === String(nm.id)) return true;
+            const sameChamp = (Number(x.champion?.id) > 0 && Number(x.champion?.id) === Number(nm.champion?.id))
+              || (x.champion?.name && x.champion.name.toLowerCase() === (nm.champion?.name || '').toLowerCase());
+            const durDiff = Math.abs(Number(x.durationSec || x.durationSeconds || 0) - Number(nm.durationSec || nm.durationSeconds || 0));
+            return sameChamp && x.kills === nm.kills && x.deaths === nm.deaths && x.assists === nm.assists
+              && durDiff <= 25 && Math.abs(normEnd(x) - normEnd(nm)) <= 300_000;
+          });
+          if (dupIdx === -1) {
+            list.push(nm);
+          } else if (list[dupIdx].source === 'LCU' && nm.source !== 'LCU') {
+            list[dupIdx] = nm;
+          }
         }
+        b.recentMatches = list;
         b.nextMatchesCursor = res.nextCursor || null;
         renderDpmProfileTab();
       } else {

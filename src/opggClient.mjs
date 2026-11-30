@@ -908,40 +908,96 @@ function buildHighEloDiagnostics(summoner, matches, catalog, mayhemItemsById = {
   };
 }
 
-function mergeMultiModeMatches(opggMatches, lcuMatches) {
-  const merged = [...opggMatches];
-  for (const lm of lcuMatches) {
-    const lmTs = Date.parse(lm.createdAt || '') || 0;
-    const isDuplicate = merged.some(om => {
-      if (String(om.id) === String(lm.id)) return true;
-      const omTs = Date.parse(om.createdAt || '') || 0;
-      const sameChamp = (om.champion?.id && om.champion.id === lm.champion?.id) ||
-        (om.champion?.name && om.champion.name.toLowerCase() === (lm.champion?.name || '').toLowerCase());
-      return sameChamp && Math.abs(omTs - lmTs) < 240_000 && om.kills === lm.kills && om.deaths === lm.deaths;
-    });
-    if (!isDuplicate) {
-      merged.push(lm);
+function getMatchDurationSec(m) {
+  return Number(m?.durationSec || m?.durationSeconds || 0);
+}
+
+function getMatchNormalizedTimestamps(m) {
+  const ts = Date.parse(m?.createdAt || '') || 0;
+  const durSec = getMatchDurationSec(m);
+  const durMs = durSec * 1000;
+  if (m?.source === 'LCU') {
+    return { ts, durSec, startTs: ts, endTs: ts + durMs };
+  }
+  return { ts, durSec, startTs: ts - durMs, endTs: ts };
+}
+
+function isSameChampRecord(a, b) {
+  const idA = Number(a?.champion?.id || 0);
+  const idB = Number(b?.champion?.id || 0);
+  if (idA > 0 && idB > 0) return idA === idB;
+  const nA = String(a?.champion?.ddKey || a?.champion?.name || '').toLowerCase().trim();
+  const nB = String(b?.champion?.ddKey || b?.champion?.name || '').toLowerCase().trim();
+  return Boolean(nA && nB && nA === nB);
+}
+
+function isSameMatchRecord(a, b) {
+  if (!a || !b) return false;
+  if (a.id && b.id && String(a.id) === String(b.id)) return true;
+  if (!isSameChampRecord(a, b)) return false;
+  if (Number(a.kills) !== Number(b.kills) || Number(a.deaths) !== Number(b.deaths) || Number(a.assists) !== Number(b.assists)) {
+    return false;
+  }
+  const ta = getMatchNormalizedTimestamps(a);
+  const tb = getMatchNormalizedTimestamps(b);
+  if (ta.durSec > 0 && tb.durSec > 0 && Math.abs(ta.durSec - tb.durSec) > 25) {
+    return false;
+  }
+  // LCU uses game start time while OP.GG uses game end time: compare normalized end/start timestamps (tolerance 5m)
+  return (
+    Math.abs(ta.endTs - tb.endTs) <= 300_000 ||
+    Math.abs(ta.startTs - tb.startTs) <= 300_000 ||
+    Math.abs(ta.ts - tb.ts) <= 300_000
+  );
+}
+
+function matchSourcePriority(m) {
+  let base = 0;
+  if (m?.source === 'OPGG_WEB') base = 30;
+  else if (m?.source === 'OPGG') base = 20;
+  else if (m?.source === 'LCU') base = 10;
+  if (Array.isArray(m?.participants) && m.participants.length >= 2) base += 2;
+  if (Number(m?.opScore || 0) > 0 && m?.source !== 'LCU') base += 1;
+  return base;
+}
+
+function coalesceMatchRecords(a, b) {
+  const [primary, secondary] = matchSourcePriority(a) >= matchSourcePriority(b) ? [a, b] : [b, a];
+  const merged = { ...primary };
+  if (secondary.queueKey === 'mayhem') {
+    merged.queueKey = 'mayhem';
+    merged.queueLabel = 'ARAM Mayhem';
+    merged.gameType = 'ARAM Mayhem';
+  }
+  if (secondary.directOpponent && !merged.directOpponent) merged.directOpponent = secondary.directOpponent;
+  if (Array.isArray(secondary.items) && secondary.items.some(it => Number(it.id) >= 100000) && !merged.items?.some(it => Number(it.id) >= 100000)) {
+    merged.items = secondary.items;
+  }
+  if (Array.isArray(secondary.participants) && secondary.participants.length && !merged.participants?.length) {
+    merged.participants = secondary.participants;
+  }
+  if (Array.isArray(secondary.teams) && secondary.teams.length && !merged.teams?.length) {
+    merged.teams = secondary.teams;
+  }
+  return merged;
+}
+
+function dedupAndSortMatches(matches) {
+  const out = [];
+  for (const cand of matches || []) {
+    if (!cand || !cand.id || isExcludedCustomOrPracticeMatch(cand)) continue;
+    const dupIdx = out.findIndex(existing => isSameMatchRecord(existing, cand));
+    if (dupIdx === -1) {
+      out.push(cand);
     } else {
-      // If LCU record has richer queueLabel (e.g., ARAM Mayhem) or full participants, enrich OPGG match
-      const match = merged.find(om => {
-        if (String(om.id) === String(lm.id)) return true;
-        const omTs = Date.parse(om.createdAt || '') || 0;
-        const sameChamp = om.champion?.id === lm.champion?.id;
-        return sameChamp && Math.abs(omTs - lmTs) < 240_000 && om.kills === lm.kills && om.deaths === lm.deaths;
-      });
-      if (match) {
-        if (lm.queueKey === 'mayhem') {
-          match.queueKey = 'mayhem';
-          match.queueLabel = 'ARAM Mayhem';
-          match.gameType = 'ARAM Mayhem';
-        }
-        if (lm.directOpponent && !match.directOpponent) match.directOpponent = lm.directOpponent;
-        if (lm.items?.some(it => it.id >= 100000)) match.items = lm.items;
-        if (lm.participants && !match.participants) match.participants = lm.participants;
-      }
+      out[dupIdx] = coalesceMatchRecords(out[dupIdx], cand);
     }
   }
-  return merged.sort((a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0));
+  return out.sort((a, b) => getMatchNormalizedTimestamps(b).endTs - getMatchNormalizedTimestamps(a).endTs);
+}
+
+function mergeMultiModeMatches(opggMatches, lcuMatches) {
+  return dedupAndSortMatches([...(opggMatches || []), ...(lcuMatches || [])]);
 }
 
 function buildRolePerformance(matches, champStats) {
@@ -980,16 +1036,8 @@ function mergeAndPersistSummonerHistory(region, gameName, tagLine, freshMatches)
       if (Array.isArray(parsed)) prev = parsed;
     } catch { /* ignore */ }
   }
-  const byId = new Map();
-  for (const m of prev) {
-    if (m && m.id && !isExcludedCustomOrPracticeMatch(m)) byId.set(String(m.id), m);
-  }
-  for (const m of freshMatches) {
-    if (m && m.id && !isExcludedCustomOrPracticeMatch(m)) byId.set(String(m.id), m);
-  }
-  const combined = Array.from(byId.values())
-    .sort((a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0))
-    .slice(0, 80);
+  // Put freshMatches before prev so newly indexed OPGG_WEB matches cleanly upgrade old LCU-only entries
+  const combined = dedupAndSortMatches([...(freshMatches || []), ...prev]).slice(0, 80);
   try {
     fs.mkdirSync(SUMMONER_HISTORY_DIR, { recursive: true });
     fs.writeFileSync(histFile, JSON.stringify(combined), 'utf8');
@@ -1116,7 +1164,7 @@ function readBundleFromDisk(region, gameName, tagLine, ttlMs) {
   if (!fs.existsSync(file)) return null;
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (parsed && parsed.bundle?.bundleSchemaVer === 3 && parsed.cachedAtMs && (Date.now() - parsed.cachedAtMs < ttlMs)) {
+    if (parsed && parsed.bundle?.bundleSchemaVer === 4 && parsed.cachedAtMs && (Date.now() - parsed.cachedAtMs < ttlMs)) {
       return parsed.bundle;
     }
   } catch { /* ignore */ }
@@ -1553,7 +1601,7 @@ async function warmUncachedMatchDetailsBackground(bundle, uncachedMatches, regio
 
 export async function getSummonerBundle(gameName = 'MAVA', tagLine = 'NKP', region = 'euw', forceRefresh = false) {
   const reg = region.toLowerCase();
-  const cacheKey = `summoner:v3:${reg}:${gameName.toLowerCase()}#${tagLine.toLowerCase()}`;
+  const cacheKey = `summoner:v4:${reg}:${gameName.toLowerCase()}#${tagLine.toLowerCase()}`;
   if (!forceRefresh) {
     const memHit = getCached(cacheKey, BUNDLE_TTL_MS);
     if (memHit) return memHit;
@@ -1663,7 +1711,7 @@ export async function getSummonerBundle(gameName = 'MAVA', tagLine = 'NKP', regi
     } : null;
 
     const bundle = {
-      bundleSchemaVer: 3,
+      bundleSchemaVer: 4,
       fetchedAt: new Date().toISOString(),
       opggUrl: `https://www.op.gg/summoners/${reg}/${encodeURIComponent(s.game_name)}-${encodeURIComponent(s.tagline)}`,
       summonerInternalId: s.summoner_id || null,
