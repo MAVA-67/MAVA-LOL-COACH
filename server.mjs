@@ -31,6 +31,8 @@ const overlayStateTracker = {
   lastJunglerSeenAtSec: null,
   lastEnemyLaner: '',
   lastEnemies: [],
+  lastSummonerTier: '',
+  lastSummonerWarmAt: 0,
   cooldownState: {
     activeTimers: {},
     runePrefs: {}
@@ -48,6 +50,7 @@ const overlayStateTracker = {
     championName: 'Yasuo',
     enemyLaner: 'Jax',
     position: 'MID',
+    targetLeague: 'AUTO',
     gameTimeSec: 185,
     cs: 24,
     level: 3,
@@ -57,6 +60,22 @@ const overlayStateTracker = {
     enemyJunglerName: 'LeeSin'
   }
 };
+
+function cacheTierFromBundle(bundle) {
+  const raw = bundle?.summoner?.soloQueue?.tier || bundle?.summoner?.flexQueue?.tier || '';
+  const up = String(raw || '').toUpperCase();
+  if (up && up !== 'UNRANKED') {
+    overlayStateTracker.lastSummonerTier = up;
+  }
+}
+
+function resolveEffectiveCsLeague(requested = 'AUTO', fallbackBundle = null) {
+  const req = String(requested || 'AUTO').trim().toUpperCase();
+  if (req && req !== 'AUTO') return req;
+  const bundleTier = fallbackBundle?.summoner?.soloQueue?.tier || fallbackBundle?.summoner?.flexQueue?.tier || '';
+  const cleanTier = String(bundleTier || overlayStateTracker.lastSummonerTier || '').toUpperCase();
+  return (cleanTier && cleanTier !== 'UNRANKED') ? cleanTier : 'DIAMOND';
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -145,6 +164,7 @@ const server = http.createServer(async (req, res) => {
       const refresh = url.searchParams.get('refresh') === '1';
       const { gameName, tagLine } = parseRiotId(riotId);
       const bundle = await getSummonerBundle(gameName, tagLine, region, refresh);
+      cacheTierFromBundle(bundle);
       return sendJson(res, 200, bundle);
     }
 
@@ -265,6 +285,7 @@ const server = http.createServer(async (req, res) => {
         const region = url.searchParams.get('region') || 'euw';
         const { gameName, tagLine } = parseRiotId(riotId);
         summonerBundle = await getSummonerBundle(gameName, tagLine, region, false);
+        cacheTierFromBundle(summonerBundle);
       } catch { /* ignore */ }
 
       let evaluation = null;
@@ -412,9 +433,22 @@ const server = http.createServer(async (req, res) => {
         }) || enemies[0];
 
         const gameMode = String(ctx.gameMode || liveData.gameData?.gameMode || 'CLASSIC').toUpperCase();
-        const isClassicSR = gameMode === 'CLASSIC';
         const isMayhemMode = Boolean(ctx.isMayhem || gameMode === 'KIWI' || gameMode === 'CHERRY');
+        const isClassicSR = !ctx.isAram && !isMayhemMode && gameMode !== 'ARAM' && gameMode !== 'KIWI' && gameMode !== 'CHERRY' && gameMode !== 'TFT';
         const isTwoTeamMode = gameMode !== 'CHERRY';
+
+        const reqTargetLeague = url.searchParams.get('targetLeague') || overlayStateTracker.preview.targetLeague || 'AUTO';
+        if (String(reqTargetLeague).toUpperCase() === 'AUTO' && !overlayStateTracker.lastSummonerTier && Date.now() - overlayStateTracker.lastSummonerWarmAt > 45000) {
+          const rid = ap?.riotId || me?.riotId || (me?.riotIdGameName && me?.riotIdTagLine ? `${me.riotIdGameName}#${me.riotIdTagLine}` : '');
+          if (rid && rid.includes('#')) {
+            overlayStateTracker.lastSummonerWarmAt = Date.now();
+            const parsed = parseRiotId(rid);
+            getSummonerBundle(parsed.gameName, parsed.tagLine, ctx.region || 'euw', false)
+              .then(b => cacheTierFromBundle(b))
+              .catch(() => {});
+          }
+        }
+        const effectiveLeague = resolveEffectiveCsLeague(reqTargetLeague);
 
         // Keep 10-player lobby scout warmed in background for the companion UI (hidden on HUD once spawned)
         if (ctx.allies.length || ctx.enemies.length) {
@@ -477,7 +511,10 @@ const server = http.createServer(async (req, res) => {
           }
         }
 
-        const effectiveEnemyLaner = directEnemy?.championName || overlayStateTracker.lastEnemyLaner || overlayStateTracker.preview.enemyLaner || '';
+        const effectiveEnemyLaner = directEnemy?.championName || (enemies.length ? overlayStateTracker.lastEnemyLaner : '') || '';
+        const effectiveEnemyCs = (directEnemy && Number.isFinite(Number(directEnemy.scores?.creepScore)))
+          ? Number(directEnemy.scores.creepScore)
+          : null;
         const effectiveEnemies = enemies.length ? enemies : overlayStateTracker.lastEnemies;
         const isDead = Boolean(me.isDead);
 
@@ -543,8 +580,11 @@ const server = http.createServer(async (req, res) => {
             ? computeDiamondCsBenchmark({
                 championName: me.championName || 'Yasuo',
                 position: normPos,
+                enemyLaner: effectiveEnemyLaner,
                 gameTimeSec,
-                cs: Number(me.scores?.creepScore || 0)
+                cs: Number(me.scores?.creepScore || 0),
+                targetLeague: effectiveLeague,
+                enemyCs: effectiveEnemyCs
               })
             : null,
           tabGold: isTwoTeamMode
@@ -568,6 +608,7 @@ const server = http.createServer(async (req, res) => {
 
       // 3. OFFLINE / PREVIEW SIMULATOR STATE
       const p = overlayStateTracker.preview;
+      const previewLeague = resolveEffectiveCsLeague(url.searchParams.get('targetLeague') || p.targetLeague || 'AUTO');
       if (p.loadingSimActive) {
         const simScout = await buildSimulatedLoadingScout(p.championName || 'Yasuo', catalog, p.loadingSide || 'blue');
         return sendJson(res, 200, {
@@ -654,8 +695,11 @@ const server = http.createServer(async (req, res) => {
           : computeDiamondCsBenchmark({
               championName: p.championName || 'Yasuo',
               position: p.position || 'MID',
+              enemyLaner: p.enemyLaner || 'Jax',
               gameTimeSec: Number(p.gameTimeSec || 0),
-              cs: Number(p.cs || 0)
+              cs: Number(p.cs || 0),
+              targetLeague: previewLeague,
+              enemyCs: Math.max(0, Number(p.cs || 0) - 4)
             }),
         tabGold: {
           hasEnemy: true,

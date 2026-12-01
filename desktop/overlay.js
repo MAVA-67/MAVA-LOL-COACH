@@ -155,6 +155,7 @@ function renderOverlay(payload) {
   const winW = window.innerWidth || state.hudConfig?.width || 1920;
   const winH = window.innerHeight || state.hudConfig?.height || 1080;
   const resScale = winH / 1080;
+  const xScale = (config.autoHudSync !== false) ? (winW / 1920) : 1;
   const autoSync = config.autoHudSync !== false;
   const isTabActive = Boolean(tabHeld || state.previewTabHeld || editMode);
 
@@ -227,17 +228,44 @@ function renderOverlay(payload) {
     return;
   }
 
-  // 1. Champion-Specific CS/min vs Diamond+ (CLASSIC SR only!)
-  if (config.showCsBenchmark && state.csBenchmark && !state.mayhem?.activeMode) {
-    const cs = state.csBenchmark;
+  // 1. Matchup + Role + Exact Minute + League CS/min Benchmark (Summoner's Rift)
+  if (config.showCsBenchmark !== false && (state.csBenchmark || editMode) && !state.mayhem?.activeMode) {
+    const cs = state.csBenchmark || {
+      leagueShort: 'DIA',
+      roleLabel: 'Mid',
+      matchupTag: 'vs Orianna (Poke)',
+      matchupSeverity: 'hard',
+      phaseLabel: 'Línea',
+      cs: 76,
+      myCsPerMin: 7.6,
+      expectedCsPerMin: 7.0,
+      expectedCsNow: 70,
+      csDiff: 6,
+      status: 'ahead',
+      verdictLabel: 'BUEN FARM',
+      vsEnemyCsDiff: 8
+    };
     const diffTxt = cs.csDiff >= 0 ? `+${cs.csDiff}` : `${cs.csDiff}`;
-    const csX = Number(config.csX ?? 1470);
-    const csY = Number(config.csY ?? 8);
+    const rawCsX = Number(config.csX ?? 1260);
+    const rawCsY = Number(config.csY ?? 12);
+    const csX = Math.max(8, Math.min(Math.max(8, winW - 310), Math.round(rawCsX * xScale)));
+    const csY = Math.max(6, Math.min(Math.max(6, winH - 64), Math.round(rawCsY * (autoSync ? resScale : 1))));
+    const rivalHtml = cs.vsEnemyCsDiff !== null && cs.vsEnemyCsDiff !== undefined
+      ? `<span class="cs-rival num ${cs.vsEnemyCsDiff >= 0 ? 'ahead' : 'behind'}">vs Rival ${cs.vsEnemyCsDiff >= 0 ? '+' : ''}${cs.vsEnemyCsDiff}</span>`
+      : '';
     parts.push(`
       <div id="ovCsWidget" class="ov-cs-pill ov-draggable ${cs.status}" style="left: ${csX}px; top: ${csY}px;">
-        <span class="cs-tag">${esc(cs.benchmarkLabel)}</span>
-        <span class="cs-val num">${cs.myCsPerMin.toFixed(1)}/m</span>
-        <span class="cs-diff ${cs.status} num">(${diffTxt} CS)</span>
+        <div class="cs-top-row">
+          <span class="cs-league-badge num">${esc(cs.leagueShort || 'DIA')} · ${esc(cs.roleLabel || 'Mid')}</span>
+          <span class="cs-tag ${esc(cs.matchupSeverity || 'neutral')}">${esc(cs.matchupTag || cs.benchmarkLabel)}</span>
+          <span class="cs-phase-tag num">${esc(cs.phaseLabel || '')}</span>
+        </div>
+        <div class="cs-bot-row">
+          <span class="cs-val num">${Number(cs.cs || 0)} CS · ${Number(cs.myCsPerMin || 0).toFixed(1)}/m</span>
+          <span class="cs-meta num">Meta ${Number(cs.expectedCsPerMin ?? cs.diamondCsPerMin ?? 0).toFixed(1)}/m (${Number(cs.expectedCsNow || 0)})</span>
+          <span class="cs-diff ${cs.status} num">${diffTxt} · ${esc(cs.verdictLabel || 'RITMO')}</span>
+          ${rivalHtml}
+        </div>
       </div>
     `);
   }
@@ -355,8 +383,8 @@ function renderOverlay(payload) {
   if (config.showAdaptiveBuildHud !== false && !state.mayhem?.activeMode && state.adaptiveBuild?.nextBuy) {
     const ab = state.adaptiveBuild;
     const nb = ab.nextBuy;
-    const ax = Number(config.adaptiveHudX ?? 1520);
-    const ay = Number(config.adaptiveHudY ?? 66);
+    const ax = Math.max(8, Math.min(Math.max(8, winW - 260), Math.round(Number(config.adaptiveHudX ?? 1520) * xScale)));
+    const ay = Math.max(6, Math.min(Math.max(6, winH - 64), Math.round(Number(config.adaptiveHudY ?? 66) * (autoSync ? resScale : 1))));
     const topThreat = ab.threats?.[0];
     parts.push(`
       <div id="ovAdaptiveHudWidget" class="ov-adaptive-hud ov-draggable" style="left: ${ax}px; top: ${ay}px;">
@@ -534,7 +562,11 @@ function renderOverlay(payload) {
     });
 
     attachDrag(document.getElementById('ovCsWidget'), async ({ newLeft, newTop }) => {
-      await window.mavaOverlay?.savePositions({ csX: newLeft, csY: newTop });
+      const ySc = autoSync ? resScale : 1;
+      await window.mavaOverlay?.savePositions({
+        csX: Math.max(8, Math.min(1820, Math.round(newLeft / Math.max(0.4, xScale)))),
+        csY: Math.max(4, Math.min(1020, Math.round(newTop / Math.max(0.4, ySc))))
+      });
     });
 
     attachDrag(document.getElementById('ovWardWidget'), async ({ newLeft, newTop }) => {
@@ -572,7 +604,11 @@ function renderOverlay(payload) {
     });
 
     attachDrag(document.getElementById('ovAdaptiveHudWidget'), async ({ newLeft, newTop }) => {
-      await window.mavaOverlay?.savePositions({ adaptiveHudX: newLeft, adaptiveHudY: newTop });
+      const ySc = autoSync ? resScale : 1;
+      await window.mavaOverlay?.savePositions({
+        adaptiveHudX: Math.max(8, Math.min(1860, Math.round(newLeft / Math.max(0.4, xScale)))),
+        adaptiveHudY: Math.max(4, Math.min(1020, Math.round(newTop / Math.max(0.4, ySc))))
+      });
     });
 
     attachDrag(document.getElementById('ovAllyUltsWidget'), async ({ newLeft, dy }) => {

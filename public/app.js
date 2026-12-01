@@ -4809,8 +4809,9 @@ const overlayUiState = {
     showMayhemBuildsHud: true,
     showLoadingScout: true,
     opacity: 0.95,
-    csX: 1550,
-    csY: 31,
+    csTargetLeague: 'AUTO',
+    csX: 1260,
+    csY: 12,
     wardX: null,
     wardY: 52,
     tabTopPx: 268,
@@ -4857,8 +4858,9 @@ function syncOverlayControlsFromConfig() {
   setChk('ovAllyUltsCheck', cfg.showAllyUlts !== false);
   setChk('ovEnemyCdTabCheck', cfg.showEnemyCooldownsTab !== false);
 
-  setVal('ovCsXRange', cfg.csX ?? 1550);
-  setVal('ovCsYRange', cfg.csY ?? 31);
+  setVal('ovCsLeagueSelect', cfg.csTargetLeague || 'AUTO');
+  setVal('ovCsXRange', cfg.csX ?? 1260);
+  setVal('ovCsYRange', cfg.csY ?? 12);
   setVal('ovTabTopRange', cfg.tabTopPx ?? 268);
   setVal('ovTabRow1Range', cfg.tabFirstRowOffsetPx ?? 95);
   setVal('ovTabRowRange', cfg.tabRowHeightPx ?? 66);
@@ -4874,8 +4876,8 @@ function syncOverlayControlsFromConfig() {
   setVal('ovLoadScaleRange', cfg.loadingScale ?? 1.0);
   setVal('ovOpacityRange', cfg.opacity ?? 0.95);
 
-  setTxt('ovCsXLbl', `${cfg.csX ?? 1550}px`);
-  setTxt('ovCsYLbl', `${cfg.csY ?? 31}px`);
+  setTxt('ovCsXLbl', `${cfg.csX ?? 1260}px`);
+  setTxt('ovCsYLbl', `${cfg.csY ?? 12}px`);
   setTxt('ovTabTopLbl', `${cfg.tabTopPx ?? 268}px`);
   setTxt('ovTabRow1Lbl', `${cfg.tabFirstRowOffsetPx ?? 95}px`);
   setTxt('ovTabRowLbl', `${cfg.tabRowHeightPx ?? 66}px`);
@@ -4914,11 +4916,13 @@ function getSpentForSimLevel(champ, enemy, lvl) {
 
 async function refreshOverlaysPreview() {
   const champ = document.getElementById('ovSimChamp')?.value || 'Yasuo';
+  const role = document.getElementById('ovSimRole')?.value || 'MID';
   const enemy = document.getElementById('ovSimEnemy')?.value || 'Jax';
   const lvl = Number(document.getElementById('ovSimLevel')?.value || 3);
   const timeSec = Number(document.getElementById('ovSimTime')?.value || 185);
   const goldDiff = Number(document.getElementById('ovSimGoldRange')?.value || 620);
   const cs = Number(document.getElementById('ovSimCsRange')?.value || 24);
+  const targetLeague = overlayUiState.config?.csTargetLeague || document.getElementById('ovCsLeagueSelect')?.value || 'AUTO';
   const tabHeld = Boolean(document.getElementById('ovSimTabCheck')?.checked);
   const mayhemSimActive = Boolean(document.getElementById('ovSimMayhemCheck')?.checked);
   const loadingSimActive = Boolean(document.getElementById('ovSimLoadingCheck')?.checked);
@@ -4939,7 +4943,8 @@ async function refreshOverlaysPreview() {
         loadingSimActive,
         championName: champ,
         enemyLaner: enemy,
-        position: 'MID',
+        position: role,
+        targetLeague,
         gameTimeSec: timeSec,
         cs,
         level: lvl,
@@ -4949,7 +4954,7 @@ async function refreshOverlaysPreview() {
         enemyJunglerName: 'LeeSin'
       })
     });
-    const st = await fetch('/api/overlays/state').then(r => r.json());
+    const st = await fetch(`/api/overlays/state?targetLeague=${encodeURIComponent(targetLeague)}`).then(r => r.json());
     const hudEl = document.getElementById('ovHudSyncStatus');
     if (hudEl && st?.hudConfig) {
       const hc = st.hudConfig;
@@ -5119,8 +5124,18 @@ function renderInlineOverlayStage(st, tabHeld) {
       </div>
 
       ${cfg.showCsBenchmark && cs ? `
-        <div style="padding: 4px 9px; border-radius: 7px; background: rgba(6, 9, 18, 0.86); border: 1px solid ${cs.status === 'ahead' ? '#34d399' : cs.status === 'behind' ? '#fb7185' : '#38bdf8'}; font-size: 0.74rem;" class="mono">
-          <strong style="color: var(--cyan);">${esc(cs.benchmarkLabel)}</strong> · ${cs.myCsPerMin.toFixed(1)}/m (${csDiffTxt} CS)
+        <div style="padding: 5px 10px; border-radius: 7px; background: rgba(6, 9, 18, 0.88); border: 1px solid ${cs.status === 'ahead' ? '#34d399' : cs.status === 'behind' ? '#fb7185' : '#38bdf8'}; font-size: 0.72rem;" class="mono" title="${esc(cs.benchmarkNote || '')}">
+          <div style="display:flex; align-items:center; gap:6px;">
+            <span style="padding:1px 5px; border-radius:4px; background:rgba(56,189,248,0.2); color:#7dd3fc; font-weight:800;">${esc(cs.leagueShort || 'DIA')} · ${esc(cs.roleLabel || 'Mid')}</span>
+            <strong style="color:${cs.matchupSeverity === 'hard' ? '#fca5a5' : cs.matchupSeverity === 'favorable' ? '#6ee7b7' : '#e2e8f0'};">${esc(cs.matchupTag || cs.benchmarkLabel)}</strong>
+            <span style="color:var(--text-dim); font-size:0.65rem;">${esc(cs.phaseLabel || '')}</span>
+          </div>
+          <div style="margin-top:2px; display:flex; align-items:center; gap:6px;">
+            <strong style="color:#fff;">${cs.cs} CS · ${cs.myCsPerMin.toFixed(1)}/m</strong>
+            <span style="color:var(--text-muted);">Meta ${Number(cs.expectedCsPerMin ?? cs.diamondCsPerMin ?? 0).toFixed(1)}/m (${cs.expectedCsNow})</span>
+            <span style="font-weight:800; color:${cs.status === 'ahead' ? '#34d399' : cs.status === 'behind' ? '#fb7185' : '#fbbf24'};">${csDiffTxt} · ${esc(cs.verdictLabel || '')}</span>
+            ${cs.vsEnemyCsDiff !== null && cs.vsEnemyCsDiff !== undefined ? `<span style="color:${cs.vsEnemyCsDiff >= 0 ? '#34d399' : '#fca5a5'};">vs Rival ${cs.vsEnemyCsDiff >= 0 ? '+' : ''}${cs.vsEnemyCsDiff}</span>` : ''}
+          </div>
         </div>
       ` : ''}
     </div>
@@ -5265,6 +5280,7 @@ async function initOverlaysTab() {
   document.getElementById('ovAllyUltsCheck')?.addEventListener('change', e => pushOverlayConfig({ showAllyUlts: e.target.checked }));
   document.getElementById('ovEnemyCdTabCheck')?.addEventListener('change', e => pushOverlayConfig({ showEnemyCooldownsTab: e.target.checked }));
 
+  document.getElementById('ovCsLeagueSelect')?.addEventListener('change', e => pushOverlayConfig({ csTargetLeague: e.target.value }));
   document.getElementById('ovCsXRange')?.addEventListener('input', e => pushOverlayConfig({ csX: Number(e.target.value) }));
   document.getElementById('ovCsYRange')?.addEventListener('input', e => pushOverlayConfig({ csY: Number(e.target.value) }));
   document.getElementById('ovTabTopRange')?.addEventListener('input', e => pushOverlayConfig({ tabTopPx: Number(e.target.value) }));
@@ -5315,8 +5331,8 @@ async function initOverlaysTab() {
   document.getElementById('ovResetPosBtn')?.addEventListener('click', () => {
     pushOverlayConfig({
       autoHudSync: true,
-      csX: 1550,
-      csY: 31,
+      csX: 1260,
+      csY: 12,
       wardX: null,
       wardY: 52,
       tabTopPx: 268,
@@ -5357,7 +5373,7 @@ async function initOverlaysTab() {
     refreshOverlaysPreview();
   });
 
-  ['ovSimChamp', 'ovSimEnemy', 'ovSimLevel', 'ovSimTime', 'ovSimGoldRange', 'ovSimCsRange', 'ovSimTabCheck'].forEach(id => {
+  ['ovSimChamp', 'ovSimRole', 'ovSimEnemy', 'ovSimLevel', 'ovSimTime', 'ovSimGoldRange', 'ovSimCsRange', 'ovSimTabCheck'].forEach(id => {
     document.getElementById(id)?.addEventListener('input', refreshOverlaysPreview);
     document.getElementById(id)?.addEventListener('change', refreshOverlaysPreview);
   });

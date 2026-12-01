@@ -44,46 +44,303 @@ function normChampKey(name = '') {
   return String(name || '').replace(/[^A-Za-z]/g, '');
 }
 
-// Diamond+ CS/min benchmarks calibrated by champion waveclear & macro profile
-const DIAMOND_CS_BENCHMARKS = {
-  yasuo: { csPerMin: 8.0, label: 'Yasuo D+ (8.0 CS/m)', note: 'Waveclear rápido Q+E y sidelane' },
-  yone: { csPerMin: 7.6, label: 'Yone D+ (7.6 CS/m)', note: 'Escala en sidelane tras 1.er back' },
-  akali: { csPerMin: 6.9, label: 'Akali D+ (6.9 CS/m)', note: 'Limitada por energía y rotaciones' },
-  DEFAULT_MID: { csPerMin: 7.5, label: 'Mid D+ (7.5 CS/m)', note: 'Estándar Diamante+ Mid' },
-  DEFAULT_TOP: { csPerMin: 7.3, label: 'Top D+ (7.3 CS/m)', note: 'Estándar Diamante+ Top' },
-  DEFAULT_ADC: { csPerMin: 8.1, label: 'ADC D+ (8.1 CS/m)', note: 'Estándar Diamante+ Bot' },
-  DEFAULT_JGL: { csPerMin: 6.2, label: 'JGL D+ (6.2 CS/m)', note: 'Estándar Diamante+ Jungla' },
-  DEFAULT_SUP: { csPerMin: 1.5, label: 'SUP D+ (1.5 CS/m)', note: 'Cargas de objeto de support' }
+// Champion + Role + Matchup + League + Exact-Minute CS/min Benchmark Engine
+export const CS_LEAGUE_PROFILES = {
+  IRON: { key: 'IRON', label: 'Hierro', short: 'HIE', mult: 0.66 },
+  BRONZE: { key: 'BRONZE', label: 'Bronce', short: 'BRO', mult: 0.72 },
+  SILVER: { key: 'SILVER', label: 'Plata', short: 'PLA', mult: 0.79 },
+  GOLD: { key: 'GOLD', label: 'Oro', short: 'ORO', mult: 0.86 },
+  PLATINUM: { key: 'PLATINUM', label: 'Platino', short: 'PLT', mult: 0.91 },
+  EMERALD: { key: 'EMERALD', label: 'Esmeralda', short: 'ESM', mult: 0.96 },
+  DIAMOND: { key: 'DIAMOND', label: 'Diamante', short: 'DIA', mult: 1.0 },
+  MASTER: { key: 'MASTER', label: 'Master+', short: 'M+', mult: 1.07 },
+  GRANDMASTER: { key: 'MASTER', label: 'Master+', short: 'M+', mult: 1.09 },
+  CHALLENGER: { key: 'CHALLENGER', label: 'Challenger', short: 'CHAL', mult: 1.13 }
 };
 
-export function computeDiamondCsBenchmark({ championName = 'Yasuo', position = 'MID', gameTimeSec = 0, cs = 0 }) {
-  const cKey = normChampKey(championName).toLowerCase();
-  const posKey = `DEFAULT_${String(position || 'MID').toUpperCase()}`;
-  const bench = DIAMOND_CS_BENCHMARKS[cKey] || DIAMOND_CS_BENCHMARKS[posKey] || DIAMOND_CS_BENCHMARKS.DEFAULT_MID;
+export function resolveCsLeagueProfile(rawLeague = 'DIAMOND') {
+  const key = String(rawLeague || 'DIAMOND').trim().toUpperCase();
+  return CS_LEAGUE_PROFILES[key] || CS_LEAGUE_PROFILES.DIAMOND;
+}
 
-  // Minions first clash in lane around 95s (1:35)
-  const effectiveMin = Math.max(0, (Number(gameTimeSec) - 95) / 60);
-  const fullMin = Math.max(0.1, Number(gameTimeSec) / 60);
-  const myCsPerMin = gameTimeSec >= 100 ? Number((cs / fullMin).toFixed(1)) : 0;
-  const expectedCsNow = gameTimeSec >= 105 ? Math.round(effectiveMin * bench.csPerMin) : 0;
-  const csDiff = cs - expectedCsNow;
+const ROLE_CS_DIAMOND_BASE = {
+  TOP: { peakRate: 7.4, laneEff: 0.71, tStart: 98, label: 'Top' },
+  MID: { peakRate: 7.7, laneEff: 0.74, tStart: 92, label: 'Mid' },
+  ADC: { peakRate: 8.1, laneEff: 0.77, tStart: 98, label: 'ADC' },
+  JGL: { peakRate: 6.4, laneEff: 0.64, tStart: 105, label: 'JGL' },
+  SUP: { peakRate: 1.4, laneEff: 0.14, tStart: 120, label: 'SUP' }
+};
 
-  let status = 'even';
-  if (gameTimeSec >= 120) {
-    if (csDiff >= 4) status = 'ahead';
-    else if (csDiff <= -8) status = 'behind';
+// Relative multiplier over role baseline based on kit waveclear / energy / roam pattern
+const CHAMP_CS_ROLE_FACTOR = {
+  yasuo: 1.05,
+  yone: 1.01,
+  akali: 0.91,
+  katarina: 0.90,
+  fizz: 0.89,
+  leblanc: 0.90,
+  talon: 0.92,
+  pyke: 0.84,
+  pantheon: 0.92,
+  shen: 0.88,
+  viktor: 1.06,
+  orianna: 1.05,
+  azir: 1.06,
+  ryze: 1.06,
+  sivir: 1.08,
+  jinx: 1.04,
+  smolder: 1.05,
+  ziggs: 1.05,
+  anivia: 1.04,
+  malzahar: 1.04,
+  karthus: 1.12,
+  lillia: 1.09,
+  shaco: 0.91,
+  elise: 0.88,
+  leesin: 0.93,
+  nunu: 0.90
+};
+
+const MELEE_CARRY_BRUISER_LANERS = new Set([
+  'Yasuo', 'Yone', 'Akali', 'Zed', 'Talon', 'Qiyana', 'Fizz', 'Katarina', 'Ekko',
+  'Sylas', 'Diana', 'Irelia', 'Jax', 'Riven', 'Renekton', 'Darius', 'Sett', 'Garen',
+  'Camille', 'Fiora', 'Tryndamere', 'Mordekaiser', 'Nasus', 'KSante', 'Ksante',
+  'Aatrox', 'Pantheon', 'Kassadin', 'Naafiri', 'Ambessa', 'Viego', 'Gwen', 'Rumble'
+]);
+
+const LANE_ZONE_BULLIES = new Set([
+  'Renekton', 'Darius', 'Sett', 'Pantheon', 'Trundle', 'Warwick', 'Olaf',
+  'Rumble', 'Mordekaiser', 'Jax', 'Aatrox', 'Gnar', 'Caitlyn', 'Draven',
+  'Kalista', 'Lucian', 'Ashe', 'Varus', 'Heimerdinger', 'Teemo', 'Quinn', 'Vayne', 'Jayce', 'Kennen'
+]);
+
+const PASSIVE_OR_FREE_FARM_LANERS = new Set([
+  'Katarina', 'Veigar', 'Kayle', 'Kassadin', 'Smolder', 'Sion', 'Ornn',
+  'Malphite', 'Maokai', 'Chogath', 'Mundo', 'DrMundo', 'Nasus', 'Ziggs', 'Malzahar'
+]);
+
+const POWERFARM_OR_INVADE_JGL = new Set([
+  'LeeSin', 'Nidalee', 'Graves', 'Kindred', 'Belveth', 'Viego', 'Khazix', 'Rengar', 'Shaco'
+]);
+
+function normalizeCsRole(position = 'MID') {
+  const p = String(position || 'MID').toUpperCase().trim();
+  if (p === 'MIDDLE' || p === 'MID') return 'MID';
+  if (p === 'TOP') return 'TOP';
+  if (p === 'BOTTOM' || p === 'BOT' || p === 'ADC') return 'ADC';
+  if (p === 'UTILITY' || p === 'SUPPORT' || p === 'SUP') return 'SUP';
+  if (p === 'JUNGLE' || p === 'JGL') return 'JGL';
+  return 'MID';
+}
+
+function analyzeCsMatchup({ championName = 'Yasuo', enemyLaner = '', position = 'MID' }) {
+  const role = normalizeCsRole(position);
+  const myKey = normChampKey(championName);
+  const myLower = myKey.toLowerCase();
+  const enemyKey = normChampKey(enemyLaner);
+  const enemyArch = ENEMY_ARCHETYPES[enemyKey] || null;
+
+  if (role === 'SUP') {
+    return { factor: 1.0, tag: 'Rol Support', severity: 'neutral', note: 'Cargas de objeto support y asistencias en línea' };
   }
 
+  if (!enemyKey) {
+    return { factor: 1.0, tag: `Estándar ${role}`, severity: 'neutral', note: 'Sin rival asignado; referencia estándar de rol y campeón' };
+  }
+
+  if (role === 'JGL') {
+    if (POWERFARM_OR_INVADE_JGL.has(enemyKey)) {
+      return {
+        factor: 0.95,
+        tag: `vs ${enemyKey} (Invade)`,
+        severity: 'hard',
+        note: `Matchup de jungla con presión temprana ante ${enemyKey} (-5% campamento seguro)`
+      };
+    }
+    return {
+      factor: 1.01,
+      tag: `vs ${enemyKey}`,
+      severity: 'neutral',
+      note: `Ritmo normal de campamentos y rotaciones frente a ${enemyKey}`
+    };
+  }
+
+  const iAmMelee = MELEE_CARRY_BRUISER_LANERS.has(myKey) || ['yasuo', 'yone', 'akali'].includes(myLower);
+  const enemyIsHeavyPoke = HEAVY_SKILLSHOT_RANGED.has(enemyKey);
+  const enemyIsRanged = RANGED_LANERS.has(enemyKey) || enemyIsHeavyPoke;
+  const enemyIsBully = LANE_ZONE_BULLIES.has(enemyKey) || enemyArch?.role === 'Bruiser';
+  const enemyIsFree = PASSIVE_OR_FREE_FARM_LANERS.has(enemyKey);
+
+  // Wind Wall / dash mobility softens poke slightly for Yasuo compared to immobile melees
+  const isWindWallMobile = myLower === 'yasuo' || myLower === 'yone';
+
+  if (iAmMelee && enemyIsHeavyPoke) {
+    const f = isWindWallMobile ? 0.93 : 0.90;
+    return {
+      factor: f,
+      tag: `vs ${enemyKey} (Poke)`,
+      severity: 'hard',
+      note: `Melee vs rango de desgaste (${enemyKey}): prioridad XP y no perder HP gratis en early`
+    };
+  }
+  if (iAmMelee && enemyIsRanged) {
+    const f = isWindWallMobile ? 0.94 : 0.91;
+    return {
+      factor: f,
+      tag: `vs ${enemyKey} (Rango)`,
+      severity: 'hard',
+      note: `Desventaja de rango ante ${enemyKey}; concede últimos golpes peligrosos antes de tu spike`
+    };
+  }
+  if (enemyIsBully && !enemyIsFree) {
+    const f = (myLower === 'akali' || role === 'TOP') ? 0.92 : 0.94;
+    return {
+      factor: f,
+      tag: `vs ${enemyKey} (Bully)`,
+      severity: 'hard',
+      note: `${enemyKey} ejerce fuerte control de oleada y zona; congela cerca de torre`
+    };
+  }
+  if (enemyIsFree && !enemyIsHeavyPoke) {
+    return {
+      factor: 1.05,
+      tag: `vs ${enemyKey} (Libre)`,
+      severity: 'favorable',
+      note: `Línea favorable frente a ${enemyKey}: debes castigar y superar el promedio CS`
+    };
+  }
   return {
-    championName: championName || 'Yasuo',
-    cs: Number(cs || 0),
+    factor: 1.0,
+    tag: `vs ${enemyKey}`,
+    severity: 'neutral',
+    note: `Matchup de habilidad equilibrado frente a ${enemyKey}`
+  };
+}
+
+function getGamePhaseInfo(tSec = 0) {
+  if (tSec < 95) return { key: 'PRE', label: 'Pre-ola' };
+  if (tSec < 840) return { key: 'EARLY', label: 'Línea' };
+  if (tSec < 1440) return { key: 'MID', label: 'Midgame' };
+  return { key: 'LATE', label: 'Lategame' };
+}
+
+// Compute expected cumulative CS at an exact second considering wave spawn, phase pace, matchup, role & league
+export function computeDiamondCsBenchmark({
+  championName = 'Yasuo',
+  position = 'MID',
+  enemyLaner = '',
+  gameTimeSec = 0,
+  cs = 0,
+  targetLeague = 'DIAMOND',
+  enemyCs = null
+}) {
+  const tSec = Math.max(0, Number(gameTimeSec || 0));
+  const myCs = Math.max(0, Number(cs || 0));
+  const role = normalizeCsRole(position);
+  const roleSpec = ROLE_CS_DIAMOND_BASE[role] || ROLE_CS_DIAMOND_BASE.MID;
+  const cKey = normChampKey(championName).toLowerCase();
+  const champFactor = CHAMP_CS_ROLE_FACTOR[cKey] ?? 1.0;
+  const league = resolveCsLeagueProfile(targetLeague);
+  const matchup = analyzeCsMatchup({ championName, enemyLaner, position: role });
+  const phase = getGamePhaseInfo(tSec);
+
+  const fullMin = Math.max(0.1, tSec / 60);
+  const myCsPerMin = tSec >= 95 ? Number((myCs / fullMin).toFixed(1)) : 0;
+
+  let expectedRaw = 0;
+  if (tSec >= roleSpec.tStart) {
+    if (role === 'SUP') {
+      // Support item charges ramp linearly and cap around mid-late (~1.1-1.6 CS/m)
+      const supActiveMin = Math.max(0, (tSec - roleSpec.tStart) / 60);
+      const midTaper = tSec > 1200 ? 1200 / 60 - roleSpec.tStart / 60 + ((tSec - 1200) / 60) * 0.65 : supActiveMin;
+      expectedRaw = midTaper * roleSpec.peakRate * league.mult;
+    } else if (role === 'JGL') {
+      // First full clear finishes ~3:20 (24 CS) + scuttle ~3:40 -> smooth pace afterward with late objective taper
+      const s = tSec - roleSpec.tStart;
+      let baseJgl = 0;
+      if (tSec <= 200) {
+        baseJgl = (s / 95) * 24;
+      } else if (tSec <= 840) {
+        baseJgl = 24 + ((tSec - 200) / 60) * 6.5;
+      } else if (tSec <= 1440) {
+        baseJgl = 24 + ((840 - 200) / 60) * 6.5 + ((tSec - 840) / 60) * roleSpec.peakRate;
+      } else {
+        baseJgl = 24 + ((840 - 200) / 60) * 6.5 + 10 * roleSpec.peakRate + ((tSec - 1440) / 60) * (roleSpec.peakRate * 0.78);
+      }
+      expectedRaw = baseJgl * champFactor * league.mult * matchup.factor;
+    } else {
+      // Realistic SR wave arrivals (~12.67 CS/min early, ~13.1 mid, slight teamfight plateau late)
+      // Matchup impact is strongest in laning (0..14m) and gradually blends to macro farm after 14m
+      const mStart = roleSpec.tStart;
+      const earlySec = Math.max(0, Math.min(tSec, 840) - mStart);
+      const midSec = Math.max(0, Math.min(tSec, 1440) - 840);
+      const lateSec = Math.max(0, tSec - 1440);
+
+      // Early lane efficiency ~0.72..0.77 of ~12.67 CS/min -> yields ~72-80 CS at 10:00 in Diamond
+      const earlyAvail = (earlySec / 60) * 12.67;
+      const earlyCs = earlyAvail * roleSpec.laneEff * champFactor * league.mult * matchup.factor;
+
+      // Mid game blends matchup difficulty halfway toward macro sidelane rate
+      const midMatchupBlend = 1 + (matchup.factor - 1) * 0.5;
+      const midCs = (midSec / 60) * roleSpec.peakRate * 1.04 * champFactor * league.mult * midMatchupBlend;
+
+      // Late game teamfights & 5v5 objectives taper marginal solo CS pace
+      const lateMatchupBlend = 1 + (matchup.factor - 1) * 0.2;
+      const lateCs = (lateSec / 60) * roleSpec.peakRate * 0.85 * champFactor * league.mult * lateMatchupBlend;
+
+      expectedRaw = earlyCs + midCs + lateCs;
+    }
+  }
+
+  const expectedCsNow = tSec >= roleSpec.tStart + 8 ? Math.max(1, Math.round(expectedRaw)) : 0;
+  const expectedCsPerMin = tSec >= roleSpec.tStart + 8 ? Number((expectedCsNow / fullMin).toFixed(1)) : 0;
+  const csDiff = expectedCsNow > 0 ? myCs - expectedCsNow : 0;
+
+  // Dynamic tolerance scales smoothly with game duration (tighter early, wider late)
+  const tolerance = Math.max(3, Math.round(3 + (tSec / 60) * 0.45));
+  let status = 'even';
+  let verdictLabel = 'EN RITMO';
+  if (tSec >= roleSpec.tStart + 25 && expectedCsNow > 0) {
+    if (csDiff >= tolerance) {
+      status = 'ahead';
+      verdictLabel = csDiff >= tolerance * 2 ? 'DOMINANDO' : 'BUEN FARM';
+    } else if (csDiff <= -tolerance) {
+      status = 'behind';
+      verdictLabel = csDiff <= -(tolerance * 2) ? 'MUY ATRÁS' : 'POR DEBAJO';
+    }
+  }
+
+  const hasEnemyCs = enemyCs !== null && enemyCs !== undefined && Number.isFinite(Number(enemyCs));
+  const enemyCsNum = hasEnemyCs ? Math.max(0, Number(enemyCs)) : null;
+  const vsEnemyCsDiff = hasEnemyCs ? myCs - enemyCsNum : null;
+
+  const champDisplay = championName || 'Yasuo';
+  const benchmarkLabel = `${league.short} · ${roleSpec.label}${enemyLaner ? ` ${matchup.tag}` : ` · ${champDisplay}`}`;
+
+  return {
+    championName: champDisplay,
+    roleCode: role,
+    roleLabel: roleSpec.label,
+    enemyLaner: enemyLaner || '',
+    leagueKey: league.key,
+    leagueLabel: league.label,
+    leagueShort: league.short,
+    phaseKey: phase.key,
+    phaseLabel: phase.label,
+    matchupTag: matchup.tag,
+    matchupSeverity: matchup.severity,
+    cs: myCs,
     myCsPerMin,
-    diamondCsPerMin: bench.csPerMin,
-    benchmarkLabel: bench.label,
-    benchmarkNote: bench.note,
+    expectedCsPerMin,
+    diamondCsPerMin: expectedCsPerMin || Number((roleSpec.peakRate * league.mult).toFixed(1)),
+    benchmarkLabel,
+    benchmarkNote: `${league.label} (${phase.label}) · ${matchup.note}`,
     expectedCsNow,
     csDiff,
-    status
+    status,
+    verdictLabel,
+    enemyCs: enemyCsNum,
+    vsEnemyCsDiff
   };
 }
 

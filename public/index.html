@@ -551,8 +551,8 @@
 
             <label class="ov-toggle-row">
               <div>
-                <div style="font-weight: 700; font-size: 0.82rem;">🌾 CS/min vs Diamante+ por Campeón</div>
-                <div style="font-size: 0.72rem; color: var(--text-muted);">Comparativa calibrada a tu campeón: Yasuo <code>8.0/m</code> · Yone <code>7.6/m</code> · Akali <code>6.9/m</code> (sin molestar en pantalla).</div>
+                <div style="font-weight: 700; font-size: 0.82rem;">🌾 CS/min Inteligente (Matchup + Rol + Minuto + Liga)</div>
+                <div style="font-size: 0.72rem; color: var(--text-muted);">Evalúa tu farmeo según el minuto exacto de oleadas, tu rol, la dificultad del matchup directo (rango/bully/libre), tu rival en vivo y tu liga objetivo.</div>
               </div>
               <input type="checkbox" id="ovCsBenchCheck" checked />
             </label>
@@ -624,12 +624,27 @@
 
           <div style="margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 10px;">
             <div>
-              <div class="kpi-label">CS X (<span id="ovCsXLbl" class="mono">1470px</span>)</div>
-              <input id="ovCsXRange" type="range" min="10" max="1820" step="5" value="1470" style="width: 100%; accent-color: #34d399;" />
+              <div class="kpi-label">Liga Objetivo CS/min</div>
+              <select id="ovCsLeagueSelect" class="select-dark" style="width: 100%; margin-top: 3px;">
+                <option value="AUTO">Auto (Mi Liga OP.GG)</option>
+                <option value="IRON">Hierro</option>
+                <option value="BRONZE">Bronce</option>
+                <option value="SILVER">Plata</option>
+                <option value="GOLD">Oro</option>
+                <option value="PLATINUM">Platino</option>
+                <option value="EMERALD">Esmeralda</option>
+                <option value="DIAMOND">Diamante</option>
+                <option value="MASTER">Master+</option>
+                <option value="CHALLENGER">Challenger</option>
+              </select>
             </div>
             <div>
-              <div class="kpi-label">CS Y (<span id="ovCsYLbl" class="mono">8px</span>)</div>
-              <input id="ovCsYRange" type="range" min="4" max="1020" step="4" value="8" style="width: 100%; accent-color: #34d399;" />
+              <div class="kpi-label">CS X (<span id="ovCsXLbl" class="mono">1260px</span>)</div>
+              <input id="ovCsXRange" type="range" min="10" max="1820" step="5" value="1260" style="width: 100%; accent-color: #34d399;" />
+            </div>
+            <div>
+              <div class="kpi-label">CS Y (<span id="ovCsYLbl" class="mono">12px</span>)</div>
+              <input id="ovCsYRange" type="range" min="4" max="1020" step="4" value="12" style="width: 100%; accent-color: #34d399;" />
             </div>
             <div>
               <div class="kpi-label">TAB Oro Altura (<span id="ovTabTopLbl" class="mono">268px</span>)</div>
@@ -713,14 +728,26 @@
               </select>
             </div>
             <div>
+              <div class="kpi-label">Mi Rol</div>
+              <select id="ovSimRole" class="select-dark" style="width: 100%;">
+                <option value="MID" selected>MID</option>
+                <option value="TOP">TOP</option>
+                <option value="ADC">ADC</option>
+                <option value="JGL">JGL</option>
+                <option value="SUP">SUP</option>
+              </select>
+            </div>
+            <div>
               <div class="kpi-label">Rival de Línea</div>
               <select id="ovSimEnemy" class="select-dark" style="width: 100%;">
                 <option value="Jax">Jax (Melee sin proyectiles)</option>
-                <option value="Renekton">Renekton (Sin proyectiles)</option>
-                <option value="Syndra">Syndra (Rango skillshots)</option>
-                <option value="Lux">Lux (Rango skillshots)</option>
-                <option value="Zed">Zed (Melee c/ Q)</option>
+                <option value="Renekton">Renekton (Bully zona)</option>
+                <option value="Syndra">Syndra (Rango poke)</option>
+                <option value="Lux">Lux (Rango poke)</option>
                 <option value="Orianna">Orianna (Rango control)</option>
+                <option value="Zed">Zed (Melee c/ Q)</option>
+                <option value="Katarina">Katarina (Farm favorable)</option>
+                <option value="Caitlyn">Caitlyn (ADC poke)</option>
               </select>
             </div>
             <div>
@@ -739,7 +766,10 @@
                 <option value="185" selected>3:05 (Rotación #1 Jungla)</option>
                 <option value="325">5:25 (Rotación #2 Jungla)</option>
                 <option value="465">7:45 (Rotación #3 Jungla)</option>
-                <option value="250">4:10 (Sin alerta ward)</option>
+                <option value="600">10:00 (Fin Early Lane)</option>
+                <option value="840">14:00 (Caída Placas)</option>
+                <option value="1200">20:00 (Midgame)</option>
+                <option value="1800">30:00 (Lategame)</option>
               </select>
             </div>
             <div>
@@ -748,7 +778,7 @@
             </div>
             <div>
               <div class="kpi-label">Mis CS (<span id="ovSimCsLbl" class="mono">24 CS</span>)</div>
-              <input id="ovSimCsRange" type="range" min="0" max="120" step="1" value="24" style="width: 100%;" />
+              <input id="ovSimCsRange" type="range" min="0" max="320" step="1" value="24" style="width: 100%;" />
             </div>
           </div>
 

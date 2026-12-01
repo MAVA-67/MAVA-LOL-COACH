@@ -47,8 +47,9 @@ const DEFAULT_OVERLAY_CONFIG = {
   showMayhemBuildsHud: true,
   showLoadingScout: true,
   opacity: 0.95,
-  csX: 1550,
-  csY: 31,
+  csTargetLeague: 'AUTO',
+  csX: 1260,
+  csY: 12,
   adaptiveHudX: 1520,
   adaptiveHudY: 66,
   wardX: null,
@@ -91,13 +92,17 @@ function loadOverlayConfig() {
     if (fs.existsSync(file)) {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
       overlayConfig = { ...DEFAULT_OVERLAY_CONFIG, ...parsed };
-      // Upgrade old misaligned TAB defaults while keeping user's CS & Skill positions
+      // Upgrade old misaligned TAB or off-screen CS defaults while keeping customized positions
       if ((parsed.tabTopPx === 196 && parsed.tabFirstRowOffsetPx === 74 && parsed.tabRowHeightPx === 56) ||
           (parsed.tabTopPx === 218 && parsed.tabFirstRowOffsetPx === 92 && parsed.tabRowHeightPx === 72) ||
           (parsed.tabTopPx === 274 && parsed.tabFirstRowOffsetPx === 88 && parsed.tabRowHeightPx === 62)) {
         overlayConfig.tabTopPx = 268;
         overlayConfig.tabFirstRowOffsetPx = 95;
         overlayConfig.tabRowHeightPx = 66;
+      }
+      if ((parsed.csX === 1550 && parsed.csY === 31) || (parsed.csX === 1470 && parsed.csY === 8)) {
+        overlayConfig.csX = 1260;
+        overlayConfig.csY = 12;
       }
     }
   } catch { /* ignore */ }
@@ -727,7 +732,8 @@ async function createOverlayWindow() {
 function startOverlayPollLoop() {
   setInterval(async () => {
     try {
-      const res = await fetch(`http://127.0.0.1:${PORT}/api/overlays/state`);
+      const targetLeague = encodeURIComponent(overlayConfig.csTargetLeague || 'AUTO');
+      const res = await fetch(`http://127.0.0.1:${PORT}/api/overlays/state?targetLeague=${targetLeague}`);
       if (!res.ok) return;
       const st = await res.json();
       lastOverlayPayload = st;
