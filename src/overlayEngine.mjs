@@ -711,6 +711,46 @@ function extractPlayerItemIds(player) {
   return raw.map(it => String(it?.itemID ?? it?.id ?? '')).filter(Boolean);
 }
 
+// Fallbacks matching the 3 Draft Builds when ChampSelect wasn't opened before launching a match
+const ADAPTIVE_DRAFT_PRESETS = {
+  yasuo: {
+    comp: { mode: 'comp', label: '1. Vs Compo', itemIds: ['3153', '3172', '6673', '3031', '6333', '3036'] },
+    lane: { mode: 'lane', label: '2. Línea 1v1', itemIds: ['6673', '3172', '3031', '3153', '6333', '3036'] },
+    snowball: { mode: 'snowball', label: '3. Off-Meta 1v9', itemIds: ['3032', '3172', '6673', '3031', '6333', '3036'] }
+  },
+  yone: {
+    comp: { mode: 'comp', label: '1. Vs Compo', itemIds: ['3153', '3172', '6673', '3031', '6333', '3036'] },
+    lane: { mode: 'lane', label: '2. Línea 1v1', itemIds: ['6673', '3172', '3031', '3153', '6333', '3036'] },
+    snowball: { mode: 'snowball', label: '3. Off-Meta 1v9', itemIds: ['3032', '3172', '6673', '3031', '6333', '3036'] }
+  },
+  akali: {
+    comp: { mode: 'comp', label: '1. Vs Compo', itemIds: ['3146', '3175', '4645', '3135', '3157', '3089'] },
+    lane: { mode: 'lane', label: '2. Línea 1v1', itemIds: ['3146', '3175', '6653', '3135', '3157', '3089'] },
+    snowball: { mode: 'snowball', label: '3. Off-Meta 1v9', itemIds: ['4646', '3175', '3041', '4645', '3135', '3089'] }
+  }
+};
+
+const BOOT_ITEM_IDS = new Set(['3006', '3172', '3047', '3111', '3020', '3175', '3158', '3009']);
+const CRIT_25_ITEM_IDS = new Set(['3032', '6673', '3031', '3036', '3033', '3046', '3094', '6676']);
+
+function inferDraftModeFromLiveState({ myKey, ownedIdSet, activePlayer, presetMap }) {
+  const keystoneId = Number(activePlayer?.fullRunes?.keystone?.id || activePlayer?.fullRunes?.generalRunes?.[0]?.id || 0);
+  if (myKey === 'akali') {
+    if (ownedIdSet.has('4646') || ownedIdSet.has('3113') || ownedIdSet.has('3041') || (keystoneId === 8112 && ownedIdSet.has('1082'))) {
+      return 'snowball';
+    }
+    if (ownedIdSet.has('6653') || ownedIdSet.has('3147')) return 'lane';
+    return 'comp';
+  }
+  if (keystoneId === 9923 || ownedIdSet.has('3032') || ownedIdSet.has('3144')) {
+    return 'snowball';
+  }
+  if ((ownedIdSet.has('6673') || ownedIdSet.has('6670')) && !ownedIdSet.has('3153') && !ownedIdSet.has('1043')) {
+    return presetMap?.lane ? 'lane' : 'comp';
+  }
+  return 'comp';
+}
+
 export function computeAdaptiveInGameBuild({
   championName = 'Yasuo',
   level = 1,
@@ -719,7 +759,8 @@ export function computeAdaptiveInGameBuild({
   allPlayers = [],
   activePlayer = null,
   itemCatalog = {},
-  ddragonVersion = '16.23.1'
+  ddragonVersion = '16.23.1',
+  draftBuildContext = null
 }) {
   const myKey = normChampKey(championName).toLowerCase();
   const apName = activePlayer?.summonerName || '';
@@ -744,6 +785,25 @@ export function computeAdaptiveInGameBuild({
       icon: known?.icon || cat?.icon || `https://ddragon.leagueoflegends.com/cdn/${ddragonVersion}/img/item/${k}.png`
     };
   };
+
+  const fallbackPresets = ADAPTIVE_DRAFT_PRESETS[myKey] || ADAPTIVE_DRAFT_PRESETS.yasuo;
+  const modesPool = {
+    comp: draftBuildContext?.allModes?.comp || fallbackPresets.comp,
+    lane: draftBuildContext?.allModes?.lane || fallbackPresets.lane,
+    snowball: draftBuildContext?.allModes?.snowball || fallbackPresets.snowball
+  };
+  let selectedMode = draftBuildContext?.explicit && modesPool[draftBuildContext.selectedMode]
+    ? draftBuildContext.selectedMode
+    : inferDraftModeFromLiveState({ myKey, ownedIdSet, activePlayer, presetMap: modesPool });
+  if (!modesPool[selectedMode]) selectedMode = 'comp';
+
+  const activeDraftSpec = (draftBuildContext?.selectedMode === selectedMode && draftBuildContext?.itemIds?.length)
+    ? draftBuildContext
+    : modesPool[selectedMode];
+  const draftModeTag = selectedMode === 'snowball' ? '1v9' : selectedMode === 'lane' ? 'Línea' : 'Compo';
+  const draftItemIds = Array.isArray(activeDraftSpec?.itemIds) && activeDraftSpec.itemIds.length
+    ? activeDraftSpec.itemIds.map(String)
+    : [...(fallbackPresets[selectedMode] || fallbackPresets.comp).itemIds];
 
   // Detect live fed enemy carries & team threats
   const threats = [];
@@ -822,115 +882,204 @@ export function computeAdaptiveInGameBuild({
     });
   }
 
-  // Construct real-time adaptive 6-item build sequence
-  let routeLabel = 'Ruta Estándar Óptima';
-  let slots = [];
+  // Construct real-time adaptive 6-item build sequence anchored to the chosen Draft Build
+  const draftModePrefix = draftModeTag;
+  const routeBaseDesc = activeDraftSpec?.label || `${draftModePrefix} Base`;
+  let threatSuffix = '';
   let urgentComponent = null;
 
-  if (myKey === 'akali') {
-    const bootsId = fedApThreat && (!fedAdThreat || fedApThreat.threatScore > fedAdThreat.threatScore + 2)
-      ? '3111'
-      : (armorStackers >= 2 ? '3175' : '3020');
-    const thirdId = fedAdThreat && (!fedApThreat || fedAdThreat.threatScore > fedApThreat.threatScore)
-      ? '3157' // Zhonya rushed earlier vs Fed AD/Jinx
-      : fedApThreat
-        ? '3102' // Banshee rushed vs Fed Evelynn/Syndra
-        : '4645'; // Shadowflame
-    const fourthId = armorStackers >= 1 || enemies.length >= 4 ? '3135' : '3157';
-    const fifthId = fedHealThreat ? '3165' : (thirdId === '3157' ? '4645' : '3157');
-    const sixthId = '3089';
+  const baseSix = [...draftItemIds];
+  while (baseSix.length < 6) {
+    const fb = fallbackPresets[selectedMode]?.itemIds || fallbackPresets.comp.itemIds;
+    const nextFb = fb.find(id => !baseSix.includes(id)) || (myKey === 'akali' ? '3089' : '3036');
+    baseSix.push(nextFb);
+  }
 
-    if (fedApThreat && (!fedAdThreat || fedApThreat.threatScore >= fedAdThreat.threatScore)) {
-      routeLabel = `Anti-AP Burst (${fedApThreat.championName} ${fedApThreat.kda})`;
-      if (!ownedIdSet.has('3102')) urgentComponent = { id: '4632', name: 'Barrera Frondosa (1,600G MR + Escudo)', gold: 1600, reason: `Para aguantar el burst de ${fedApThreat.championName}.` };
-    } else if (fedAdThreat) {
-      routeLabel = `Anti-AD / Focus (${fedAdThreat.championName} ${fedAdThreat.kda})`;
-      if (!ownedIdSet.has('3157')) urgentComponent = { id: '2421', name: 'Brazalete Quebrado (Estasis)', gold: 1600, reason: `Te salva del burst de ${fedAdThreat.championName}.` };
-    } else if (fedHealThreat) {
-      routeLabel = `Corta-Curas (${fedHealThreat.championName})`;
-      if (!ownedIdSet.has('3165') && !ownedIdSet.has('3916')) urgentComponent = { id: '3916', name: 'Orbe del Olvido (800G)', gold: 800, reason: `Aplica 40% Heridas Graves vs ${fedHealThreat.championName}.` };
+  const slotMeta = (id, idx) => {
+    if (BOOT_ITEM_IDS.has(id)) return { id, tag: 'BOTAS DRAFT', reason: 'Botas del plan de Draft seleccionado.' };
+    if (idx === 0) return { id, tag: `${draftModePrefix.toUpperCase()} #1`, reason: 'Primer pico elegido en tu build de Draft.' };
+    if (id === '3032') return { id, tag: 'YUN TAL 1v9', reason: 'Core Off-Meta AS + 50% Crit escalable.' };
+    if (id === '4646') return { id, tag: 'TORMENTA 1v9', reason: 'Rush explosivo de movilidad y burst (+6% MS).' };
+    if (id === '3041') return { id, tag: 'MEJAI 1v9', reason: 'Multiplica AP y +10% MS para carrilear solo.' };
+    if (id === '3153') return { id, tag: 'CORE BORK', reason: 'Velocidad de ataque, robo de vida y %HP actual.' };
+    if (id === '3146') return { id, tag: 'CORE GUNBLADE', reason: 'Sustain + spike híbrido inmediato.' };
+    if (id === '6673') return { id, tag: 'CRIT + ESCUDO', reason: '50% Crítico + Salvavidas contra burst.' };
+    if (id === '3031') return { id, tag: '100% CRIT', reason: 'Multiplica el daño crítico al máximo.' };
+    if (id === '6653') return { id, tag: 'CORE HÍBRIDO', reason: '+300 HP y quemadura sostenida de tu ruta.' };
+    if (id === '4645') return { id, tag: 'BURST <40%', reason: 'Críticos mágicos para rematar objetivos.' };
+    if (id === '3135') return { id, tag: 'PENETRACIÓN', reason: '+40% Penetración mágica.' };
+    if (id === '3157') return { id, tag: 'ESTASIS', reason: 'Zhonya cubre la ventana R1→R2.' };
+    if (id === '3089') return { id, tag: 'ESCALADO AP', reason: '+30% AP total en late game.' };
+    if (id === '6333') return { id, tag: 'ANTI-BURST', reason: '30% daño diferido ideal en peleas.' };
+    if (id === '3036') return { id, tag: 'PEN ARMOR', reason: '+40% Penetración de armadura.' };
+    if (id === '3033') return { id, tag: 'CORTACURAS', reason: '40% Heridas Graves + Penetración.' };
+    if (id === '6665') return { id, tag: 'TANQUEO JAK', reason: 'Resistencia mixta para aguantar focus.' };
+    return { id, tag: `DRAFT #${idx + 1}`, reason: `Objeto #${idx + 1} de tu build de Draft (${draftModePrefix}).` };
+  };
+
+  let slots = baseSix.slice(0, 6).map((id, idx) => slotMeta(id, idx));
+
+  const replaceOrPivotSlot = (candidateIndices, newObj, keepIfOwnedIds = new Set()) => {
+    const existingIdx = slots.findIndex(st => st.id === newObj.id);
+    if (existingIdx !== -1) {
+      slots[existingIdx] = { ...slots[existingIdx], tag: newObj.tag, reason: newObj.reason };
+      return true;
+    }
+    for (const idx of candidateIndices) {
+      const cur = slots[idx];
+      if (!cur) continue;
+      if (ownedIdSet.has(cur.id) || keepIfOwnedIds.has(cur.id) || BOOT_ITEM_IDS.has(cur.id)) continue;
+      slots[idx] = newObj;
+      return true;
+    }
+    return false;
+  };
+
+  if (myKey === 'akali') {
+    const bootIdx = slots.findIndex(st => BOOT_ITEM_IDS.has(st.id));
+    if (bootIdx !== -1) {
+      const bootsId = fedApThreat && (!fedAdThreat || fedApThreat.threatScore > fedAdThreat.threatScore + 2) && !ownedIdSet.has('3175')
+        ? '3111'
+        : (ownedIdSet.has('3175') ? '3175' : slots[bootIdx].id);
+      slots[bootIdx] = {
+        id: bootsId,
+        tag: bootsId === '3111' ? 'BOTAS MR' : 'BOTAS PEN',
+        reason: bootsId === '3111' ? `MR + Tenacidad ante ${fedApThreat?.championName || 'AP'}.` : 'Penetración mágica de tu build.'
+      };
     }
 
-    slots = [
-      { id: '3146', tag: 'CORE #1', reason: 'Sustain + spike híbrido inmediato Nv.9.' },
-      { id: bootsId, tag: fedApThreat ? 'BOTAS MR' : 'BOTAS PEN', reason: fedApThreat ? 'Reduce burst AP y duración de CC.' : 'Penetración mágica óptima.' },
-      { id: thirdId, tag: fedAdThreat ? 'PIVOTE ZHONIA' : fedApThreat ? 'PIVOTE BANSHEE' : 'CORE DAÑO', reason: fedAdThreat ? `Frena el focus de ${fedAdThreat.championName}.` : fedApThreat ? `Bloquea el combo de ${fedApThreat.championName}.` : 'Ejecución mágica bajo 40% HP.' },
-      { id: fourthId, tag: 'PENETRACIÓN', reason: 'Bastón del Vacío multiplica daño contra MR.' },
-      { id: fifthId, tag: fedHealThreat ? 'CORTACURAS' : 'UTILIDAD', reason: fedHealThreat ? `Cortacuras 40% contra ${fedHealThreat.championName}.` : 'Complementa supervivencia/daño.' },
-      { id: sixthId, tag: 'ESCALADO', reason: '+30% AP total para one-shot en late.' }
-    ];
-  } else {
-    // Yasuo / Yone / AD Skirmisher Adaptive Engine
-    const bootsId = (fedAdThreat && (!fedApThreat || fedAdThreat.threatScore > fedApThreat.threatScore + 3) && ownedIdSet.has('3153'))
-      ? '3047'
-      : (ownedIdSet.has('3172') ? '3172' : '3006');
-    const secondId = '6673'; // Shieldbow
-    const thirdId = '3031';  // IE
+    const coreProtect = new Set([slots[0]?.id, selectedMode === 'snowball' ? '3041' : '3146']);
+    if (fedApThreat && (!fedAdThreat || fedApThreat.threatScore >= fedAdThreat.threatScore)) {
+      threatSuffix = `Anti-AP (${fedApThreat.championName} ${fedApThreat.kda})`;
+      replaceOrPivotSlot([2, 3, 4], {
+        id: '3102',
+        tag: `PIVOTE ${fedApThreat.championName.toUpperCase()}`,
+        reason: `Velo protege tu build (${draftModePrefix}) frente al burst de ${fedApThreat.championName}.`
+      }, coreProtect);
+      if (!ownedIdSet.has('3102')) {
+        urgentComponent = { id: '4632', name: 'Barrera Frondosa (1,600G MR + Escudo)', gold: 1600, reason: `Aguanta el burst mágico de ${fedApThreat.championName}.` };
+      }
+    } else if (fedAdThreat) {
+      threatSuffix = `Anti-AD (${fedAdThreat.championName} ${fedAdThreat.kda})`;
+      replaceOrPivotSlot([2, 3, 4], {
+        id: '3157',
+        tag: 'PIVOTE ZHONIA',
+        reason: `Estasis temprana para frenar a ${fedAdThreat.championName} sin romper tu plan ${draftModePrefix}.`
+      }, coreProtect);
+      if (!ownedIdSet.has('3157')) {
+        urgentComponent = { id: '2421', name: 'Brazalete Quebrado (Estasis)', gold: 1600, reason: `Te salva del focus de ${fedAdThreat.championName}.` };
+      }
+    }
 
-    let fourthId = '6333';   // Death's Dance default
-    let fourthTag = 'ANTI-BURST';
-    let fourthReason = '30% daño diferido ideal para aguantar 1v2/teamfights.';
+    if (fedHealThreat) {
+      threatSuffix = threatSuffix ? `${threatSuffix} + Cortacuras` : `Corta-Curas (${fedHealThreat.championName})`;
+      replaceOrPivotSlot([4, 5, 3], {
+        id: '3165',
+        tag: 'CORTACURAS',
+        reason: `40% Heridas Graves vs ${fedHealThreat.championName}.`
+      }, coreProtect);
+      if (!ownedIdSet.has('3165') && !ownedIdSet.has('3916') && !urgentComponent) {
+        urgentComponent = { id: '3916', name: 'Orbe del Olvido (800G)', gold: 800, reason: `Aplica 40% Heridas Graves vs ${fedHealThreat.championName}.` };
+      }
+    }
+  } else {
+    const bootIdx = slots.findIndex(st => BOOT_ITEM_IDS.has(st.id));
+    if (bootIdx !== -1) {
+      const hasAsCore = ownedIdSet.has('3153') || ownedIdSet.has('3032') || slots[0]?.id === '3153' || slots[0]?.id === '3032';
+      const wantSteelcaps = fedAdThreat && (!fedApThreat || fedAdThreat.threatScore > fedApThreat.threatScore + 3) && hasAsCore && !ownedIdSet.has('3172');
+      const bootsId = wantSteelcaps ? '3047' : (ownedIdSet.has('3172') ? '3172' : slots[bootIdx].id);
+      slots[bootIdx] = {
+        id: bootsId,
+        tag: bootsId === '3047' ? 'BOTAS AD' : 'BOTAS AS',
+        reason: bootsId === '3047' ? `Mitiga básicos de ${fedAdThreat.championName}.` : 'Mantiene Q Cap (1.33s) de tu build de Draft.'
+      };
+    }
+
+    const protectedCoreIds = new Set();
+    let nonBootKept = 0;
+    for (const st of slots) {
+      if (BOOT_ITEM_IDS.has(st.id)) continue;
+      if (nonBootKept < 3) {
+        protectedCoreIds.add(st.id);
+        nonBootKept++;
+      }
+    }
+    if (slots.filter(st => CRIT_25_ITEM_IDS.has(st.id)).length <= 2) {
+      for (const st of slots) {
+        if (CRIT_25_ITEM_IDS.has(st.id)) protectedCoreIds.add(st.id);
+      }
+    }
+
+    if (fedHealThreat) {
+      threatSuffix = `Corta-Curas (${fedHealThreat.championName})`;
+      const ldrIdx = slots.findIndex(st => st.id === '3036');
+      if (ldrIdx !== -1 && !ownedIdSet.has('3036')) {
+        slots[ldrIdx] = {
+          id: '3033',
+          tag: 'CORTACURAS',
+          reason: `Cambia LDR por Recordatorio Letal (40% GW vs ${fedHealThreat.championName}).`
+        };
+      } else {
+        replaceOrPivotSlot([5, 4, 3], {
+          id: '3033',
+          tag: 'CORTACURAS',
+          reason: `40% Heridas Graves + Penetración vs ${fedHealThreat.championName}.`
+        }, protectedCoreIds);
+      }
+      if (!ownedIdSet.has('3033') && !ownedIdSet.has('3123')) {
+        urgentComponent = {
+          id: '3123',
+          name: 'Llamada del Verdugo (800G)',
+          gold: 800,
+          reason: `Corta 40% la curación de ${fedHealThreat.championName} (${fedHealThreat.kda}) sin frenar tu build ${draftModePrefix}.`
+        };
+      }
+    }
+
     if (fedApThreat && (!fedAdThreat || fedApThreat.threatScore >= fedAdThreat.threatScore - 1)) {
-      fourthId = '2504'; // Kaenic Rookern (or Maw '3156' / Wit's '3091')
-      fourthTag = `ANTI-${fedApThreat.championName.toUpperCase()}`;
-      fourthReason = `+80 MR y escudo anti-magia: neutraliza por completo a ${fedApThreat.championName} (${fedApThreat.kda}).`;
-      routeLabel = `Anti-AP (${fedApThreat.championName} ${fedApThreat.kda})`;
+      threatSuffix = threatSuffix ? `Anti-AP (${fedApThreat.championName}) + GW` : `Anti-AP (${fedApThreat.championName} ${fedApThreat.kda})`;
+      const apDefId = ownedIdSet.has('3155') ? '3156' : '2504';
+      replaceOrPivotSlot([4, 5, 3], {
+        id: apDefId,
+        tag: `ANTI-${fedApThreat.championName.toUpperCase()}`,
+        reason: `Mitigación AP para proteger tu build ${draftModePrefix} ante ${fedApThreat.championName}.`
+      }, protectedCoreIds);
       if (!ownedIdSet.has('2504') && !ownedIdSet.has('3156')) {
-        urgentComponent = { id: '3155', name: 'Sorbohechizos (1,300G)', gold: 1300, reason: `Escudo mágico rápido contra ${fedApThreat.championName} (${fedApThreat.kda}).` };
+        urgentComponent = {
+          id: '3155',
+          name: 'Sorbohechizos (1,300G)',
+          gold: 1300,
+          reason: `Escudo mágico rápido contra ${fedApThreat.championName} (${fedApThreat.kda}) sin retrasar tu core.`
+        };
       }
     } else if (fedAdThreat?.hasCrit) {
-      fourthId = '6333';
-      fourthTag = `ANTI-${fedAdThreat.championName.toUpperCase()}`;
-      fourthReason = `+50 Armadura y 30% daño diferido para sobrevivir a ${fedAdThreat.championName} (${fedAdThreat.kda}).`;
-      routeLabel = `Anti-Crit (${fedAdThreat.championName} ${fedAdThreat.kda})`;
-    }
-
-    let fifthId = armorStackers >= 2 ? '3036' : (fedHealThreat ? '3033' : (fedAdThreat?.hasCrit ? '3143' : '3036'));
-    let fifthTag = fedHealThreat ? 'CORTACURAS' : (fedAdThreat?.hasCrit && armorStackers < 2 ? 'ANTI-CRIT' : 'PEN ARMOR');
-    let fifthReason = fedHealThreat
-      ? `40% Heridas Graves + Penetración contra ${fedHealThreat.championName}.`
-      : fifthId === '3143'
-        ? `Presagio de Randuin (-30% daño crítico) vs ${fedAdThreat.championName}.`
-        : '40% Penetración de Armadura indispensable en mid-late.';
-
-    if (fedHealThreat && !ownedIdSet.has('3033') && !ownedIdSet.has('3123')) {
-      routeLabel = fedApThreat ? `${routeLabel} + Cortacuras` : `Corta-Curas (${fedHealThreat.championName})`;
-      urgentComponent = urgentComponent || {
-        id: '3123',
-        name: 'Llamada del Verdugo (800G)',
-        gold: 800,
-        reason: `Corta 40% la curación de ${fedHealThreat.championName} (${fedHealThreat.kda}) sin retrasar tu core.`
-      };
-    } else if (fedHardCcThreat && !ownedIdSet.has('3139') && !ownedIdSet.has('3140')) {
-      urgentComponent = urgentComponent || {
-        id: '3140',
-        name: 'Fajín de Mercurio (1,300G)',
-        gold: 1300,
-        reason: `Limpia el CC mortal de ${fedHardCcThreat.championName} (${fedHardCcThreat.kda}).`
-      };
-    }
-
-    const sixthId = fedAdThreat && fourthId === '2504'
-      ? '6333'
-      : fedHardCcThreat
-        ? '3139'
-        : fedAdThreat
-          ? '3026'
-          : '6665';
-
-    slots = [
-      { id: '3153', tag: 'CORE #1', reason: 'Velocidad de ataque, robo de vida y %HP actual.' },
-      { id: bootsId, tag: bootsId === '3047' ? 'BOTAS AD' : 'BOTAS AS', reason: bootsId === '3047' ? 'Mitiga ataques básicos de carries AD.' : 'Cap Q rápido (1.33s).' },
-      { id: secondId, tag: 'CRIT + ESCUDO', reason: '50% Crítico + Salvavidas contra burst.' },
-      { id: thirdId, tag: '100% CRIT', reason: 'Maximiza daño crítico en 3.º ítem.' },
-      { id: fourthId, tag: fourthTag, reason: fourthReason },
-      { id: fifthId === sixthId ? '3026' : fifthId, tag: fifthTag, reason: fifthReason }
-    ];
-    // Ensure 6th defensive/penetration option when 4th took DD slot
-    if (!slots.some(s => s.id === sixthId)) {
-      slots[5] = { id: sixthId, tag: 'CIERRE DEF', reason: 'Asegura resistencia final en peleas decisivas.' };
+      threatSuffix = threatSuffix ? `${threatSuffix} + Anti-Crit` : `Anti-Crit (${fedAdThreat.championName} ${fedAdThreat.kda})`;
+      replaceOrPivotSlot([4, 3, 5], {
+        id: '6333',
+        tag: `ANTI-${fedAdThreat.championName.toUpperCase()}`,
+        reason: `+50 Armadura y 30% daño diferido frente a ${fedAdThreat.championName}.`
+      }, protectedCoreIds);
+      if (armorStackers < 2 && !fedHealThreat) {
+        replaceOrPivotSlot([5, 4], {
+          id: '3143',
+          tag: 'ANTI-CRIT',
+          reason: `Presagio de Randuin (-30% daño crítico) vs ${fedAdThreat.championName}.`
+        }, new Set([...protectedCoreIds, '6333']));
+      }
+    } else if (fedHardCcThreat) {
+      threatSuffix = threatSuffix || `Anti-CC (${fedHardCcThreat.championName})`;
+      if (!ownedIdSet.has('3139') && !ownedIdSet.has('3140') && !urgentComponent) {
+        urgentComponent = {
+          id: '3140',
+          name: 'Fajín de Mercurio (1,300G)',
+          gold: 1300,
+          reason: `Limpia el CC mortal de ${fedHardCcThreat.championName} (${fedHardCcThreat.kda}).`
+        };
+      }
     }
   }
+
+  const routeLabel = threatSuffix ? `${draftModePrefix} · ${threatSuffix}` : `${draftModePrefix} · Plan Draft`;
 
   let foundNext = false;
   const items = slots.map((s, idx) => {
@@ -978,7 +1127,16 @@ export function computeAdaptiveInGameBuild({
 
   return {
     championName,
+    selectedMode,
+    selectedModeLabel: activeDraftSpec?.label || fallbackPresets[selectedMode]?.label || draftModePrefix,
+    modeTag: draftModePrefix,
+    draftBaseLabel: routeBaseDesc,
     routeLabel,
+    availableModes: ['comp', 'lane', 'snowball'].map(m => ({
+      mode: m,
+      shortTag: m === 'snowball' ? '3. Off-Meta 1v9' : m === 'lane' ? '2. Línea 1v1' : '1. Vs Compo',
+      label: modesPool[m]?.label || m
+    })),
     threats: threats.slice(0, 3),
     nextBuy,
     items
@@ -1317,7 +1475,7 @@ export function computeLiveCooldownBoard({
 }
 
 // Simulated Live Data Helper for Previewing Adaptive Build & TAB Cooldown Trackers Offline
-export function buildSimulatedInGamePreviewData({ championName = 'Yasuo', enemyLaner = 'Jax', gameTimeSec = 980, itemCatalog = {}, champUltCds = {}, cooldownState = {}, runeMetaMap = {} }) {
+export function buildSimulatedInGamePreviewData({ championName = 'Yasuo', enemyLaner = 'Jax', gameTimeSec = 980, itemCatalog = {}, champUltCds = {}, cooldownState = {}, runeMetaMap = {}, draftBuildContext = null }) {
   const simPlayers = [
     { team: 'ORDER', position: 'TOP', championName: 'Ornn', level: 11, summonerName: 'OrnnTop', riotId: 'OrnnTop#EUW', scores: { kills: 2, deaths: 2, assists: 5, creepScore: 140 }, items: [{ itemID: 3068 }, { itemID: 3111 }], runes: { primaryRuneTree: { id: 8400 }, secondaryRuneTree: { id: 8300 } }, summonerSpells: { summonerSpellOne: { rawDisplayName: 'SummonerTeleport' }, summonerSpellTwo: { rawDisplayName: 'SummonerFlash' } } },
     { team: 'ORDER', position: 'JGL', championName: 'Diana', level: 10, summonerName: 'DianaJgl', riotId: 'DianaJgl#EUW', scores: { kills: 4, deaths: 3, assists: 6, creepScore: 120 }, items: [{ itemID: 3152 }, { itemID: 3020 }], runes: { primaryRuneTree: { id: 8100 }, secondaryRuneTree: { id: 8200 } }, summonerSpells: { summonerSpellOne: { rawDisplayName: 'SummonerSmite' }, summonerSpellTwo: { rawDisplayName: 'SummonerFlash' } } },
@@ -1343,6 +1501,16 @@ export function buildSimulatedInGamePreviewData({ championName = 'Yasuo', enemyL
       statRunes: [{ id: 5005 }, { id: 5008 }, { id: 5001 }]
     }
   };
+  const simMode = draftBuildContext?.selectedMode || 'comp';
+  const simKeyLower = normChampKey(championName).toLowerCase();
+  if (simMode === 'snowball') {
+    simPlayers[2].items = simKeyLower === 'akali' ? [{ itemID: 4646 }, { itemID: 3020 }] : [{ itemID: 3032 }, { itemID: 3006 }];
+  } else if (simMode === 'lane' && simKeyLower !== 'akali') {
+    simPlayers[2].items = [{ itemID: 6673 }, { itemID: 3006 }];
+  } else if (simKeyLower === 'akali') {
+    simPlayers[2].items = [{ itemID: 3146 }, { itemID: 3020 }];
+  }
+
   const adaptiveBuild = computeAdaptiveInGameBuild({
     championName,
     level: 12,
@@ -1350,7 +1518,8 @@ export function buildSimulatedInGamePreviewData({ championName = 'Yasuo', enemyL
     myItems: simPlayers[2].items,
     allPlayers: simPlayers,
     activePlayer: simActive,
-    itemCatalog
+    itemCatalog,
+    draftBuildContext
   });
   const cooldownBoard = computeLiveCooldownBoard({
     allPlayers: simPlayers,

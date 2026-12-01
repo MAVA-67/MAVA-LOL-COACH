@@ -33,6 +33,9 @@ const overlayStateTracker = {
   lastEnemies: [],
   lastSummonerTier: '',
   lastSummonerWarmAt: 0,
+  activeDraftBuildMode: 'comp',
+  draftRecommendationsByChamp: {},
+  selectedDraftBuildByChamp: {},
   cooldownState: {
     activeTimers: {},
     runePrefs: {}
@@ -75,6 +78,84 @@ function resolveEffectiveCsLeague(requested = 'AUTO', fallbackBundle = null) {
   const bundleTier = fallbackBundle?.summoner?.soloQueue?.tier || fallbackBundle?.summoner?.flexQueue?.tier || '';
   const cleanTier = String(bundleTier || overlayStateTracker.lastSummonerTier || '').toUpperCase();
   return (cleanTier && cleanTier !== 'UNRANKED') ? cleanTier : 'DIAMOND';
+}
+
+function normDraftChampKey(name = '') {
+  return String(name || '').replace(/[^A-Za-z]/g, '').toLowerCase();
+}
+
+function serializeDraftBuildEntry(b, fallbackMode = 'comp') {
+  if (!b) return null;
+  const mode = String(b.mode || fallbackMode || 'comp').toLowerCase();
+  const itemIds = Array.isArray(b.buildItems)
+    ? b.buildItems.map(it => String(it?.id || '')).filter(Boolean)
+    : [];
+  return {
+    mode,
+    label: b.label || b.selectedRouteName || mode,
+    itemIds
+  };
+}
+
+function cacheDraftEvaluationBuilds(evaluation) {
+  const recs = evaluation?.recommendations;
+  if (!Array.isArray(recs)) return;
+  for (const r of recs) {
+    const k = normDraftChampKey(r?.ddKey || r?.name || r?.key);
+    if (!k) continue;
+    const comp = serializeDraftBuildEntry(r.compBuild, 'comp');
+    const lane = serializeDraftBuildEntry(r.laneBuild, 'lane');
+    const snowball = serializeDraftBuildEntry(r.snowballBuild, 'snowball');
+    if (comp || lane || snowball) {
+      overlayStateTracker.draftRecommendationsByChamp[k] = {
+        comp: comp || overlayStateTracker.draftRecommendationsByChamp[k]?.comp || null,
+        lane: lane || overlayStateTracker.draftRecommendationsByChamp[k]?.lane || null,
+        snowball: snowball || overlayStateTracker.draftRecommendationsByChamp[k]?.snowball || null,
+        updatedAt: Date.now()
+      };
+    }
+  }
+}
+
+function setSelectedDraftBuild({ championName = '', buildMode = 'comp', buildLabel = '', itemIds = [] } = {}) {
+  const mode = ['comp', 'lane', 'snowball'].includes(String(buildMode || '').toLowerCase())
+    ? String(buildMode).toLowerCase()
+    : 'comp';
+  overlayStateTracker.activeDraftBuildMode = mode;
+  const k = normDraftChampKey(championName);
+  if (!k) return;
+  const cachedModes = overlayStateTracker.draftRecommendationsByChamp[k] || {};
+  const fromCache = cachedModes[mode];
+  const resolvedIds = Array.isArray(itemIds) && itemIds.length
+    ? itemIds.map(String)
+    : (fromCache?.itemIds || []);
+  overlayStateTracker.selectedDraftBuildByChamp[k] = {
+    mode,
+    label: buildLabel || fromCache?.label || mode,
+    itemIds: resolvedIds,
+    explicit: true,
+    updatedAt: Date.now()
+  };
+}
+
+function getDraftBuildContext(championName = '', overrideMode = null) {
+  const k = normDraftChampKey(championName);
+  const allModes = overlayStateTracker.draftRecommendationsByChamp[k] || null;
+  const saved = overlayStateTracker.selectedDraftBuildByChamp[k] || null;
+  const explicit = Boolean(overrideMode || saved?.explicit);
+  const selectedMode = overrideMode && ['comp', 'lane', 'snowball'].includes(String(overrideMode).toLowerCase())
+    ? String(overrideMode).toLowerCase()
+    : (saved?.mode || overlayStateTracker.activeDraftBuildMode || 'comp');
+  const modeSpec = (saved?.mode === selectedMode && saved?.itemIds?.length)
+    ? saved
+    : (allModes?.[selectedMode] || null);
+  return {
+    selectedMode,
+    explicit,
+    label: modeSpec?.label || '',
+    itemIds: modeSpec?.itemIds || [],
+    allModes: allModes ? { comp: allModes.comp, lane: allModes.lane, snowball: allModes.snowball } : null
+  };
 }
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -319,6 +400,7 @@ const server = http.createServer(async (req, res) => {
           timerPhase: snapshot.champSelect.timerPhase || '',
           inGame: snapshot.inGame
         });
+        cacheDraftEvaluationBuilds(evaluation);
       } else if (snapshot.inGame) {
         const [champUltCds, runeMetaMap] = await Promise.all([
           getChampionUltCdsCatalog(),
@@ -348,6 +430,7 @@ const server = http.createServer(async (req, res) => {
           draftCompleted: true,
           inGame: snapshot.inGame
         });
+        cacheDraftEvaluationBuilds(evaluation);
         evaluation.adaptiveBuild = computeAdaptiveInGameBuild({
           championName: snapshot.inGame.championName || 'Yasuo',
           level: snapshot.inGame.level || 1,
@@ -356,7 +439,8 @@ const server = http.createServer(async (req, res) => {
           allPlayers: snapshot.inGame.rawAllPlayers || [],
           activePlayer: snapshot.inGame.rawActivePlayer || null,
           itemCatalog: catalog.items,
-          ddragonVersion: catalog.version
+          ddragonVersion: catalog.version,
+          draftBuildContext: getDraftBuildContext(snapshot.inGame.championName || 'Yasuo')
         });
         evaluation.cooldownBoard = computeLiveCooldownBoard({
           allPlayers: snapshot.inGame.rawAllPlayers || [],
@@ -550,7 +634,8 @@ const server = http.createServer(async (req, res) => {
           allPlayers,
           activePlayer: ap,
           itemCatalog: catalog.items,
-          ddragonVersion: catalog.version
+          ddragonVersion: catalog.version,
+          draftBuildContext: getDraftBuildContext(me.championName || 'Yasuo')
         });
         const cooldownBoard = computeLiveCooldownBoard({
           allPlayers,
@@ -675,7 +760,8 @@ const server = http.createServer(async (req, res) => {
         itemCatalog: catalog.items,
         champUltCds,
         cooldownState: overlayStateTracker.cooldownState,
-        runeMetaMap
+        runeMetaMap,
+        draftBuildContext: getDraftBuildContext(p.championName || 'Yasuo', url.searchParams.get('buildMode') || p.buildMode || null)
       });
 
       return sendJson(res, 200, {
@@ -877,7 +963,26 @@ const server = http.createServer(async (req, res) => {
         timerPhase: body.timerPhase || '',
         inGame: body.inGame || null
       });
+      cacheDraftEvaluationBuilds(evaluation);
       return sendJson(res, 200, evaluation);
+    }
+
+    // API: Select Active Draft Build Mode (1. Comp | 2. Lane | 3. Snowball 1v9) for Live Adaptive Engine
+    if (req.method === 'POST' && pathname === '/api/live/select-build') {
+      const body = await readJsonBody(req);
+      setSelectedDraftBuild({
+        championName: body?.champDdKey || body?.championName || '',
+        buildMode: body?.buildMode || 'comp',
+        buildLabel: body?.buildLabel || '',
+        itemIds: Array.isArray(body?.itemIds) ? body.itemIds : []
+      });
+      if (body?.buildMode) {
+        overlayStateTracker.preview.buildMode = body.buildMode;
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        activeMode: overlayStateTracker.activeDraftBuildMode
+      });
     }
 
     // API: 1-Click Import Mathematical Build into League of Legends Client
@@ -885,6 +990,20 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       if (!body?.itemSet || !body?.champDdKey) {
         return sendJson(res, 400, { error: 'Faltan itemSet o champDdKey' });
+      }
+      if (body?.buildMode || Array.isArray(body?.itemIds) || body?.itemSet) {
+        const coreBlock = (body.itemSet?.blocks || []).find(b => /build\s*core/i.test(String(b?.type || '')));
+        const inferredIds = Array.isArray(body.itemIds) && body.itemIds.length
+          ? body.itemIds
+          : (coreBlock?.items || []).map(i => String(i?.id || '')).filter(Boolean);
+        if (inferredIds.length || body.buildMode) {
+          setSelectedDraftBuild({
+            championName: body.champDdKey,
+            buildMode: body.buildMode || overlayStateTracker.activeDraftBuildMode || 'comp',
+            buildLabel: body.buildLabel || body.itemSet?.title || '',
+            itemIds: inferredIds
+          });
+        }
       }
       const out = await importBuildToLolClient({
         itemSet: body.itemSet,

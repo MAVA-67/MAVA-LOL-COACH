@@ -394,7 +394,7 @@ function renderOverlay(payload) {
             ${nb.readyNow ? '✓ COMPRA YA:' : `Faltan ${nb.goldNeeded}G →`} ${esc(nb.name)}
           </div>
           <div class="ov-adaptive-sub num">
-            ${topThreat ? `⚠ ${esc(topThreat.championName)} (${esc(topThreat.kda)}) · ` : ''}${esc(ab.routeLabel)}
+            ${esc(ab.routeLabel)}${!topThreat && ab.selectedModeLabel ? ` · ${esc(ab.selectedModeLabel)}` : ''}
           </div>
         </div>
       </div>

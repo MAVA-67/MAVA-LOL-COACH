@@ -3469,10 +3469,20 @@ function renderAdaptiveAndCooldownPanelHtml(adaptiveBuild, cooldownBoard) {
     <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 8px; margin-top: 8px;">
       ${ab ? `
         <div class="draft-section-box" style="border-color: rgba(255,30,66,0.35);">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:5px; flex-wrap:wrap;">
             <span class="badge badge-crimson mono">⚡ BUILD ADAPTATIVA EN VIVO</span>
             <span class="mono" style="font-size:0.68rem; color:var(--gold); font-weight:800;">${esc(ab.routeLabel)}</span>
           </div>
+          ${Array.isArray(ab.availableModes) && ab.availableModes.length ? `
+            <div style="display:flex; align-items:center; gap:4px; margin-bottom:6px; flex-wrap:wrap;">
+              <span class="mono" style="font-size:0.6rem; color:var(--text-dim);">BASE DRAFT:</span>
+              ${ab.availableModes.map(m => `
+                <button type="button" class="btn btn-xs ${ab.selectedMode === m.mode ? 'btn-primary' : ''}" data-ab-mode="${esc(m.mode)}" data-ab-champ="${esc(ab.championName || '')}" style="font-size:0.62rem; padding:2px 6px;">
+                  ${esc(m.shortTag)}
+                </button>
+              `).join('')}
+            </div>
+          ` : ''}
           ${ab.threats?.length ? `
             <div style="display:flex; flex-wrap:wrap; gap:4px; margin-bottom:6px;">
               ${ab.threats.map(t => `<span class="badge mono" style="border-color:${t.badgeColor}; color:${t.badgeColor}; font-size:0.62rem;">⚠ ${esc(t.championName)} ${esc(t.kda)} · ${esc(t.tag)}</span>`).join('')}
@@ -3566,6 +3576,23 @@ function bindAdaptiveCooldownButtons(container) {
         runeKey: btn.dataset.appRuneK,
         value: !isCurrentlyOn
       });
+    });
+  });
+  container.querySelectorAll('[data-ab-mode]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const buildMode = btn.dataset.abMode || 'comp';
+      const champDdKey = btn.dataset.abChamp || '';
+      state.liveDraft.buildMode = buildMode;
+      try {
+        await fetch('/api/live/select-build', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ champDdKey, buildMode })
+        });
+      } catch { /* ignore */ }
+      if (state.liveDraft?.evaluation) renderLiveEvaluationOutput();
+      if (typeof pollLiveLolClient === 'function') pollLiveLolClient();
+      if (typeof refreshOverlaysPreview === 'function') refreshOverlaysPreview();
     });
   });
 }
@@ -3875,6 +3902,22 @@ function renderLiveDraftBoard() {
   });
 }
 
+async function syncDraftBuildSelectionToServer(champDdKey, activeBuild) {
+  if (!activeBuild) return;
+  try {
+    await fetch('/api/live/select-build', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        champDdKey: champDdKey || '',
+        buildMode: activeBuild.mode || state.liveDraft.buildMode || 'comp',
+        buildLabel: activeBuild.label || activeBuild.selectedRouteName || '',
+        itemIds: Array.isArray(activeBuild.buildItems) ? activeBuild.buildItems.map(it => String(it.id)) : []
+      })
+    });
+  } catch { /* ignore */ }
+}
+
 async function importAllToClient(buildObj, ddKey) {
   const lines = [];
 
@@ -3882,7 +3925,13 @@ async function importAllToClient(buildObj, ddKey) {
     const res = await fetch('/api/live/import-build', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ itemSet: buildObj.itemSetJson, champDdKey: ddKey })
+      body: JSON.stringify({
+        itemSet: buildObj.itemSetJson,
+        champDdKey: ddKey,
+        buildMode: buildObj.mode || state.liveDraft.buildMode || 'comp',
+        buildLabel: buildObj.label || buildObj.selectedRouteName || '',
+        itemIds: Array.isArray(buildObj.buildItems) ? buildObj.buildItems.map(it => String(it.id)) : []
+      })
     }).then(r => r.json());
     if (res.error) throw new Error(res.error);
     try { await navigator.clipboard.writeText(JSON.stringify(res.exportedJson, null, 2)); } catch { /* ignore */ }
@@ -4404,8 +4453,11 @@ function renderLiveEvaluationOutput() {
 
   document.querySelectorAll('[data-buildmode]').forEach(btn => {
     btn.addEventListener('click', () => {
-      state.liveDraft.buildMode = btn.dataset.buildmode;
+      const nextMode = btn.dataset.buildmode;
+      state.liveDraft.buildMode = nextMode;
       state.liveDraft.toast = null;
+      const pickedBuild = nextMode === 'snowball' ? snowB : nextMode === 'lane' ? laneB : compB;
+      syncDraftBuildSelectionToServer(c.ddKey, pickedBuild);
       renderLiveEvaluationOutput();
     });
   });
@@ -4417,7 +4469,13 @@ function renderLiveEvaluationOutput() {
       const res = await fetch('/api/live/import-build', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ itemSet: activeB.itemSetJson, champDdKey: c.ddKey })
+        body: JSON.stringify({
+          itemSet: activeB.itemSetJson,
+          champDdKey: c.ddKey,
+          buildMode: activeB.mode || state.liveDraft.buildMode || 'comp',
+          buildLabel: activeB.label || activeB.selectedRouteName || '',
+          itemIds: Array.isArray(activeB.buildItems) ? activeB.buildItems.map(it => String(it.id)) : []
+        })
       }).then(r => r.json());
       if (res.error) throw new Error(res.error);
       try { await navigator.clipboard.writeText(JSON.stringify(res.exportedJson, null, 2)); } catch { /* ignore */ }
