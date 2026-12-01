@@ -40,14 +40,23 @@ const DEFAULT_OVERLAY_CONFIG = {
   showCsBenchmark: true,
   showSkillHighlight: true,
   showJungleWard: true,
+  showAllyUlts: true,
+  showEnemyCooldownsTab: true,
+  showAdaptiveBuildHud: true,
   showMayhemAugments: true,
   showMayhemBuildsHud: true,
   showLoadingScout: true,
   opacity: 0.95,
   csX: 1550,
   csY: 31,
+  adaptiveHudX: 1520,
+  adaptiveHudY: 66,
   wardX: null,
   wardY: 52,
+  allyUltsX: 18,
+  allyUltsBottomPx: 235,
+  enemyCdTopPx: 590,
+  enemyCdOffsetX: 0,
   tabTopPx: 268,
   tabOffsetX: 0,
   tabOffsetY: 0,
@@ -65,11 +74,12 @@ const DEFAULT_OVERLAY_CONFIG = {
   mayhemBuildsY: 140,
   loadingTopRowY: 195,
   loadingBottomRowY: 690,
-  loadingColStepPx: 324,
+  loadingColStepPx: 316,
   loadingOffsetX: 0,
   loadingScale: 1.0
 };
 let overlayConfig = { ...DEFAULT_OVERLAY_CONFIG };
+let overlayInteractiveHover = false;
 
 function getOverlayConfigPath() {
   return path.join(app.getPath('userData'), 'overlay-config.json');
@@ -736,10 +746,11 @@ function startOverlayPollLoop() {
       if (overlayWindow && !overlayWindow.isDestroyed()) {
         if (shouldShow) {
           const targetBounds = ((st.inGame || st.isLoadingScreen) && lolWindowBounds) ? lolWindowBounds : screen.getPrimaryDisplay().bounds;
+          const shouldIgnore = !overlayEditMode && !overlayInteractiveHover;
           if (!overlayWindow.isVisible()) {
             overlayWindow.setBounds(targetBounds);
             overlayWindow.setAlwaysOnTop(true, 'screen-saver');
-            overlayWindow.setIgnoreMouseEvents(!overlayEditMode, overlayEditMode ? undefined : { forward: true });
+            overlayWindow.setIgnoreMouseEvents(shouldIgnore, shouldIgnore ? { forward: true } : undefined);
             overlayWindow.showInactive();
           } else if ((st.inGame || st.isLoadingScreen) && lolWindowBounds) {
             overlayWindow.setBounds(targetBounds);
@@ -747,6 +758,7 @@ function startOverlayPollLoop() {
           startTabKeyWatcher();
           pushOverlayState();
         } else {
+          overlayInteractiveHover = false;
           if (overlayWindow.isVisible()) overlayWindow.hide();
           stopTabKeyWatcher();
         }
@@ -870,6 +882,30 @@ ipcMain.handle('win:get-state', () => getWinState());
 ipcMain.handle('overlay:get-config', () => loadOverlayConfig());
 ipcMain.handle('overlay:set-config', (_event, cfg) => saveOverlayConfig(cfg || {}));
 ipcMain.handle('overlay:set-edit-mode', (_event, enable) => setOverlayEditMode(enable));
+ipcMain.on('overlay:set-click-through', (_event, ignore) => {
+  if (overlayEditMode) return;
+  overlayInteractiveHover = !ignore;
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.setIgnoreMouseEvents(Boolean(ignore), ignore ? { forward: true } : undefined);
+  }
+});
+ipcMain.handle('overlay:trigger-cooldown', async (_event, payload) => {
+  try {
+    await fetch(`http://127.0.0.1:${PORT}/api/overlays/cooldown`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {})
+    });
+    const stRes = await fetch(`http://127.0.0.1:${PORT}/api/overlays/state`);
+    if (stRes.ok) {
+      lastOverlayPayload = await stRes.json();
+      pushOverlayState();
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
 
 app.on('will-quit', () => {
   stopTabKeyWatcher();

@@ -3,13 +3,13 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { getSummonerBundle, getMatchDetail, getChampionMeta, getDDragonCatalog, loadMoreSummonerMatches, searchSummonersAutocomplete } from './src/opggClient.mjs';
+import { getSummonerBundle, getMatchDetail, getChampionMeta, getDDragonCatalog, getChampionUltCdsCatalog, warmChampionRunesMeta, getCachedChampionRunesMetaMap, loadMoreSummonerMatches, searchSummonersAutocomplete } from './src/opggClient.mjs';
 import { ITEMS_DB, CHAMPIONS_MATH, TACTICAL_PLAYBOOK, ENEMY_ARCHETYPES } from './src/lolMathData.mjs';
 import { getCoachConfig, setCoachConfig, askGeminiCoach } from './src/geminiCoach.mjs';
 import { getLiveClientSnapshot, getOverlayLiveContext, readLolHudConfig, importBuildToLolClient, importRunesToLolClient, applySummonerSpellsInChampSelect, performChampSelectActionInLolClient } from './src/lcuBridge.mjs';
 import { getChampionRoleRates } from './src/rolePredictor.mjs';
 import { evaluateLiveDraft } from './src/liveDraftEngine.mjs';
-import { computeDiamondCsBenchmark, computeSkillLevelUpPlan, computeTabGoldDiff, computeJungleWardAdvisor } from './src/overlayEngine.mjs';
+import { computeDiamondCsBenchmark, computeSkillLevelUpPlan, computeTabGoldDiff, computeJungleWardAdvisor, computeAdaptiveInGameBuild, computeLiveCooldownBoard, buildSimulatedInGamePreviewData } from './src/overlayEngine.mjs';
 import {
   getMayhemChampionGuide,
   getMayhemRankingSummary,
@@ -31,6 +31,10 @@ const overlayStateTracker = {
   lastJunglerSeenAtSec: null,
   lastEnemyLaner: '',
   lastEnemies: [],
+  cooldownState: {
+    activeTimers: {},
+    runePrefs: {}
+  },
   mayhemOcr: {
     phrases: [],
     updatedAt: 0
@@ -295,6 +299,10 @@ const server = http.createServer(async (req, res) => {
           inGame: snapshot.inGame
         });
       } else if (snapshot.inGame) {
+        const [champUltCds, runeMetaMap] = await Promise.all([
+          getChampionUltCdsCatalog(),
+          warmChampionRunesMeta(snapshot.inGame.rawAllPlayers || [], 1200).catch(() => getCachedChampionRunesMetaMap())
+        ]);
         evaluation = evaluateLiveDraft({
           position: snapshot.inGame.position || 'MID',
           isBlindPick: false,
@@ -318,6 +326,27 @@ const server = http.createServer(async (req, res) => {
           autoPredictRoles: false,
           draftCompleted: true,
           inGame: snapshot.inGame
+        });
+        evaluation.adaptiveBuild = computeAdaptiveInGameBuild({
+          championName: snapshot.inGame.championName || 'Yasuo',
+          level: snapshot.inGame.level || 1,
+          currentGold: snapshot.inGame.currentGold || 0,
+          myItems: snapshot.inGame.myItems || [],
+          allPlayers: snapshot.inGame.rawAllPlayers || [],
+          activePlayer: snapshot.inGame.rawActivePlayer || null,
+          itemCatalog: catalog.items,
+          ddragonVersion: catalog.version
+        });
+        evaluation.cooldownBoard = computeLiveCooldownBoard({
+          allPlayers: snapshot.inGame.rawAllPlayers || [],
+          activePlayer: snapshot.inGame.rawActivePlayer || null,
+          events: snapshot.inGame.rawEvents || [],
+          gameTimeSec: snapshot.inGame.gameTimeSec || 0,
+          itemCatalog: catalog.items,
+          champUltCds,
+          ddragonVersion: catalog.version,
+          cooldownState: overlayStateTracker.cooldownState,
+          runeMetaMap
         });
       }
 
@@ -405,6 +434,7 @@ const server = http.createServer(async (req, res) => {
           overlayStateTracker.lastWindowNum = 0;
           overlayStateTracker.wardScoreAtWindowStart = null;
           overlayStateTracker.lastJunglerSeenAtSec = null;
+          overlayStateTracker.cooldownState = { activeTimers: {}, runePrefs: {} };
         }
         overlayStateTracker.lastGameTimeSec = gameTimeSec;
 
@@ -471,6 +501,32 @@ const server = http.createServer(async (req, res) => {
           };
         }
 
+        const [champUltCds, runeMetaMap] = await Promise.all([
+          getChampionUltCdsCatalog(),
+          warmChampionRunesMeta(allPlayers, 900).catch(() => getCachedChampionRunesMetaMap())
+        ]);
+        const adaptiveBuild = computeAdaptiveInGameBuild({
+          championName: me.championName || 'Yasuo',
+          level: Number(ap.level || me.level || 1),
+          currentGold: Number(ap.currentGold || 0),
+          myItems: me.items || [],
+          allPlayers,
+          activePlayer: ap,
+          itemCatalog: catalog.items,
+          ddragonVersion: catalog.version
+        });
+        const cooldownBoard = computeLiveCooldownBoard({
+          allPlayers,
+          activePlayer: ap,
+          events: liveData.events?.Events || [],
+          gameTimeSec,
+          itemCatalog: catalog.items,
+          champUltCds,
+          ddragonVersion: catalog.version,
+          cooldownState: overlayStateTracker.cooldownState,
+          runeMetaMap
+        });
+
         return sendJson(res, 200, {
           inGame: true,
           isLoadingScreen: false,
@@ -504,7 +560,9 @@ const server = http.createServer(async (req, res) => {
               })
             : null,
           wardAdvisor: ward,
-          mayhem
+          mayhem,
+          adaptiveBuild,
+          cooldownBoard
         });
       }
 
@@ -553,6 +611,31 @@ const server = http.createServer(async (req, res) => {
       const simMayhem = isSimMayhem
         ? await buildSimulatedMayhemOffer(p.championName || 'Yasuo', catalog)
         : null;
+
+      const simRuneInputs = [
+        { championName: 'Ornn', position: 'TOP' },
+        { championName: 'Diana', position: 'JUNGLE' },
+        { championName: p.championName || 'Yasuo', position: 'MID' },
+        { championName: 'Jinx', position: 'ADC' },
+        { championName: 'Nautilus', position: 'SUPPORT' },
+        { championName: p.enemyLaner || 'Aatrox', position: 'TOP' },
+        { championName: 'Evelynn', position: 'JUNGLE' },
+        { championName: 'Syndra', position: 'MID' },
+        { championName: 'Lulu', position: 'SUPPORT' }
+      ];
+      const [champUltCds, runeMetaMap] = await Promise.all([
+        getChampionUltCdsCatalog(),
+        warmChampionRunesMeta(simRuneInputs, 900).catch(() => getCachedChampionRunesMetaMap())
+      ]);
+      const simLive = buildSimulatedInGamePreviewData({
+        championName: p.championName || 'Yasuo',
+        enemyLaner: p.enemyLaner || 'Aatrox',
+        gameTimeSec: Math.max(660, Number(p.gameTimeSec || 960)),
+        itemCatalog: catalog.items,
+        champUltCds,
+        cooldownState: overlayStateTracker.cooldownState,
+        runeMetaMap
+      });
 
       return sendJson(res, 200, {
         inGame: false,
@@ -609,7 +692,9 @@ const server = http.createServer(async (req, res) => {
               level: Number(p.level || 3)
             }),
         wardAdvisor: simWard,
-        mayhem: simMayhem
+        mayhem: simMayhem,
+        adaptiveBuild: isSimMayhem ? null : simLive.adaptiveBuild,
+        cooldownBoard: simLive.cooldownBoard
       });
     }
 
@@ -671,6 +756,51 @@ const server = http.createServer(async (req, res) => {
       };
       if (body.enemyLaner) overlayStateTracker.lastEnemyLaner = body.enemyLaner;
       return sendJson(res, 200, overlayStateTracker.preview);
+    }
+
+    // API: Interactive Ally Ult & Enemy TAB Summoner/Ult Cooldown Tracker Control
+    if (req.method === 'POST' && pathname === '/api/overlays/cooldown') {
+      const body = await readJsonBody(req);
+      const cs = overlayStateTracker.cooldownState;
+      const action = String(body?.action || 'trigger');
+      const timerKey = String(body?.timerKey || '');
+      const durationSec = Math.max(4, Number(body?.durationSec || 60));
+      const now = Date.now();
+
+      if (action === 'clearAll') {
+        cs.activeTimers = {};
+      } else if (action === 'toggleRune') {
+        const pk = String(body?.playerKey || '');
+        const rk = String(body?.runeKey || '');
+        if (pk && rk) {
+          const cur = cs.runePrefs[pk] || {};
+          const nextVal = typeof body?.value === 'boolean' ? body.value : !cur[rk];
+          cs.runePrefs[pk] = { ...cur, [rk]: nextVal };
+        }
+      } else if (timerKey) {
+        const existing = cs.activeTimers[timerKey];
+        const isRunning = Boolean(existing && existing.expiresAtMs > now);
+        if (action === 'reset') {
+          delete cs.activeTimers[timerKey];
+        } else if (action === 'trim15') {
+          if (isRunning) {
+            existing.expiresAtMs -= 15_000;
+            if (existing.expiresAtMs <= now) delete cs.activeTimers[timerKey];
+          }
+        } else {
+          // trigger: start if ready, reset if already ticking
+          if (isRunning) {
+            delete cs.activeTimers[timerKey];
+          } else {
+            cs.activeTimers[timerKey] = {
+              startedAtMs: now,
+              durationSec,
+              expiresAtMs: now + durationSec * 1000
+            };
+          }
+        }
+      }
+      return sendJson(res, 200, { ok: true, cooldownState: cs });
     }
 
     // API: Real-Time Draft Iteration & 0-10 Scoring Evaluator

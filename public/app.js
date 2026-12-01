@@ -3398,7 +3398,7 @@ async function pollLiveLolClient() {
           badge.classList.add('live-active');
           badge.textContent = `● EN PARTIDA · ${ig.championName} (${ig.gameTimeFormatted})`;
         }
-        renderInGameBanner(ig);
+        renderInGameBanner(ig, data.evaluation);
         handleLiveMayhemClientUpdate(data.client);
       } else {
         handleLiveMayhemClientUpdate(data.client);
@@ -3423,7 +3423,154 @@ async function pollLiveLolClient() {
   } catch { /* ignore transient poll errors */ }
 }
 
-function renderInGameBanner(ig) {
+function fmtCdSec(sec) {
+  const s = Math.max(0, Math.round(Number(sec || 0)));
+  if (s >= 60) {
+    const m = Math.floor(s / 60);
+    return `${m}:${String(s % 60).padStart(2, '0')}`;
+  }
+  return `${s}s`;
+}
+
+async function triggerAppCooldownAction(payload) {
+  try {
+    await fetch('/api/overlays/cooldown', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {})
+    });
+    if (state.liveDraft.lcuClient?.phase === 'InProgress' || state.liveDraft.lcuClient?.phase === 'Reconnect') {
+      await pollLiveLolClient();
+    } else {
+      await refreshOverlaysPreview();
+    }
+  } catch { /* ignore */ }
+}
+
+function renderAdaptiveAndCooldownPanelHtml(adaptiveBuild, cooldownBoard) {
+  const ab = adaptiveBuild;
+  const cb = cooldownBoard;
+  if (!ab && !cb) return '';
+
+  const renderCdChip = (obj, isUlt = false) => {
+    const locked = isUlt && !obj.unlocked;
+    const cls = locked ? 'app-cd-locked' : (obj.active ? 'app-cd-down' : 'app-cd-ready');
+    const txt = locked ? 'Nv.<6' : (obj.active ? fmtCdSec(obj.remainingSec) : `${obj.cdSec}s`);
+    return `
+      <button type="button" class="app-cd-chip ${cls}" data-app-cd-trigger="${esc(obj.timerKey)}" data-app-cd-dur="${obj.cdSec}" title="${esc(isUlt ? 'Ultimate R' : obj.name)} · Clic para iniciar/reiniciar">
+        <img src="${esc(obj.icon)}" alt="" />
+        <span class="mono" data-app-cd-exp="${obj.active ? obj.expiresAtMs : 0}" data-app-cd-idle="${locked ? 'Nv.<6' : `${obj.cdSec}s`}">${esc(txt)}</span>
+        ${obj.active ? `<span class="app-cd-trim" data-app-cd-trim="${esc(obj.timerKey)}">-15s</span>` : ''}
+      </button>
+    `;
+  };
+
+  return `
+    <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 8px; margin-top: 8px;">
+      ${ab ? `
+        <div class="draft-section-box" style="border-color: rgba(255,30,66,0.35);">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;">
+            <span class="badge badge-crimson mono">⚡ BUILD ADAPTATIVA EN VIVO</span>
+            <span class="mono" style="font-size:0.68rem; color:var(--gold); font-weight:800;">${esc(ab.routeLabel)}</span>
+          </div>
+          ${ab.threats?.length ? `
+            <div style="display:flex; flex-wrap:wrap; gap:4px; margin-bottom:6px;">
+              ${ab.threats.map(t => `<span class="badge mono" style="border-color:${t.badgeColor}; color:${t.badgeColor}; font-size:0.62rem;">⚠ ${esc(t.championName)} ${esc(t.kda)} · ${esc(t.tag)}</span>`).join('')}
+            </div>
+          ` : ''}
+          ${ab.nextBuy ? `
+            <div style="display:flex; align-items:center; gap:8px; padding:6px; border-radius:8px; background:rgba(16,185,129,0.08); border:1px solid rgba(52,211,153,0.35); margin-bottom:6px;">
+              <img src="${esc(ab.nextBuy.icon)}" style="width:28px;height:28px;border-radius:6px;" alt="" />
+              <div style="min-width:0; flex:1;">
+                <div style="font-size:0.74rem; font-weight:800; color:${ab.nextBuy.readyNow ? '#6ee7b7' : '#fde68a'};">
+                  ${ab.nextBuy.readyNow ? '✓ Compra ya:' : `Faltan ${ab.nextBuy.goldNeeded}G →`} ${esc(ab.nextBuy.name)}
+                </div>
+                <div style="font-size:0.65rem; color:var(--text-muted);">${esc(ab.nextBuy.reason)}</div>
+              </div>
+            </div>
+          ` : ''}
+          <div style="display:flex; gap:5px; flex-wrap:wrap;">
+            ${(ab.items || []).map(it => `
+              <div title="${esc(it.name)} (${it.pivotTag}) — ${esc(it.reason)}" style="position:relative; opacity:${it.owned ? '1' : it.isNext ? '1' : '0.72'}; border:${it.isNext ? '1.5px solid #34d399' : '1px solid rgba(255,255,255,0.12)'}; border-radius:6px; padding:2px; background:#08080c;">
+                <img src="${esc(it.icon)}" style="width:28px;height:28px;border-radius:4px;display:block;" alt="" />
+                ${it.owned ? '<span style="position:absolute;bottom:-3px;right:-3px;font-size:9px;background:#10b981;color:#04120c;border-radius:99px;padding:0 3px;font-weight:900;">✓</span>' : ''}
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
+
+      ${cb ? `
+        <div class="draft-section-box" style="border-color: rgba(56,189,248,0.35);">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:5px;">
+            <span class="badge badge-cyan mono">⏱ COOLDOWNS EN VIVO (CLIC PARA MARCAR)</span>
+            <span class="mono" style="font-size:0.63rem; color:var(--text-muted);">Auto: Nv + AH + Runas OP.GG + Misiones</span>
+          </div>
+          ${cb.allyTeammateUlts?.length ? `
+            <div style="display:flex; gap:5px; flex-wrap:wrap; margin-bottom:6px;">
+              ${cb.allyTeammateUlts.map(m => {
+                const u = m.ult;
+                return `
+                  <button type="button" class="app-cd-chip ${!u.unlocked ? 'app-cd-locked' : u.active ? 'app-cd-warn' : 'app-cd-ready'}" data-app-cd-trigger="${esc(u.timerKey)}" data-app-cd-dur="${u.cdSec}" title="Ulti R de ${esc(m.championName)} (Total UH: ${m.totalUltHaste}${m.autoRuneTags?.length ? ' · ' + m.autoRuneTags.join(', ') : ''})">
+                    <img src="${esc(m.champIcon)}" alt="" />
+                    <span class="mono" data-app-cd-exp="${u.active ? u.expiresAtMs : 0}" data-app-cd-idle="${!u.unlocked ? 'Nv.<6' : `R ${u.cdSec}s`}">${esc(!u.unlocked ? 'Nv.<6' : u.active ? fmtCdSec(u.remainingSec) : `R ${u.cdSec}s`)}</span>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          ` : ''}
+          <div style="display:flex; flex-direction:column; gap:4px;">
+            ${(cb.enemies || []).map(en => {
+              const autoTxt = en.autoRuneTags?.length ? en.autoRuneTags.join(' · ') : 'Auto · Sin AH runas';
+              return `
+              <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap; padding:3px 5px; border-radius:6px; background:rgba(16,18,24,0.85);">
+                <img src="${esc(en.champIcon)}" style="width:20px;height:20px;border-radius:4px;" alt="" />
+                <span class="mono" style="font-size:0.66rem; font-weight:800; min-width:74px;">${esc(en.championName)} Nv.${en.level}</span>
+                ${renderCdChip(en.spellD, false)}
+                ${renderCdChip(en.spellF, false)}
+                ${renderCdChip(en.ult, true)}
+                <span class="mono" style="margin-left:auto; font-size:0.6rem; color:#93c5fd;" title="Calculado automáticamente (${esc(en.runeSource === 'opgg' ? 'Árbol real + Meta OP.GG' : 'Árbol real + Heurística')})">AH:${en.totalAH} · SH:${en.totalSumHaste} · UH:${en.totalUltHaste} (${esc(autoTxt)})</span>
+              </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      ` : ''}
+    </div>
+  `;
+}
+
+function bindAdaptiveCooldownButtons(container) {
+  if (!container) return;
+  container.querySelectorAll('[data-app-cd-trim]').forEach(el => {
+    el.addEventListener('click', e => {
+      e.stopPropagation();
+      triggerAppCooldownAction({ action: 'trim15', timerKey: el.dataset.appCdTrim });
+    });
+  });
+  container.querySelectorAll('[data-app-cd-trigger]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      triggerAppCooldownAction({
+        action: 'trigger',
+        timerKey: btn.dataset.appCdTrigger,
+        durationSec: Number(btn.dataset.appCdDur || 60)
+      });
+    });
+  });
+  container.querySelectorAll('[data-app-rune-p]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const isCurrentlyOn = btn.classList.contains('on');
+      triggerAppCooldownAction({
+        action: 'toggleRune',
+        playerKey: btn.dataset.appRuneP,
+        runeKey: btn.dataset.appRuneK,
+        value: !isCurrentlyOn
+      });
+    });
+  });
+}
+
+function renderInGameBanner(ig, evaluation = null) {
   const el = document.getElementById('liveInGameBanner');
   if (!el) return;
   el.hidden = false;
@@ -3432,33 +3579,37 @@ function renderInGameBanner(ig) {
     : 100;
 
   el.innerHTML = `
-    <div class="ingame-banner">
-      <div style="min-width: 220px; flex: 1;">
-        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-          <span class="badge badge-emerald mono">EN PARTIDA ${esc(ig.gameTimeFormatted)}</span>
-          <strong style="font-size: 0.88rem;">${esc(ig.championName)} Nv.${ig.level}</strong>
-          <span class="mono" style="color: var(--gold); font-weight: 800;">${ig.currentGold}G</span>
-          <span class="mono" style="font-size: 0.72rem; color: var(--text-muted);">${ig.kills}/${ig.deaths}/${ig.assists} · ${ig.csPerMin} CS/m</span>
+    <div class="ingame-banner" style="flex-direction:column; align-items:stretch;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+        <div style="min-width: 220px; flex: 1;">
+          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+            <span class="badge badge-emerald mono">EN PARTIDA ${esc(ig.gameTimeFormatted)}</span>
+            <strong style="font-size: 0.88rem;">${esc(ig.championName)} Nv.${ig.level}</strong>
+            <span class="mono" style="color: var(--gold); font-weight: 800;">${ig.currentGold}G</span>
+            <span class="mono" style="font-size: 0.72rem; color: var(--text-muted);">${ig.kills}/${ig.deaths}/${ig.assists} · ${ig.csPerMin} CS/m</span>
+          </div>
+          <div style="font-size: 0.72rem; color: var(--text-muted); margin-top: 3px;">${esc(ig.kpiAlert)}</div>
         </div>
-        <div style="font-size: 0.72rem; color: var(--text-muted); margin-top: 3px;">${esc(ig.kpiAlert)}</div>
-      </div>
 
-      ${ig.nextCoreItem ? `
-        <div style="display: flex; align-items: center; gap: 8px; background: var(--bg-base); padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border-bright); min-width: 215px;">
-          <img src="${esc(ig.nextCoreItem.icon)}" style="width: 34px; height: 34px; border-radius: 6px;" alt="${esc(ig.nextCoreItem.name)}" />
-          <div style="flex: 1;">
-            <div style="display: flex; justify-content: space-between; font-size: 0.72rem; font-weight: 700;">
-              <span class="mono" style="color: var(--emerald);">${pct}%</span>
-              <span style="color: var(--text-muted);">para ${esc(ig.nextCoreItem.name)}</span>
-            </div>
-            <div class="pct-bar" style="margin-top: 4px;">
-              <div class="pct-fill" style="width: ${pct}%; background: ${pct >= 100 ? '#34d399' : '#f59e0b'};"></div>
+        ${ig.nextCoreItem ? `
+          <div style="display: flex; align-items: center; gap: 8px; background: var(--bg-base); padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border-bright); min-width: 215px;">
+            <img src="${esc(ig.nextCoreItem.icon)}" style="width: 34px; height: 34px; border-radius: 6px;" alt="${esc(ig.nextCoreItem.name)}" />
+            <div style="flex: 1;">
+              <div style="display: flex; justify-content: space-between; font-size: 0.72rem; font-weight: 700;">
+                <span class="mono" style="color: var(--emerald);">${pct}%</span>
+                <span style="color: var(--text-muted);">para ${esc(ig.nextCoreItem.name)}</span>
+              </div>
+              <div class="pct-bar" style="margin-top: 4px;">
+                <div class="pct-fill" style="width: ${pct}%; background: ${pct >= 100 ? '#34d399' : '#f59e0b'};"></div>
+              </div>
             </div>
           </div>
-        </div>
-      ` : ''}
+        ` : ''}
+      </div>
+      ${renderAdaptiveAndCooldownPanelHtml(evaluation?.adaptiveBuild, evaluation?.cooldownBoard)}
     </div>
   `;
+  bindAdaptiveCooldownButtons(el);
 }
 
 async function runLiveDraftEvaluation() {
@@ -4702,6 +4853,9 @@ function syncOverlayControlsFromConfig() {
   setChk('ovMayhemAugCheck', cfg.showMayhemAugments !== false);
   setChk('ovMayhemBuildsCheck', cfg.showMayhemBuildsHud !== false);
   setChk('ovLoadingScoutCheck', cfg.showLoadingScout !== false);
+  setChk('ovAdaptiveHudCheck', cfg.showAdaptiveBuildHud !== false);
+  setChk('ovAllyUltsCheck', cfg.showAllyUlts !== false);
+  setChk('ovEnemyCdTabCheck', cfg.showEnemyCooldownsTab !== false);
 
   setVal('ovCsXRange', cfg.csX ?? 1550);
   setVal('ovCsYRange', cfg.csY ?? 31);
@@ -5039,7 +5193,13 @@ function renderInlineOverlayStage(st, tabHeld) {
         </div>
       </div>
     ` : ''}
+
+    ${(st.adaptiveBuild || st.cooldownBoard) ? renderAdaptiveAndCooldownPanelHtml(
+      cfg.showAdaptiveBuildHud !== false ? st.adaptiveBuild : null,
+      (cfg.showAllyUlts !== false || (cfg.showEnemyCooldownsTab !== false && (tabHeld || st.previewTabHeld))) ? st.cooldownBoard : null
+    ) : ''}
   `;
+  bindAdaptiveCooldownButtons(box);
 
   if (strip && sp?.order18) {
     strip.innerHTML = `
@@ -5057,6 +5217,26 @@ function renderInlineOverlayStage(st, tabHeld) {
     `;
   }
 }
+
+setInterval(() => {
+  const now = Date.now();
+  document.querySelectorAll('[data-app-cd-exp]').forEach(span => {
+    const exp = Number(span.dataset.appCdExp || 0);
+    if (!exp) return;
+    const rem = Math.max(0, Math.ceil((exp - now) / 1000));
+    if (rem > 0) {
+      span.textContent = fmtCdSec(rem);
+    } else {
+      span.dataset.appCdExp = '0';
+      span.textContent = span.dataset.appCdIdle || 'LISTO';
+      const parent = span.closest('.app-cd-chip');
+      if (parent) {
+        parent.classList.remove('app-cd-down', 'app-cd-warn');
+        parent.classList.add('app-cd-ready');
+      }
+    }
+  });
+}, 250);
 
 async function initOverlaysTab() {
   if (window.mavaDesktop?.getOverlayConfig) {
@@ -5081,6 +5261,9 @@ async function initOverlaysTab() {
   document.getElementById('ovMayhemAugCheck')?.addEventListener('change', e => pushOverlayConfig({ showMayhemAugments: e.target.checked }));
   document.getElementById('ovMayhemBuildsCheck')?.addEventListener('change', e => pushOverlayConfig({ showMayhemBuildsHud: e.target.checked }));
   document.getElementById('ovLoadingScoutCheck')?.addEventListener('change', e => pushOverlayConfig({ showLoadingScout: e.target.checked }));
+  document.getElementById('ovAdaptiveHudCheck')?.addEventListener('change', e => pushOverlayConfig({ showAdaptiveBuildHud: e.target.checked }));
+  document.getElementById('ovAllyUltsCheck')?.addEventListener('change', e => pushOverlayConfig({ showAllyUlts: e.target.checked }));
+  document.getElementById('ovEnemyCdTabCheck')?.addEventListener('change', e => pushOverlayConfig({ showEnemyCooldownsTab: e.target.checked }));
 
   document.getElementById('ovCsXRange')?.addEventListener('input', e => pushOverlayConfig({ csX: Number(e.target.value) }));
   document.getElementById('ovCsYRange')?.addEventListener('input', e => pushOverlayConfig({ csY: Number(e.target.value) }));

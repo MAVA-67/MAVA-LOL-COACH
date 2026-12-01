@@ -400,6 +400,66 @@ export async function callOpggTool(name, args = {}) {
   return text ? parseOpggMcpText(text) : json?.result;
 }
 
+function parseItemHasteStats(id, itEn) {
+  const desc = String(itEn?.description || '');
+  let ah = 0;
+  const ahMatches = [...desc.matchAll(/(\d+)\s*<\/attention>\s*(?:Ability Haste|ability haste)/gi)];
+  for (const m of ahMatches) ah += Number(m[1] || 0);
+  if (!ah) {
+    const plainAh = desc.match(/<attention>\s*(\d+)\s*<\/attention>\s*Ability Haste/i);
+    if (plainAh) ah = Number(plainAh[1] || 0);
+  }
+  let sumHaste = 0;
+  const shMatch = desc.match(/(\d+)\s*(?:Summoner Spell Haste)/i);
+  if (shMatch) sumHaste = Number(shMatch[1] || 0);
+  if (String(id) === '3158') sumHaste = Math.max(sumHaste, 10); // Ionian Boots of Lucidity
+  if (String(id) === '3171') sumHaste = Math.max(sumHaste, 20); // Crimson Lucidity (Feats / T3)
+
+  let ultHaste = 0;
+  const uhMatch = desc.match(/(\d+)\s*(?:Ultimate Haste)/i);
+  if (uhMatch) ultHaste = Number(uhMatch[1] || 0);
+  if (String(id) === '3118') ultHaste = Math.max(ultHaste, 20); // Malignance
+  if (String(id) === '3073') ultHaste = Math.max(ultHaste, 30); // Experimental Hexplate
+  return { ah, sumHaste, ultHaste };
+}
+
+let champUltCdsCache = null;
+const ULT_CD_CACHE_FILE = path.resolve(process.cwd(), '.cache', `champ-ult-cds-${DDRAGON_VER}.json`);
+
+export async function getChampionUltCdsCatalog() {
+  if (champUltCdsCache) return champUltCdsCache;
+  try {
+    if (fs.existsSync(ULT_CD_CACHE_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(ULT_CD_CACHE_FILE, 'utf8'));
+      if (parsed && Object.keys(parsed).length > 50) {
+        champUltCdsCache = parsed;
+        return champUltCdsCache;
+      }
+    }
+  } catch { /* ignore */ }
+
+  try {
+    const full = await fetch(`https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/data/en_US/championFull.json`).then(r => r.json());
+    const map = {};
+    for (const [ddKey, ch] of Object.entries(full?.data || {})) {
+      const ult = Array.isArray(ch?.spells) ? ch.spells[3] : null;
+      const cds = Array.isArray(ult?.cooldown) ? ult.cooldown.map(n => Number(n || 100)).slice(0, 3) : [100, 85, 70];
+      while (cds.length < 3) cds.push(cds[cds.length - 1] || 80);
+      map[ddKey.toLowerCase()] = cds;
+      if (ch?.name) map[String(ch.name).toLowerCase()] = cds;
+    }
+    champUltCdsCache = map;
+    try {
+      fs.mkdirSync(path.dirname(ULT_CD_CACHE_FILE), { recursive: true });
+      fs.writeFileSync(ULT_CD_CACHE_FILE, JSON.stringify(map), 'utf8');
+    } catch { /* ignore */ }
+    return champUltCdsCache;
+  } catch {
+    champUltCdsCache = {};
+    return champUltCdsCache;
+  }
+}
+
 // Data Dragon metadata cache (champions, runes, spells)
 let ddragonCatalog = null;
 export async function getDDragonCatalog() {
@@ -456,11 +516,15 @@ export async function getDDragonCatalog() {
     for (const [id, itEn] of Object.entries(itemEnRes.data || {})) {
       if (id.length === 4 || ['667666', '663146'].includes(id) || (itEn.gold?.total > 0)) {
         const itEs = itemEsRes.data?.[id];
+        const hasteStats = parseItemHasteStats(id, itEn);
         items[id] = {
           id,
           nameEn: itEn.name,
           nameEs: itEs?.name || itEn.name,
           gold: itEn.gold?.total || 0,
+          ah: hasteStats.ah,
+          sumHaste: hasteStats.sumHaste,
+          ultHaste: hasteStats.ultHaste,
           plaintext: itEs?.plaintext || itEn.plaintext || '',
           icon: `https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/img/item/${id}.png`
         };
@@ -2357,4 +2421,136 @@ export async function searchSummonersAutocomplete(query, region = 'euw') {
   ranked.sort((a, b) => b._score - a._score);
   const finalResults = ranked.slice(0, 10).map(({ _score, isCachedLocal, ...clean }) => clean);
   return setCached(cacheKey, finalResults);
+}
+
+// ============================================================================
+// Champion Minor Runes & Shard Meta Catalog (for Auto-Resolving Live Runes)
+// ============================================================================
+const RUNE_META_CACHE_FILE = path.resolve(process.cwd(), '.cache', 'champ-runes-meta.json');
+let runeMetaMemCache = null;
+const runeMetaInFlight = new Map();
+
+function loadRuneMetaCache() {
+  if (runeMetaMemCache) return runeMetaMemCache;
+  try {
+    if (fs.existsSync(RUNE_META_CACHE_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(RUNE_META_CACHE_FILE, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        runeMetaMemCache = parsed;
+        return runeMetaMemCache;
+      }
+    }
+  } catch { /* ignore */ }
+  runeMetaMemCache = {};
+  return runeMetaMemCache;
+}
+
+function saveRuneMetaCache(map) {
+  try {
+    fs.mkdirSync(path.dirname(RUNE_META_CACHE_FILE), { recursive: true });
+    fs.writeFileSync(RUNE_META_CACHE_FILE, JSON.stringify(map), 'utf8');
+  } catch { /* ignore */ }
+}
+
+function toOpggPos(pos) {
+  const p = String(pos || '').toUpperCase();
+  if (p === 'TOP') return 'TOP';
+  if (p === 'JGL' || p === 'JUNGLE') return 'JUNGLE';
+  if (p === 'MID' || p === 'MIDDLE') return 'MID';
+  if (p === 'ADC' || p === 'BOT' || p === 'BOTTOM') return 'ADC';
+  if (p === 'SUP' || p === 'UTILITY' || p === 'SUPPORT') return 'SUPPORT';
+  return 'MID';
+}
+
+function normRuneChampSlug(name) {
+  return String(name || '')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toLowerCase();
+}
+
+export function getCachedChampionRunesMetaMap() {
+  return loadRuneMetaCache();
+}
+
+export async function warmChampionRunesMeta(players = [], waitMs = 1200) {
+  const cache = loadRuneMetaCache();
+  const now = Date.now();
+  const TTL_MS = 12 * 60 * 60 * 1000; // 12h
+  const tasks = [];
+  let updated = false;
+
+  for (const p of (players || [])) {
+    const rawName = String(p?.champKey || p?.championName || '').trim();
+    if (!rawName) continue;
+    const slug = normRuneChampSlug(rawName);
+    const pos = toOpggPos(p?.position);
+    const key = `${slug}:${pos}`;
+    const existing = cache[key] || cache[slug];
+    if (existing && (now - Number(existing.ts || 0)) < TTL_MS) continue;
+    if (runeMetaInFlight.has(key)) {
+      tasks.push(runeMetaInFlight.get(key));
+      continue;
+    }
+
+    const opggChamp = slug === 'wukong' ? 'MONKEYKING' : slug.toUpperCase();
+    const job = (async () => {
+      try {
+        const res = await callOpggTool('lol_get_champion_analysis', {
+          champion: opggChamp,
+          position: pos,
+          game_mode: 'RANKED',
+          desired_output_fields: [
+            'champion',
+            'data.runes.{primary_page_id,primary_rune_ids,secondary_page_id,secondary_rune_ids,stat_mod_ids,pick_rate}'
+          ]
+        });
+        const ru = res?.data?.runes;
+        if (ru && (ru.primary_page_id || Array.isArray(ru.primary_rune_ids))) {
+          const allIds = [
+            ...(ru.primary_rune_ids || []),
+            ...(ru.secondary_rune_ids || []),
+            ...(ru.stat_mod_ids || [])
+          ].map(Number);
+          const entry = {
+            primaryPageId: Number(ru.primary_page_id || 0),
+            secondaryPageId: Number(ru.secondary_page_id || 0),
+            primaryRuneIds: (ru.primary_rune_ids || []).map(Number),
+            secondaryRuneIds: (ru.secondary_rune_ids || []).map(Number),
+            statModIds: (ru.stat_mod_ids || []).map(Number),
+            cosmicInsight: allIds.includes(8347),
+            ultimateHunter: allIds.includes(8106),
+            transcendence: allIds.includes(8210),
+            legendHaste: allIds.includes(9105),
+            ahShard: allIds.includes(5007),
+            ts: Date.now()
+          };
+          cache[key] = entry;
+          if (!cache[slug]) cache[slug] = entry;
+          updated = true;
+        }
+      } catch {
+        // Cache soft negative marker for 20 min to avoid hammering unsupported modes/names
+        cache[key] = { primaryPageId: 0, secondaryPageId: 0, primaryRuneIds: [], secondaryRuneIds: [], statModIds: [], ts: now - TTL_MS + 1200_000 };
+      } finally {
+        runeMetaInFlight.delete(key);
+      }
+    })();
+
+    runeMetaInFlight.set(key, job);
+    tasks.push(job);
+  }
+
+  if (tasks.length) {
+    const allSettled = Promise.allSettled(tasks).then(() => {
+      if (updated) saveRuneMetaCache(cache);
+    });
+    if (waitMs > 0) {
+      await Promise.race([
+        allSettled,
+        new Promise(r => setTimeout(r, waitMs))
+      ]);
+    }
+  }
+  return cache;
 }

@@ -1153,6 +1153,54 @@ table.tactical-table th {
   gap: 5px;
   margin-top: 6px;
 }
+.app-cd-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #7dd3fc;
+  font-size: 0.68rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+.app-cd-chip:hover { border-color: #38bdf8; }
+.app-cd-chip img { width: 16px; height: 16px; border-radius: 3px; }
+.app-cd-chip.app-cd-down {
+  background: rgba(127, 29, 29, 0.55);
+  border-color: rgba(248, 113, 113, 0.75);
+  color: #fecaca;
+}
+.app-cd-chip.app-cd-warn {
+  background: rgba(120, 53, 15, 0.65);
+  border-color: rgba(251, 191, 36, 0.75);
+  color: #fde68a;
+}
+.app-cd-chip.app-cd-locked { opacity: 0.55; border-color: rgba(148, 163, 184, 0.25); color: #94a3b8; }
+.app-cd-trim {
+  font-size: 0.58rem;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fde68a;
+}
+.app-rune-tog {
+  font-size: 0.6rem;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #94a3b8;
+  cursor: pointer;
+}
+.app-rune-tog.on {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: rgba(56, 189, 248, 0.65);
+  color: #bae6fd;
+}
 .live-toolbar {
   height: 40px;
   min-height: 40px;

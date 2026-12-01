@@ -15,6 +15,16 @@ function fmtGold(n) {
   return String(v);
 }
 
+function fmtCd(sec) {
+  const s = Math.max(0, Math.round(Number(sec || 0)));
+  if (s >= 60) {
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${m}:${String(rem).padStart(2, '0')}`;
+  }
+  return `${s}s`;
+}
+
 function attachDrag(el, onCommit) {
   if (!el) return;
   el.addEventListener('mousedown', ev => {
@@ -341,6 +351,105 @@ function renderOverlay(payload) {
     `);
   }
 
+  // 4b. Adaptive Fed-Enemy Build Pivot Pill (CLASSIC SR)
+  if (config.showAdaptiveBuildHud !== false && !state.mayhem?.activeMode && state.adaptiveBuild?.nextBuy) {
+    const ab = state.adaptiveBuild;
+    const nb = ab.nextBuy;
+    const ax = Number(config.adaptiveHudX ?? 1520);
+    const ay = Number(config.adaptiveHudY ?? 66);
+    const topThreat = ab.threats?.[0];
+    parts.push(`
+      <div id="ovAdaptiveHudWidget" class="ov-adaptive-hud ov-draggable" style="left: ${ax}px; top: ${ay}px;">
+        <img src="${esc(nb.icon)}" alt="${esc(nb.name)}" />
+        <div style="min-width: 0;">
+          <div class="ov-adaptive-title">
+            ${nb.readyNow ? '✓ COMPRA YA:' : `Faltan ${nb.goldNeeded}G →`} ${esc(nb.name)}
+          </div>
+          <div class="ov-adaptive-sub num">
+            ${topThreat ? `⚠ ${esc(topThreat.championName)} (${esc(topThreat.kda)}) · ` : ''}${esc(ab.routeLabel)}
+          </div>
+        </div>
+      </div>
+    `);
+  }
+
+  // 4c. Ally Ultimates Cooldown Strip (Interactive click-to-track R countdowns)
+  if (config.showAllyUlts !== false && state.cooldownBoard?.allyTeammateUlts?.length) {
+    const ux = Number(config.allyUltsX ?? 18);
+    const ub = Number(config.allyUltsBottomPx ?? 235);
+    const mates = state.cooldownBoard.allyTeammateUlts;
+    parts.push(`
+      <div id="ovAllyUltsWidget" class="ov-ally-ults ov-draggable" style="left: ${ux}px; bottom: ${ub}px;">
+        ${mates.map(m => {
+          const u = m.ult;
+          const cls = !u.unlocked ? 'locked-lv' : (u.active ? 'on-cd' : '');
+          const txt = !u.unlocked ? 'Nv.<6' : (u.active ? fmtCd(u.remainingSec) : `R ${u.cdSec}s`);
+          return `
+            <div class="ov-ally-ult-card ov-clickable ${cls}"
+                 data-cd-trigger="${esc(u.timerKey)}"
+                 data-cd-dur="${u.cdSec}"
+                 title="${esc(m.championName)} (Nv.${m.level} · AH ${m.totalUltHaste}) — Clic para iniciar/reiniciar R">
+              <img src="${esc(m.champIcon)}" alt="${esc(m.championName)}" />
+              <span class="ov-ally-ult-timer num" data-cd-exp="${u.active ? u.expiresAtMs : 0}" data-cd-idle="${!u.unlocked ? 'Nv.<6' : `R ${u.cdSec}s`}">${esc(txt)}</span>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `);
+  }
+
+  // 4d. Enemy TAB Summoner + Ultimate Click-to-Track Table (TAB or O or Edit Mode)
+  if (config.showEnemyCooldownsTab !== false && isTabActive && state.cooldownBoard?.enemies?.length) {
+    const ex = Number(config.enemyCdOffsetX ?? 0);
+    const et = Math.round(Number(config.enemyCdTopPx ?? 590) * (autoSync ? resScale : 1));
+    const eScale = Number((Number(config.tabScaleFactor ?? 1.0) * (autoSync ? resScale : 1)).toFixed(3));
+    const renderCdBtn = (obj, isUlt = false) => {
+      const locked = isUlt && !obj.unlocked;
+      const cls = locked ? 'is-locked' : (obj.active ? 'is-down' : '');
+      const lbl = locked ? 'Nv.<6' : (obj.active ? fmtCd(obj.remainingSec) : `${obj.cdSec}s`);
+      return `
+        <div class="ecd-cd-btn ov-clickable ${cls}"
+             data-cd-trigger="${esc(obj.timerKey)}"
+             data-cd-dur="${obj.cdSec}"
+             title="${esc(isUlt ? `Ultimate R (${obj.cdSec}s efectivos)` : `${obj.name} (${obj.cdSec}s efectivos)`)} — Clic para iniciar/reiniciar">
+          <img src="${esc(obj.icon)}" alt="" />
+          <span class="num" data-cd-exp="${obj.active ? obj.expiresAtMs : 0}" data-cd-idle="${locked ? 'Nv.<6' : `${obj.cdSec}s`}">${esc(lbl)}</span>
+          ${obj.active ? `<span class="ecd-trim-btn ov-clickable" data-cd-trim="${esc(obj.timerKey)}" title="Restar 15s si clicaste tarde">-15s</span>` : ''}
+        </div>
+      `;
+    };
+    parts.push(`
+      <div id="ovEnemyCdTabWidget" class="ov-enemy-cd-table ov-draggable" style="top: ${et}px; left: calc(50% + ${ex}px); transform: translateX(-50%) scale(${eScale});">
+        <div class="ecd-head">
+          <span>⏱ TRACKER ENEMIGO (SUMMONERS D/F + ULTI R · CLIC PARA MARCAR)</span>
+          <span class="num" style="color: #7dd3fc;">Auto: Nv + AH + Runas + Misiones</span>
+        </div>
+        ${state.cooldownBoard.enemies.map(en => {
+          const autoLabel = (en.autoRuneTags && en.autoRuneTags.length) ? en.autoRuneTags.join(' · ') : 'Sin runas AH';
+          const srcTxt = en.runeSource === 'opgg' ? 'Árbol en vivo + Meta OP.GG' : 'Árbol en vivo + Heurística';
+          return `
+          <div class="ecd-row">
+            <div class="ecd-champ">
+              <img src="${esc(en.champIcon)}" alt="${esc(en.championName)}" />
+              <div style="min-width:0;">
+                <div style="font-size:10.5px; font-weight:800; color:#f8fafc; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(en.championName)} <span class="num" style="color:#7dd3fc;">Nv.${en.level}</span></div>
+                <div class="num" style="font-size:8.5px; color:#94a3b8;">${esc(en.position)}${en.quests?.length ? ` · ${esc(en.quests[0])}` : ''}</div>
+              </div>
+            </div>
+            ${renderCdBtn(en.spellD, false)}
+            ${renderCdBtn(en.spellF, false)}
+            ${renderCdBtn(en.ult, true)}
+            <div class="ecd-meta-col num" title="${esc(`${srcTxt} | Total AH: ${en.totalAH} · Sum Haste: ${en.totalSumHaste} · Ult Haste: ${en.totalUltHaste}`)}">
+              <span style="font-size:8.5px; color:#cbd5e1; font-weight:700;">AH:${en.totalAH} · SH:${en.totalSumHaste} · UH:${en.totalUltHaste}</span>
+              <span class="ecd-auto-pill ${en.autoRuneTags?.length ? 'has-runes' : ''}">${esc(autoLabel)}</span>
+            </div>
+          </div>
+          `;
+        }).join('')}
+      </div>
+    `);
+  }
+
   // 5. ARAM Mayhem Augment Tier Badges (S+ / S / A / B / C / D directly underneath each card)
   const mayhem = state.mayhem;
   const mayhemScale = Number((Number(config.mayhemScale ?? 1.0) * (autoSync ? resScale : 1)).toFixed(3));
@@ -461,8 +570,85 @@ function renderOverlay(payload) {
     attachDrag(document.getElementById('ovMayhemBuildsWidget'), async ({ newLeft, newTop }) => {
       await window.mavaOverlay?.savePositions({ mayhemBuildsX: newLeft, mayhemBuildsY: newTop });
     });
+
+    attachDrag(document.getElementById('ovAdaptiveHudWidget'), async ({ newLeft, newTop }) => {
+      await window.mavaOverlay?.savePositions({ adaptiveHudX: newLeft, adaptiveHudY: newTop });
+    });
+
+    attachDrag(document.getElementById('ovAllyUltsWidget'), async ({ newLeft, dy }) => {
+      const curBottom = Number(config.allyUltsBottomPx ?? 235);
+      await window.mavaOverlay?.savePositions({ allyUltsX: newLeft, allyUltsBottomPx: Math.max(20, curBottom - dy) });
+    });
+
+    attachDrag(document.getElementById('ovEnemyCdTabWidget'), async ({ dx, dy }) => {
+      const curTop = Number(config.enemyCdTopPx ?? 590);
+      const curOffX = Number(config.enemyCdOffsetX ?? 0);
+      await window.mavaOverlay?.savePositions({
+        enemyCdTopPx: Math.max(40, curTop + Math.round(dy / resScale)),
+        enemyCdOffsetX: curOffX + dx
+      });
+    });
+  } else {
+    // Live Click-to-Track bindings for Ally Ults & Enemy TAB Summoners/Ults/Runes
+    root.querySelectorAll('[data-cd-trim]').forEach(trimEl => {
+      trimEl.addEventListener('click', ev => {
+        ev.stopPropagation();
+        window.mavaOverlay?.triggerCooldown({ action: 'trim15', timerKey: trimEl.dataset.cdTrim });
+      });
+    });
+    root.querySelectorAll('[data-cd-trigger]').forEach(btn => {
+      btn.addEventListener('click', ev => {
+        ev.stopPropagation();
+        window.mavaOverlay?.triggerCooldown({
+          action: 'trigger',
+          timerKey: btn.dataset.cdTrigger,
+          durationSec: Number(btn.dataset.cdDur || 60)
+        });
+      });
+    });
+    root.querySelectorAll('[data-rune-player]').forEach(btn => {
+      btn.addEventListener('click', ev => {
+        ev.stopPropagation();
+        const isCurrentlyOn = btn.classList.contains('on');
+        window.mavaOverlay?.triggerCooldown({
+          action: 'toggleRune',
+          playerKey: btn.dataset.runePlayer,
+          runeKey: btn.dataset.runeKey,
+          value: !isCurrentlyOn
+        });
+      });
+    });
   }
 }
+
+let lastIgnoreMouse = true;
+document.addEventListener('mousemove', ev => {
+  if (!window.mavaOverlay || root.classList.contains('edit-mode')) return;
+  const overClickable = Boolean(ev.target?.closest?.('.ov-clickable'));
+  const nextIgnore = !overClickable;
+  if (nextIgnore !== lastIgnoreMouse) {
+    lastIgnoreMouse = nextIgnore;
+    window.mavaOverlay.setClickThrough(nextIgnore);
+  }
+});
+
+// Smooth 250ms client-side ticking for countdown displays without disturbing clicks
+setInterval(() => {
+  const now = Date.now();
+  root.querySelectorAll('[data-cd-exp]').forEach(span => {
+    const exp = Number(span.dataset.cdExp || 0);
+    if (!exp) return;
+    const rem = Math.max(0, Math.ceil((exp - now) / 1000));
+    if (rem > 0) {
+      span.textContent = fmtCd(rem);
+    } else {
+      span.dataset.cdExp = '0';
+      span.textContent = span.dataset.cdIdle || 'LISTO';
+      const parentCard = span.closest('.ov-ally-ult-card, .ecd-cd-btn');
+      if (parentCard) parentCard.classList.remove('on-cd', 'is-down');
+    }
+  });
+}, 250);
 
 if (window.mavaOverlay) {
   window.mavaOverlay.onState(renderOverlay);

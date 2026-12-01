@@ -694,6 +694,207 @@
       border: 1px solid rgba(248, 113, 113, 0.65);
       color: #fca5a5;
     }
+
+    /* 8. Adaptive In-Game Build Pill */
+    .ov-adaptive-hud {
+      position: fixed;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 9px;
+      background: rgba(7, 9, 14, 0.92);
+      border: 1px solid rgba(255, 30, 66, 0.55);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.78);
+      max-width: 340px;
+      pointer-events: none;
+    }
+    .ov-root.edit-mode .ov-adaptive-hud { pointer-events: auto; }
+    .ov-adaptive-hud img {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      border: 1px solid rgba(251, 191, 36, 0.65);
+      flex-shrink: 0;
+    }
+    .ov-adaptive-title {
+      font-size: 10.5px;
+      font-weight: 800;
+      color: #f8fafc;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .ov-adaptive-sub {
+      font-size: 9.5px;
+      font-weight: 700;
+      color: #fcd34d;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* 9. Ally Ultimates Cooldown HUD Bar */
+    .ov-ally-ults {
+      position: fixed;
+      display: flex;
+      gap: 6px;
+      padding: 5px 7px;
+      border-radius: 10px;
+      background: rgba(6, 9, 15, 0.90);
+      border: 1px solid rgba(56, 189, 248, 0.40);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.8);
+      pointer-events: auto;
+    }
+    .ov-ally-ult-card {
+      width: 58px;
+      padding: 4px;
+      border-radius: 7px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(52, 211, 153, 0.45);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .ov-ally-ult-card.on-cd {
+      border-color: rgba(245, 158, 11, 0.75);
+      background: rgba(30, 20, 12, 0.88);
+    }
+    .ov-ally-ult-card.locked-lv {
+      border-color: rgba(148, 163, 184, 0.25);
+      opacity: 0.78;
+    }
+    .ov-ally-ult-card img {
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
+    }
+    .ov-ally-ult-timer {
+      font-size: 10px;
+      font-weight: 900;
+      color: #6ee7b7;
+    }
+    .ov-ally-ult-card.on-cd .ov-ally-ult-timer { color: #fbbf24; }
+    .ov-ally-ult-card.locked-lv .ov-ally-ult-timer { color: #94a3b8; }
+
+    /* 10. Enemy TAB Summoner & Ult Click-to-Track Table */
+    .ov-enemy-cd-table {
+      position: fixed;
+      width: 710px;
+      padding: 8px 10px;
+      border-radius: 11px;
+      background: rgba(6, 8, 13, 0.94);
+      border: 1.5px solid rgba(255, 30, 66, 0.55);
+      box-shadow: 0 12px 34px rgba(0, 0, 0, 0.90);
+      pointer-events: auto;
+      transform-origin: top center;
+    }
+    .ecd-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 10px;
+      font-weight: 900;
+      color: #fca5a5;
+      margin-bottom: 5px;
+      letter-spacing: 0.04em;
+    }
+    .ecd-row {
+      display: grid;
+      grid-template-columns: 168px 108px 108px 108px 1fr;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 5px;
+      border-radius: 7px;
+      background: rgba(16, 18, 26, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      margin-bottom: 4px;
+    }
+    .ecd-row:last-child { margin-bottom: 0; }
+    .ecd-champ {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .ecd-champ img {
+      width: 24px;
+      height: 24px;
+      border-radius: 5px;
+      flex-shrink: 0;
+    }
+    .ecd-cd-btn {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 6px;
+      border-radius: 6px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      cursor: pointer;
+      color: #7dd3fc;
+      font-size: 10px;
+      font-weight: 900;
+      user-select: none;
+    }
+    .ecd-cd-btn:hover { border-color: #38bdf8; }
+    .ecd-cd-btn.is-down {
+      background: rgba(127, 29, 29, 0.55);
+      border-color: rgba(248, 113, 113, 0.8);
+      color: #fecaca;
+    }
+    .ecd-cd-btn.is-locked {
+      opacity: 0.55;
+      border-color: rgba(148, 163, 184, 0.25);
+      color: #94a3b8;
+    }
+    .ecd-cd-btn img {
+      width: 20px;
+      height: 20px;
+      border-radius: 4px;
+      flex-shrink: 0;
+    }
+    .ecd-trim-btn {
+      margin-left: auto;
+      font-size: 8.5px;
+      font-weight: 900;
+      padding: 1px 4px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.14);
+      color: #fde68a;
+      cursor: pointer;
+    }
+    .ecd-meta-col {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      justify-content: center;
+      gap: 2px;
+      font-size: 9px;
+      color: #94a3b8;
+      text-align: right;
+    }
+    .ecd-auto-pill {
+      font-size: 8px;
+      font-weight: 800;
+      padding: 1.5px 5px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      color: #94a3b8;
+      white-space: nowrap;
+      max-width: 122px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .ecd-auto-pill.has-runes {
+      background: rgba(56, 189, 248, 0.16);
+      border-color: rgba(56, 189, 248, 0.48);
+      color: #bae6fd;
+    }
   </style>
 </head>
 <body>
