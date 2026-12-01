@@ -463,12 +463,14 @@ function detectTeamPremades(teamPlayers) {
   }
 }
 
-function makeInitialPlayerCard(raw, isAlly, region, ddragonCatalog) {
+function makeInitialPlayerCard(raw, isAlly, region, ddragonCatalog, fallbackTeamSide = 'BLUE') {
   const { gameName, tagLine } = splitRiotId(raw?.riotId || raw?.summonerName || '');
   const imgs = resolveChampImages(ddragonCatalog || {}, raw?.championId, raw?.championName);
   const displayChamp = imgs.name || raw?.championName || 'Campeón';
   return {
     isAlly,
+    isMe: Boolean(raw?.isMe),
+    teamSide: raw?.teamSide || fallbackTeamSide,
     position: raw?.position || '',
     riotId: gameName && tagLine ? `${gameName}#${tagLine}` : (raw?.summonerName || displayChamp),
     gameName,
@@ -505,17 +507,26 @@ function serializePlayerCard(p) {
 }
 
 function serializeLobby(entry) {
+  const myTeamSide = entry.myTeamSide === 'RED' ? 'RED' : 'BLUE';
+  const allies = entry.allies.map(serializePlayerCard);
+  const enemies = entry.enemies.map(serializePlayerCard);
+  // LoL Loading Screen rule: BLUE Team (teamOne/ORDER) is ALWAYS Top Row, RED Team (teamTwo/CHAOS) is ALWAYS Bottom Row
+  const topTeam = myTeamSide === 'RED' ? enemies : allies;
+  const bottomTeam = myTeamSide === 'RED' ? allies : enemies;
   return {
     lobbyKey: entry.lobbyKey,
     gameMode: entry.gameMode,
     queueId: entry.queueId,
     region: entry.region,
+    myTeamSide,
     loadedCount: entry.loadedCount,
     totalCount: entry.totalCount,
     done: entry.done,
     updatedAt: entry.updatedAt,
-    allies: entry.allies.map(serializePlayerCard),
-    enemies: entry.enemies.map(serializePlayerCard)
+    allies,
+    enemies,
+    topTeam,
+    bottomTeam
   };
 }
 
@@ -590,11 +601,14 @@ async function runLobbyScoutingAsync(entry, ddragonCatalog) {
 }
 
 /** Start or retrieve progressive 10-player OP.GG scouting for the active lobby (never blocks HTTP response). */
-export function triggerOrGetLobbyScout({ allies = [], enemies = [], region = 'euw', gameMode = 'CLASSIC', queueId = 420, ddragonCatalog }) {
+export function triggerOrGetLobbyScout({ allies = [], enemies = [], myTeamSide = 'BLUE', region = 'euw', gameMode = 'CLASSIC', queueId = 420, ddragonCatalog }) {
+  const sideNorm = String(myTeamSide || 'BLUE').toUpperCase() === 'RED' ? 'RED' : 'BLUE';
+  const allySide = sideNorm;
+  const enemySide = sideNorm === 'BLUE' ? 'RED' : 'BLUE';
   const sigParts = [...allies, ...enemies]
     .map(p => `${p?.riotId || p?.summonerName || ''}:${p?.championId || p?.championName || ''}`)
     .sort();
-  const lobbyKey = `${String(region).toLowerCase()}|${gameMode}|${sigParts.join('|')}`;
+  const lobbyKey = `${String(region).toLowerCase()}|${gameMode}|${sideNorm}|${sigParts.join('|')}`;
   latestLobbyKey = lobbyKey;
 
   const existing = lobbyCache.get(lobbyKey);
@@ -606,14 +620,15 @@ export function triggerOrGetLobbyScout({ allies = [], enemies = [], region = 'eu
     lobbyKey,
     gameMode,
     queueId,
+    myTeamSide: sideNorm,
     region: String(region || 'euw').toLowerCase(),
     createdAt: Date.now(),
     updatedAt: Date.now(),
     loadedCount: 0,
     totalCount: allies.length + enemies.length,
     done: false,
-    allies: allies.map(p => makeInitialPlayerCard(p, true, region, ddragonCatalog)),
-    enemies: enemies.map(p => makeInitialPlayerCard(p, false, region, ddragonCatalog))
+    allies: allies.map(p => makeInitialPlayerCard(p, true, region, ddragonCatalog, allySide)),
+    enemies: enemies.map(p => makeInitialPlayerCard(p, false, region, ddragonCatalog, enemySide))
   };
 
   detectTeamPremades(entry.allies);
@@ -637,7 +652,10 @@ export function getLatestLobbyScout() {
 }
 
 /** Deterministic 10-player Loading Screen Simulator for preview & layout alignment. */
-export async function buildSimulatedLoadingScout(myChampInput = 'Yasuo', ddragonCatalog = null) {
+export async function buildSimulatedLoadingScout(myChampInput = 'Yasuo', ddragonCatalog = null, side = 'blue') {
+  const myTeamSide = String(side || 'blue').toUpperCase() === 'RED' ? 'RED' : 'BLUE';
+  const allySide = myTeamSide;
+  const enemySide = myTeamSide === 'BLUE' ? 'RED' : 'BLUE';
   const mkIcon = key => {
     const hit = ddragonCatalog?.champByName?.[String(key).toLowerCase()];
     return {
@@ -670,7 +688,7 @@ export async function buildSimulatedLoadingScout(myChampInput = 'Yasuo', ddragon
       weaknesses: ['💀 Muere Mucho (6.4/p)']
     },
     {
-      isAlly: true, position: 'MID', riotId: 'MAVA#NKP', opggUrl: 'https://www.op.gg/summoners/euw/MAVA-NKP',
+      isAlly: true, isMe: true, position: 'MID', riotId: 'MAVA#NKP', opggUrl: 'https://www.op.gg/summoners/euw/MAVA-NKP',
       championName: myC.name, championIcon: myC.icon,
       scoutingStatus: 'ready', rankText: 'E1 78LP · 54%', soloWinRate: 54,
       proficiencyBadge: `⭐ MAIN ${myC.name}`, proficiencyTone: 'main', champGames: 59, champWinRate: 56,
@@ -754,17 +772,25 @@ export async function buildSimulatedLoadingScout(myChampInput = 'Yasuo', ddragon
     }
   ];
 
+  const alliesTagged = allies.map(p => ({ region: 'euw', isMe: Boolean(p.isMe), ...p, teamSide: allySide }));
+  const enemiesTagged = enemies.map(p => ({ region: 'euw', isMe: false, ...p, teamSide: enemySide }));
+  const topTeam = myTeamSide === 'RED' ? enemiesTagged : alliesTagged;
+  const bottomTeam = myTeamSide === 'RED' ? alliesTagged : enemiesTagged;
+
   return {
-    lobbyKey: `sim:${myC.name}`,
+    lobbyKey: `sim:${myC.name}:${myTeamSide}`,
     gameMode: 'CLASSIC',
     queueId: 420,
     region: 'euw',
+    myTeamSide,
     loadedCount: 10,
     totalCount: 10,
     done: true,
     updatedAt: Date.now(),
     isSimulated: true,
-    allies,
-    enemies
+    allies: alliesTagged,
+    enemies: enemiesTagged,
+    topTeam,
+    bottomTeam
   };
 }

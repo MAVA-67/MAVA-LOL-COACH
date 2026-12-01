@@ -175,8 +175,51 @@ export function scoreToTone(score, isMvp = false) {
   return 'gray';
 }
 
+const ROLE_PILLAR_WEIGHTS = {
+  MID: {
+    primary: 'combat',
+    weights: { combat: 0.34, roamLane: 0.21, economy: 0.20, structures: 0.10, objectives: 0.08, visionUtility: 0.07 },
+  },
+  ADC: {
+    primary: 'combat',
+    weights: { combat: 0.35, economy: 0.24, structures: 0.16, roamLane: 0.11, objectives: 0.08, visionUtility: 0.06 },
+  },
+  TOP: {
+    primary: 'combat',
+    weights: { combat: 0.28, economy: 0.22, structures: 0.20, roamLane: 0.14, objectives: 0.08, visionUtility: 0.08 },
+  },
+  JGL: {
+    primary: 'objectives',
+    weights: { objectives: 0.28, combat: 0.26, roamLane: 0.22, economy: 0.11, visionUtility: 0.08, structures: 0.05 },
+  },
+  SUP: {
+    primary: 'visionUtility',
+    weights: { visionUtility: 0.32, roamLane: 0.25, combat: 0.24, objectives: 0.09, structures: 0.05, economy: 0.05 },
+  },
+  FLEX: {
+    primary: 'combat',
+    weights: { combat: 0.33, economy: 0.20, roamLane: 0.18, structures: 0.12, objectives: 0.09, visionUtility: 0.08 },
+  },
+  ARAM_MODE: {
+    primary: 'combat',
+    weights: { combat: 0.50, economy: 0.18, structures: 0.16, roamLane: 0.10, objectives: 0.00, visionUtility: 0.06 },
+  },
+};
+
+const PILLAR_LABELS_ES = {
+  combat: 'Combate',
+  economy: 'Economía',
+  structures: 'Estructuras',
+  objectives: 'Objetivos',
+  roamLane: 'Roam/Línea',
+  visionUtility: 'Visión/CC',
+};
+
 /**
- * Calibrated 0-100+ AI-Score (100+ = legendary 1v9 carry, 75-100 = gold carry, 50-74 = green pass, 25-49 = red, <25 = gray/AFK).
+ * Calibrated holistic 0-100+ AI-Score across 6 measurable pillars:
+ * 1) Combate e Impacto, 2) Economía y CS, 3) Estructuras/Torres,
+ * 4) Objetivos Épicos, 5) Roamings y Línea, 6) Visión/CC/Supervivencia.
+ * Each role prioritizes a primary pillar while counting every measurable contribution.
  */
 export function computeCarryScore0To100(stats = {}, context = {}) {
   const durationMin = Math.max(1, num(context.durationMin ?? stats.durationMin, 25));
@@ -184,83 +227,259 @@ export function computeCarryScore0To100(stats = {}, context = {}) {
   const deaths = num(stats.deaths);
   const assists = num(stats.assists);
   const kda = (kills + assists) / Math.max(1, deaths);
-  const csPerMin = num(stats.csPerMin ?? (num(stats.cs) / durationMin));
-  const dmgPerMin = num(stats.damagePerMin ?? (num(stats.damage) / durationMin));
-  const goldPerMin = num(stats.goldPerMin ?? (num(stats.gold) / durationMin));
-  const visionPerMin = num(stats.visionPerMin ?? (num(stats.visionScore) / durationMin));
+  const cs = num(stats.cs);
+  const csPerMin = num(stats.csPerMin ?? (cs / durationMin));
+  const damage = num(stats.damage);
+  const dmgPerMin = num(stats.damagePerMin ?? (damage / durationMin));
+  const gold = num(stats.gold);
+  const goldPerMin = num(stats.goldPerMin ?? (gold / durationMin));
+  const visionScore = num(stats.visionScore);
+  const visionPerMin = num(stats.visionPerMin ?? (visionScore / durationMin));
   const kp = num(stats.killParticipation ?? stats.kp, 0);
+
   const turretDmg = num(stats.turretDamage);
+  const turretKills = num(stats.turretKills);
+  const inhibitorKills = num(stats.inhibitorKills);
   const objDmg = num(stats.objectiveDamage);
+  const teamDragons = num(context.teamDragons ?? stats.teamDragons);
+  const teamBarons = num(context.teamBarons ?? stats.teamBarons);
+  const teamHeralds = num(context.teamHeralds ?? stats.teamHeralds);
+  const teamGrubs = num(context.teamGrubs ?? stats.teamGrubs);
+
+  const wardsPlaced = num(stats.wardsPlaced);
+  const wardsKilled = num(stats.wardsKilled);
+  const controlWards = num(stats.controlWards);
+  const timeCCing = num(stats.timeCCingOthers);
+  const totalHeal = num(stats.totalHeal);
+  const selfMitigated = num(stats.damageSelfMitigated);
+
+  const laneScore = num(stats.laneScore);
+  const multiKill = num(stats.largestMultiKill);
+  const killingSpree = num(stats.largestKillingSpree);
+  const earlyTempoScore = num(stats.earlyTempoScore);
   const win = Boolean(context.win ?? stats.win);
   const role = normalizeRoleCode(context.role ?? stats.role);
   const queueKey = String(context.queueKey || stats.queueKey || 'solo');
   const opScore = num(stats.opScore, 0);
-
-  // AFK / practically disconnected detector
   const isSupport = role === 'SUP';
-  const lowAction = kills === 0 && assists <= 1 && dmgPerMin < 75 && (isSupport || csPerMin < 1.0);
-  if (lowAction || (dmgPerMin < 30 && csPerMin < 0.5 && kills + assists === 0)) {
+  const isFunMode = queueKey === 'aram' || queueKey === 'mayhem' || queueKey === 'arena';
+
+  // Relative match context (team totals & direct opponent)
+  const teamDamage = num(context.teamDamage ?? stats.teamDamage);
+  const teamGold = num(context.teamGold ?? stats.teamGold);
+  const teamTurretDmg = num(context.teamTurretDmg ?? stats.teamTurretDmg);
+  const teamObjDmg = num(context.teamObjDmg ?? stats.teamObjDmg);
+  const teamKills = num(context.teamKills ?? stats.teamKills);
+
+  const oppGold = context.oppGold ?? stats.oppGold;
+  const oppCs = context.oppCs ?? stats.oppCs;
+  const oppDamage = context.oppDamage ?? stats.oppDamage;
+  const oppLaneScore = context.oppLaneScore ?? stats.oppLaneScore;
+
+  // AFK / disconnected detector (score 0-8)
+  const lowAction = kills === 0 && assists <= 1 && dmgPerMin < 75 && turretDmg < 400 && (isSupport || csPerMin < 1.0);
+  if (lowAction || (dmgPerMin < 30 && csPerMin < 0.5 && kills + assists === 0 && turretDmg < 250)) {
     const tiny = clamp(Math.round(dmgPerMin / 15 + assists * 2), 0, 8);
     return {
       carryScore: tiny,
       ringTone: scoreToTone(tiny, false),
+      scoreBreakdown: {
+        combat: tiny,
+        economy: tiny,
+        structures: 0,
+        objectives: 0,
+        roamLane: tiny,
+        visionUtility: 0,
+        primaryPillar: isFunMode ? 'combat' : (ROLE_PILLAR_WEIGHTS[role]?.primary || 'combat'),
+      },
     };
   }
 
-  // Normalized sub-scores (0..108)
-  const kdaScore = clamp((kda / 5.5) * 78 + Math.max(0, kills - deaths) * 1.8 - Math.max(0, deaths - 7) * 4.5, 0, 108);
-  const kpScore = kp > 0 ? clamp((kp / 0.72) * 92, 0, 105) : clamp(((kills + assists) / 22) * 80, 10, 88);
+  // 1) COMBAT & FIGHT IMPACT PILLAR (0..108)
+  const kdaScore = clamp((kda / 5.2) * 74 + clamp((kills - deaths) * 1.85, -18, 22) - Math.max(0, deaths - 7) * 4.2, 0, 108);
+  const kpScore = kp > 0 ? clamp((kp / 0.68) * 90, 0, 106) : clamp(((kills + assists) / 20) * 82, 12, 90);
+  const dmgTarget = isFunMode ? 1450 : (isSupport ? 410 : (role === 'JGL' ? 690 : (role === 'TOP' ? 790 : 880)));
+  const dmgPerMinScore = clamp((dmgPerMin / dmgTarget) * 88, 0, 108);
 
-  const dmgTarget = queueKey === 'aram' || queueKey === 'mayhem' || queueKey === 'arena'
-    ? 1450
-    : (isSupport ? 420 : 880);
-  const dmgScore = clamp((dmgPerMin / dmgTarget) * 90, 0, 108);
+  let dmgShareBoost = 0;
+  if (teamDamage > 0 && damage > 0) {
+    const dmgShare = damage / teamDamage;
+    const expectedShare = isFunMode ? 0.21 : (isSupport ? 0.12 : (role === 'JGL' ? 0.19 : 0.25));
+    dmgShareBoost = clamp(((dmgShare - expectedShare) / 0.12) * 11, -8, 16);
+  }
+  let oppDmgEdge = 0;
+  if (oppDamage != null && oppDamage > 0) {
+    oppDmgEdge = clamp(((damage - oppDamage) / Math.max(4500, oppDamage)) * 12, -8, 12);
+  }
+  const multiBoost = (multiKill >= 2 ? (multiKill - 1) * 3.0 : 0) + clamp(Math.max(0, killingSpree - 2) * 1.3, 0, 7);
+  const combatPillar = clamp(
+    kdaScore * 0.36 + kpScore * 0.24 + dmgPerMinScore * 0.40 + dmgShareBoost + oppDmgEdge + multiBoost,
+    0,
+    108
+  );
 
-  const csTarget = isSupport || queueKey === 'aram' || queueKey === 'mayhem' || queueKey === 'arena'
-    ? 2.8
-    : role === 'JGL' ? 6.8 : 8.5;
-  const csScore = clamp((csPerMin / csTarget) * 90, 0, 105);
+  // 2) ECONOMY & FARMING PILLAR (0..108)
+  const csTarget = isFunMode ? 3.0 : (isSupport ? 2.2 : (role === 'JGL' ? 7.0 : 9.0));
+  const csBase = clamp((csPerMin / csTarget) * 86, 0, 104);
+  const goldTarget = isFunMode ? 690 : (isSupport ? 360 : 515);
+  const goldBase = clamp((goldPerMin / goldTarget) * 86, 0, 104);
 
-  const goldTarget = queueKey === 'aram' || queueKey === 'mayhem' ? 680 : (isSupport ? 340 : 485);
-  const goldScore = clamp((goldPerMin / goldTarget) * 88, 0, 105);
-
-  const macroBonus = clamp(
-    (turretDmg / 4500) * 35 + (objDmg / 12000) * 28 + (visionPerMin / 1.4) * (isSupport ? 42 : 25),
+  let goldShareEdge = 0;
+  if (teamGold > 0 && gold > 0) {
+    const goldShare = gold / teamGold;
+    const expectedGoldShare = isFunMode ? 0.20 : (isSupport ? 0.145 : 0.22);
+    goldShareEdge = clamp(((goldShare - expectedGoldShare) / 0.055) * 6.5, -7, 11);
+  }
+  let oppEconEdge = 0;
+  if (oppGold != null && oppGold > 0) {
+    const goldDiff = gold - oppGold;
+    const csDiffPerMin = oppCs != null ? (cs - oppCs) / durationMin : 0;
+    oppEconEdge = clamp((goldDiff / 3600) * 11 + (isSupport ? 0 : (csDiffPerMin / 2.5) * 7), -12, 14);
+  }
+  const economyPillar = clamp(
+    (isSupport ? goldBase * 0.72 + csBase * 0.28 : csBase * 0.48 + goldBase * 0.52) + goldShareEdge + oppEconEdge,
     0,
     105
   );
 
-  // Weighted performance score
-  let perf;
-  if (queueKey === 'aram' || queueKey === 'mayhem' || queueKey === 'arena') {
-    perf = kdaScore * 0.34 + dmgScore * 0.34 + kpScore * 0.22 + goldScore * 0.10;
-  } else if (isSupport) {
-    perf = kdaScore * 0.30 + kpScore * 0.30 + macroBonus * 0.24 + dmgScore * 0.16;
+  // 3) STRUCTURES & SIEGE PILLAR (0..105)
+  const turretDmgTarget = isFunMode ? 5500 : (role === 'TOP' || role === 'ADC' ? 9800 : (isSupport ? 3000 : 8000));
+  const turretDmgScore = clamp((turretDmg / turretDmgTarget) * 68, 0, 88);
+  const turretKillPts = clamp(turretKills * 6.5 + inhibitorKills * 6, 0, 22);
+  let turretShareBoost = 0;
+  if (teamTurretDmg > 1500) {
+    const tShare = turretDmg / teamTurretDmg;
+    const expT = isSupport ? 0.10 : (role === 'ADC' || role === 'TOP' ? 0.27 : 0.20);
+    turretShareBoost = clamp(((tShare - expT) / 0.16) * 11, -5, 14);
+  }
+  const structuresPillar = clamp(turretDmgScore + turretKillPts + turretShareBoost, 0, 105);
+
+  // 4) EPIC / NEUTRAL OBJECTIVES PILLAR (0..105)
+  let objectivesPillar = 0;
+  if (!isFunMode) {
+    const objTarget = role === 'JGL' ? 28000 : (isSupport ? 6500 : 14500);
+    const objDmgScore = clamp((objDmg / objTarget) * 66, 0, 88);
+    // Personal participation gate so AFK teammates don't free-ride dragon/baron tallies
+    const epicRaw = teamBarons * 8 + teamDragons * 4.2 + teamHeralds * 4.5 + teamGrubs * 2.2;
+    const objActivityRatio = clamp((objDmg / Math.max(4000, objTarget * 0.55)) * 0.55 + kp * 0.55, 0.2, 1.1);
+    const epicCtrlPts = clamp(epicRaw * objActivityRatio, 0, 24);
+    let objShareBoost = 0;
+    if (teamObjDmg > 3000) {
+      const oShare = objDmg / teamObjDmg;
+      const expO = role === 'JGL' ? 0.36 : (isSupport ? 0.08 : 0.18);
+      objShareBoost = clamp(((oShare - expO) / 0.15) * 9, -5, 13);
+    }
+    objectivesPillar = clamp(objDmgScore + epicCtrlPts + objShareBoost, 0, 105);
+  }
+
+  // 5) ROAMING, MAP TEMPO & LANING PILLAR ("Romeos", pressure & phase control) (0..108)
+  const assistPerMin = assists / durationMin;
+  const kpSignal = kp > 0 ? clamp((kp / 0.65) * 86, 0, 104) : clamp((assistPerMin / 0.45) * 75, 15, 92);
+  // Roam presence: high KP + assists + cross-lane skirmish/objective contribution
+  const roamAssistTarget = role === 'SUP' ? 0.52 : (role === 'JGL' ? 0.38 : (role === 'MID' ? 0.32 : 0.26));
+  const roamPresenceScore = clamp(
+    kpSignal * 0.58
+    + clamp((assistPerMin / roamAssistTarget) * 38, 0, 44)
+    + (turretDmg > 1500 && objDmg > 2500 ? 6 : 0),
+    0,
+    106
+  );
+
+  let laneControlScore = 52;
+  if (laneScore > 0) {
+    laneControlScore = clamp(50 + (laneScore - 50) * 1.45, 10, 106);
+    if (oppLaneScore != null && oppLaneScore > 0) {
+      laneControlScore = clamp(laneControlScore + (laneScore - oppLaneScore) * 0.35, 8, 108);
+    }
   } else {
-    perf = kdaScore * 0.28 + dmgScore * 0.24 + csScore * 0.18 + kpScore * 0.16 + macroBonus * 0.14;
+    // Fallback when OP.GG lane_score isn't populated (e.g. LCU match)
+    const oppGoldFactor = oppGold != null && oppGold > 0 ? clamp(((gold - oppGold) / 2800) * 20, -18, 22) : 0;
+    const deathDiscipline = clamp((3 - Math.min(6, deaths)) * 4.5, -14, 14);
+    laneControlScore = clamp(csBase * 0.42 + kdaScore * 0.38 + oppGoldFactor + deathDiscipline, 10, 105);
+  }
+  const earlyTempoBoost = earlyTempoScore > 0 ? clamp((earlyTempoScore - 5.2) * 4.5, -8, 14) : 0;
+
+  let roamLanePillar;
+  if (role === 'JGL' || role === 'SUP') {
+    roamLanePillar = clamp(roamPresenceScore * 0.68 + laneControlScore * 0.32 + earlyTempoBoost, 0, 108);
+  } else if (role === 'MID') {
+    roamLanePillar = clamp(roamPresenceScore * 0.54 + laneControlScore * 0.46 + earlyTempoBoost, 0, 108);
+  } else {
+    roamLanePillar = clamp(laneControlScore * 0.58 + roamPresenceScore * 0.42 + earlyTempoBoost, 0, 108);
   }
 
-  // Blend with OP.GG op_score if available (calibrated so 9.5+ OP Score can push into 100+)
+  // 6) VISION, CC & FRONTLINE UTILITY PILLAR (0..108)
+  const visTarget = isFunMode ? 0.1 : (isSupport ? 2.15 : (role === 'JGL' ? 1.05 : 0.85));
+  const visionBase = isFunMode
+    ? 55
+    : clamp((visionPerMin / visTarget) * 62 + controlWards * 3.8 + wardsKilled * 2.2 + wardsPlaced * 0.55, 0, 102);
+
+  const ccPerMin = timeCCing / durationMin;
+  const ccTarget = isSupport ? 1.6 : (role === 'TOP' || role === 'JGL' ? 1.15 : 0.75);
+  const ccScore = timeCCing > 0 ? clamp((ccPerMin / ccTarget) * 42, 0, 52) : 14;
+
+  const survTarget = role === 'TOP' || role === 'JGL' ? 950 : (isSupport ? 550 : 420);
+  const survPerMin = (selfMitigated + totalHeal * 0.85) / durationMin;
+  const survScore = survPerMin > 0 ? clamp((survPerMin / survTarget) * 32, 0, 42) : 10;
+
+  const visionUtilityPillar = isFunMode
+    ? clamp(ccScore * 0.7 + survScore * 0.7 + 22, 10, 104)
+    : clamp(visionBase * 0.54 + ccScore * 0.55 + survScore * 0.35, 0, 108);
+
+  // WEIGHTED ROLE AGGREGATION (One primary pillar leads, all 6 count)
+  const roleCfg = isFunMode ? ROLE_PILLAR_WEIGHTS.ARAM_MODE : (ROLE_PILLAR_WEIGHTS[role] || ROLE_PILLAR_WEIGHTS.FLEX);
+  const w = roleCfg.weights;
+  let perf =
+    combatPillar * w.combat +
+    economyPillar * w.economy +
+    structuresPillar * w.structures +
+    objectivesPillar * w.objectives +
+    roamLanePillar * w.roamLane +
+    visionUtilityPillar * w.visionUtility;
+
+  // Light sanity anchor with OP.GG op_score (20%), keeping 80% driven by our 6 real telemetry pillars
   if (opScore > 0) {
-    const opScaled = clamp(opScore * 10.4 - 3, 0, 110);
-    perf = perf * 0.45 + opScaled * 0.55;
+    const opScaled = clamp(opScore * 10.3 - 2.5, 0, 112);
+    perf = perf * 0.80 + opScaled * 0.20;
   }
 
-  // Win & ACE edge
-  if (win) perf += 4.5;
-  else if (perf >= 75) perf += 2.5;
+  // Win / ACE resilience adjustment
+  if (win) perf += 3.0;
+  else if (perf >= 72) perf += 2.0;
 
-  // Legendary 100+ play boost (dominating game across KDA, DMG & KP)
-  if ((opScore >= 9.4 && perf >= 92) || (kills >= 13 && kda >= 5.0 && kp >= 0.48 && dmgPerMin >= 820)) {
-    const legendExtra = Math.min(12, Math.round(((kills - 10) * 1.1) + Math.max(0, dmgPerMin - 800) / 140));
+  // Legendary 100+ 1v9 Carry boost ONLY when dominating combat + macro/structures together
+  const macroHigh = Math.max(economyPillar, structuresPillar, objectivesPillar, roamLanePillar, visionUtilityPillar);
+  if ((perf >= 94 && combatPillar >= 94 && macroHigh >= 88) || (kills >= 12 && kda >= 5.0 && kp >= 0.48 && combatPillar >= 96 && dmgPerMin >= 820)) {
+    const legendExtra = clamp(
+      Math.round((perf - 90) * 0.55 + Math.max(0, macroHigh - 88) * 0.2 + (kills >= 15 ? 2 : 0)),
+      0,
+      12
+    );
     perf = Math.max(perf, 100 + legendExtra);
-  } else if (kills >= 12 && kda >= 4.5 && kp >= 0.48) {
-    perf = Math.max(perf, 88);
+  } else if (kills >= 11 && kda >= 4.4 && kp >= 0.46) {
+    perf = Math.max(perf, 87);
   }
-  if (deaths >= 10 && kda < 1.2) perf = Math.min(perf, 36);
 
-  const carryScore = clamp(Math.round(perf), 0, 112);
-  return { carryScore, ringTone: scoreToTone(carryScore, false) };
+  // Int/feed safeguard unless genuinely pushed multiple towers
+  if (deaths >= 10 && kda < 1.2 && structuresPillar < 75 && objectivesPillar < 75) {
+    perf = Math.min(perf, 36);
+  }
+
+  const carryScore = clamp(Math.round(perf), 0, 115);
+  return {
+    carryScore,
+    ringTone: scoreToTone(carryScore, false),
+    scoreBreakdown: {
+      combat: Math.round(clamp(combatPillar, 0, 105)),
+      economy: Math.round(clamp(economyPillar, 0, 105)),
+      structures: Math.round(clamp(structuresPillar, 0, 105)),
+      objectives: Math.round(clamp(objectivesPillar, 0, 105)),
+      roamLane: Math.round(clamp(roamLanePillar, 0, 105)),
+      visionUtility: Math.round(clamp(visionUtilityPillar, 0, 105)),
+      primaryPillar: roleCfg.primary,
+      primaryLabel: PILLAR_LABELS_ES[roleCfg.primary] || 'Combate',
+    },
+  };
 }
 
 export function classifyTeamFate({ teammateAvgScore = 50, teamKillRatio = 0.5, win = false } = {}) {
@@ -408,56 +627,126 @@ export function computeAiRankPrediction({ soloQueue, soloPeak, estimatedMmr, cur
   if (!soloQueue || currentTotalLp == null) return null;
 
   const soloMatches = recentMatches.filter(m => m.queueKey === 'solo' && !isExcludedCustomOrPracticeMatch(m));
-  const srSample = soloMatches.length >= 4
+  const srSample = soloMatches.length >= 3
     ? soloMatches
     : recentMatches.filter(m => m.queueKey !== 'aram' && m.queueKey !== 'mayhem' && m.queueKey !== 'arena' && !isExcludedCustomOrPracticeMatch(m));
+  const usedPureSolo = soloMatches.length >= 3;
 
   const sampleCount = Math.max(1, srSample.length);
+  const recentWindow = srSample.slice(0, 20);
+  const recentWins = recentWindow.filter(m => m.win).length;
+  const seasonWins = num(soloQueue.wins, 0);
+  const seasonLosses = num(soloQueue.losses, 0);
+  const seasonGames = seasonWins + seasonLosses;
+  const seasonWr = seasonGames > 0
+    ? Number(((seasonWins / seasonGames) * 100).toFixed(1))
+    : num(soloQueue.winRate, 50);
+  const recentSoloWr = recentWindow.length
+    ? Number(((recentWins / recentWindow.length) * 100).toFixed(1))
+    : seasonWr;
+
   const avgAiScore = srSample.length
     ? Math.round(srSample.reduce((s, m) => s + num(m.carryScore, 50), 0) / sampleCount)
-    : 55;
+    : 50;
+  const avgSoloDeaths = srSample.length
+    ? Number((srSample.reduce((s, m) => s + num(m.deaths, 5), 0) / sampleCount).toFixed(1))
+    : 5.5;
   const mvpAceCount = srSample.filter(m => m.rankBadge === 'MVP' || m.rankBadge === 'ACE').length;
-  const mvpAceRate = srSample.length ? Math.round((mvpAceCount / sampleCount) * 100) : 15;
-  const seasonWr = num(soloQueue.winRate, 50);
+  const mvpAceRate = srSample.length ? Math.round((mvpAceCount / sampleCount) * 100) : 0;
+
+  // MMR gap vs visible rank drives actual +LP / -LP ratio
   const mmrGap = (estimatedMmr?.totalLp ?? currentTotalLp) - currentTotalLp;
-  const fateDrag = Math.max(0, (teamFateSummary?.myAvgScore || avgAiScore) - (teamFateSummary?.teammateAvgScore || avgAiScore));
+  const gainPerWin = clamp(Math.round(20 + mmrGap * 0.032), 15, 27);
+  const lossPerLoss = clamp(Math.round(20 - mmrGap * 0.032), 15, 27);
 
-  // Projected LP gain/loss over next ~35 SoloQ games
-  let projectedDelta = 0;
-  projectedDelta += (avgAiScore - 52) * 5.8;
-  projectedDelta += mmrGap * 0.45;
-  projectedDelta += (seasonWr - 50) * 9.0;
-  if (fateDrag >= 8) projectedDelta += Math.min(95, fateDrag * 3.0);
-  if (soloPeak?.totalLp && soloPeak.totalLp > currentTotalLp && avgAiScore >= 54) {
-    projectedDelta += Math.min(55, (soloPeak.totalLp - currentTotalLp) * 0.35);
+  // Empirical Bayesian expected SoloQ WR (blends season prior + shrunken recent SoloQ form + holistic 6-pillar skill)
+  const priorWr = seasonGames > 0
+    ? ((seasonWins + 12 * 0.5) / (seasonGames + 12)) * 100
+    : 50;
+  const recentWeight = recentWindow.length / (recentWindow.length + 18);
+  const empiricalWr = recentSoloWr * recentWeight + priorWr * (1 - recentWeight);
+
+  // Skill WR signal from holistic AI-Score (52 = ~50% WR baseline in your elo)
+  const aiImpliedWr = 50 + clamp((avgAiScore - 52) * 0.22, -5.5, 6.5);
+
+  // Compute SoloQ-only Fate check so ARAM/Mayhem cannot distort SoloQ rank projection
+  const srWithTeammates = srSample.filter(m => Array.isArray(m.participants) && m.participants.length >= 6);
+  let soloFateDrag = 0;
+  if (srWithTeammates.length >= 4) {
+    let mateSum = 0;
+    let mateCount = 0;
+    for (const m of srWithTeammates) {
+      const me = m.participants.find(p => p.isTarget);
+      if (!me) continue;
+      const mates = m.participants.filter(p => p.teamKey === me.teamKey && p !== me);
+      if (mates.length) {
+        mateSum += mates.reduce((acc, t) => acc + num(t.carryScore, 50), 0) / mates.length;
+        mateCount++;
+      }
+    }
+    if (mateCount > 0) {
+      const avgMateSolo = mateSum / mateCount;
+      soloFateDrag = Math.max(0, avgAiScore - avgMateSolo);
+    }
+  } else if (teamFateSummary) {
+    soloFateDrag = Math.max(0, (teamFateSummary.myAvgScore || avgAiScore) - (teamFateSummary.teammateAvgScore || avgAiScore));
   }
-  if (mvpAceRate >= 25) projectedDelta += 25;
 
-  projectedDelta = clamp(Math.round(projectedDelta), -140, 480);
-  if (avgAiScore >= 60 && projectedDelta < 45) projectedDelta = 45 + Math.round((avgAiScore - 60) * 2.5);
+  // Only allow minor variance reversion (+0..1.2% WR) if player individually carried (58+ AI-Score) despite bad teammates
+  const fateAdj = (soloFateDrag >= 8 && avgAiScore >= 58 && empiricalWr >= 48)
+    ? Math.min(1.2, (soloFateDrag - 6) * 0.08)
+    : 0;
+
+  const rawProjectedWr = empiricalWr * 0.68 + aiImpliedWr * 0.32 + fateAdj;
+  const projectedWr = clamp(Number(rawProjectedWr.toFixed(1)), 40.0, 66.0);
+
+  // Honest 35-game mathematical Expected Value (EV) without artificial optimistic floors
+  const expectedWins = 35 * (projectedWr / 100);
+  const expectedLosses = 35 - expectedWins;
+  const projectedDelta = clamp(Math.round(expectedWins * gainPerWin - expectedLosses * lossPerLoss), -220, 320);
 
   const predictedTotalLp = Math.max(0, Math.round(currentTotalLp + projectedDelta));
-  const projectedWr = clamp(Number((seasonWr + (avgAiScore - 52) * 0.28 + (fateDrag >= 8 ? 1.5 : 0)).toFixed(1)), 42, 68);
-  const confidencePct = clamp(Math.round(58 + Math.min(20, srSample.length * 0.8) + (Math.abs(avgAiScore - 50) * 0.4)), 55, 93);
+  const confidencePct = clamp(
+    Math.round(52 + Math.min(22, (usedPureSolo ? soloMatches.length : srSample.length * 0.5) * 0.9) + Math.min(14, seasonGames * 0.08)),
+    48,
+    92
+  );
+
+  let verdict = 'ESTANCADO';
+  let verdictLabel = 'ESTABLE (~0 LP)';
+  let verdictColor = '#fbbf24';
+  if (projectedDelta >= 85) {
+    verdict = 'SUBIDA_FUERTE';
+    verdictLabel = 'SUBIDA SÓLIDA';
+    verdictColor = '#34d399';
+  } else if (projectedDelta >= 22) {
+    verdict = 'SUBIDA_LENTA';
+    verdictLabel = 'SUBIDA MODERADA';
+    verdictColor = '#38bdf8';
+  } else if (projectedDelta <= -22) {
+    verdict = 'RIESGO_CAIDA';
+    verdictLabel = 'RIESGO DE CAÍDA';
+    verdictColor = '#f87171';
+  }
 
   const reasons = [];
-  if (avgAiScore >= 65) {
-    reasons.push(`AI-Score medio de ${avgAiScore} (${mvpAceRate}% MVP/ACE): ritmo claramente superior a tu división actual.`);
-  } else if (avgAiScore >= 50) {
-    reasons.push(`AI-Score sólido de ${avgAiScore} (${seasonWr}% WR): tendencia positiva a medio plazo.`);
+  reasons.push(
+    `Forma ${usedPureSolo ? 'Solo/Duo' : 'SR'} reciente: ${recentSoloWr}% WR (${recentWins}V-${recentWindow.length - recentWins}D en ${recentWindow.length}P) · Temp.: ${seasonWr}% WR (${seasonGames}P).`
+  );
+
+  if (avgAiScore >= 64) {
+    reasons.push(`AI-Score medio de ${avgAiScore} (${mvpAceRate}% MVP/ACE, ${avgSoloDeaths} muertes/p): rindes claramente por encima de tu división actual.`);
+  } else if (avgAiScore >= 53) {
+    const bottleneck = avgSoloDeaths >= 6.5 ? `bajar tus ${avgSoloDeaths} muertes/p` : 'subir a 64+ de AI-Score medio';
+    reasons.push(`AI-Score en SoloQ de ${avgAiScore} (${mvpAceRate}% MVP/ACE): ligero margen positivo, pero necesitas ${bottleneck} para escalar más rápido.`);
   } else {
-    reasons.push(`AI-Score reciente de ${avgAiScore}: enfócate en bajar muertes y asegurar 55+ para retomar la subida.`);
+    reasons.push(`AI-Score en SoloQ de ${avgAiScore} (${avgSoloDeaths} muertes/p): ahora mismo tu impacto medio no supera tu liga actual; toca corregir línea y muertes.`);
   }
 
-  if (fateDrag >= 8) {
-    reasons.push(`Frenado por Fate (${teamFateSummary?.overallFate?.weatherLabel}, -${Math.round(fateDrag)} pts de equipo): al normalizarse los equipos recuperarás LP rápido.`);
-  } else if (mmrGap >= 20) {
-    reasons.push(`Tu MMR (${estimatedMmr?.label || ''}) está por encima de tu rango visible, empujando ganancias de LP.`);
-  } else if (soloPeak?.totalLp > currentTotalLp) {
-    reasons.push(`Ya alcanzaste ${soloPeak.label} esta temporada: tu techo mecánico respalda la vuelta.`);
-  } else {
-    reasons.push(`Winrate proyectado de ${projectedWr}% manteniendo consistencia en tus mains.`);
-  }
+  const mmrTag = mmrGap >= 20 ? 'por encima' : mmrGap <= -20 ? 'por debajo' : 'alineado con tu rango';
+  reasons.push(
+    `MMR ${mmrTag} (~+${gainPerWin}/-${lossPerLoss} LP) → EV matemático a 35 partidas: ${projectedDelta >= 0 ? '+' : ''}${projectedDelta} LP (${projectedWr}% WR est.).`
+  );
 
   return {
     predictedTotalLp,
@@ -465,8 +754,17 @@ export function computeAiRankPrediction({ soloQueue, soloPeak, estimatedMmr, cur
     predictedGames: 35,
     confidencePct,
     avgAiScore,
+    avgSoloDeaths,
     mvpAceRate,
+    seasonWr,
+    recentSoloWr,
+    soloSampleCount: soloMatches.length,
+    gainPerWin,
+    lossPerLoss,
     projectedWr,
+    verdict,
+    verdictLabel,
+    verdictColor,
     reasons,
   };
 }

@@ -85,13 +85,14 @@ function tierCssClass(tier = 'B') {
 function renderLoadingPlayerCard(p, colIdx, colStep, isEnemy) {
   const centerX = 790 + (colIdx - 2) * colStep;
   const premadeCls = p.groupColor && p.groupColor !== 'none' ? `premade-${p.groupColor}` : '';
+  const meCls = p.isMe ? 'me-card' : '';
   const profCls = `prof-${p.proficiencyTone || 'low'}`;
   const champStatsTxt = p.champGames > 0
     ? `${p.champGames}G${p.champWinRate !== null ? ` · ${p.champWinRate}%` : ''}`
     : '';
 
   return `
-    <div class="ov-loading-card ${isEnemy ? 'enemy-card' : ''} ${premadeCls}" style="left: ${centerX}px;">
+    <div class="ov-loading-card ${isEnemy ? 'enemy-card' : ''} ${meCls} ${premadeCls}" style="left: ${centerX}px;">
       <div class="lc-head">
         ${p.championIcon ? `<img class="lc-champ-ico" src="${esc(p.championIcon)}" alt="${esc(p.championName)}" />` : ''}
         <div class="lc-id-wrap">
@@ -101,6 +102,8 @@ function renderLoadingPlayerCard(p, colIdx, colStep, isEnemy) {
             ${champStatsTxt ? `<span>· ${esc(champStatsTxt)}</span>` : ''}
           </div>
         </div>
+        ${p.isMe ? `<span class="lc-me-pill num">TÚ</span>` : ''}
+        ${p.position ? `<span class="lc-pos-pill num">${esc(p.position)}</span>` : ''}
         <span class="lc-opgg-pill num">OP.GG</span>
       </div>
 
@@ -158,27 +161,36 @@ function renderOverlay(payload) {
   if (state.isLoadingScreen || state.previewLoadingSim) {
     const scout = state.loadingScout;
     if (config.showLoadingScout !== false && scout) {
+      const sideText = scout.myTeamSide === 'RED' ? 'Eres Rojo (Fila Inferior)' : 'Eres Azul (Fila Superior)';
       if (!isTabActive) {
         const progress = scout.done ? '10/10 OP.GG' : `${scout.loadedCount || 0}/${scout.totalCount || 10} OP.GG`;
         parts.push(`
           <div class="ov-loading-hint-pill num">
             <span>🔍 SCOUTING ${esc(progress)}</span>
-            <span style="color: #7dd3fc;">· Mantén TAB o pulsa O para ver las 10 tarjetas</span>
+            <span style="color: ${scout.myTeamSide === 'RED' ? '#fca5a5' : '#7dd3fc'};">· ${esc(sideText)}</span>
+            <span style="color: #7dd3fc;">· Mantén TAB o pulsa O</span>
           </div>
         `);
       } else {
         const lScale = Number((Number(config.loadingScale ?? 1.0) * (autoSync ? resScale : 1)).toFixed(3));
         const topY = Math.round(Number(config.loadingTopRowY ?? 195) * (autoSync ? resScale : 1));
-        const botY = Math.round(Number(config.loadingBottomRowY ?? 690) * (autoSync ? resScale : 1));
-        const colStep = Number(config.loadingColStepPx ?? 324);
+        const botY = Math.round(Number(config.loadingBottomRowY ?? 695) * (autoSync ? resScale : 1));
+        const colStep = Number(config.loadingColStepPx ?? 316);
         const offX = Number(config.loadingOffsetX ?? 0);
+
+        // BLUE TEAM (ORDER) is ALWAYS Top Row in LoL Loading Screen; RED TEAM (CHAOS) is ALWAYS Bottom Row!
+        const isRed = scout.myTeamSide === 'RED';
+        const topTeam = (scout.topTeam || (isRed ? scout.enemies : scout.allies) || []).slice(0, 5);
+        const bottomTeam = (scout.bottomTeam || (isRed ? scout.allies : scout.enemies) || []).slice(0, 5);
 
         parts.push(`
           <div id="ovLoadingTopRow" class="ov-loading-row ov-draggable" style="top: ${topY}px; left: calc(50% + ${offX}px); transform: translateX(-50%) scale(${lScale});">
-            ${(scout.allies || []).slice(0, 5).map((p, idx) => renderLoadingPlayerCard(p, idx, colStep, false)).join('')}
+            ${editMode ? `<div class="ov-loading-row-tag">🔵 EQUIPO AZUL (FILA SUPERIOR) · ${isRed ? 'RIVALES' : 'TU EQUIPO'}</div>` : ''}
+            ${topTeam.map((p, idx) => renderLoadingPlayerCard(p, idx, colStep, !p.isAlly)).join('')}
           </div>
           <div id="ovLoadingBottomRow" class="ov-loading-row ov-draggable" style="top: ${botY}px; left: calc(50% + ${offX}px); transform: translateX(-50%) scale(${lScale});">
-            ${(scout.enemies || []).slice(0, 5).map((p, idx) => renderLoadingPlayerCard(p, idx, colStep, true)).join('')}
+            ${editMode ? `<div class="ov-loading-row-tag">🔴 EQUIPO ROJO (FILA INFERIOR) · ${isRed ? 'TU EQUIPO' : 'RIVALES'}</div>` : ''}
+            ${bottomTeam.map((p, idx) => renderLoadingPlayerCard(p, idx, colStep, !p.isAlly)).join('')}
           </div>
         `);
       }

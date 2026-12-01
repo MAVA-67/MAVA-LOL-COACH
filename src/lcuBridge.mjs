@@ -336,64 +336,106 @@ export async function getOverlayLiveContext(catalog) {
   const livePlayers = Array.isArray(liveData?.allPlayers) ? liveData.allPlayers : [];
   const ap = liveData?.activePlayer || {};
 
-  // Build lookup from livePlayers
-  const liveByName = new Map();
-  for (const lp of livePlayers) {
+  // Build exact lookup from livePlayers + capture Riot's exact per-team visual Loading Screen card index
+  const liveByKey = new Map();
+  const teamLiveIdxCounter = { BLUE: 0, RED: 0 };
+  const enrichedLive = livePlayers.map(lp => {
+    const teamSide = String(lp?.team || 'ORDER').toUpperCase() === 'CHAOS' ? 'RED' : 'BLUE';
+    const liveIdx = teamLiveIdxCounter[teamSide]++;
+    const ddKey = String(lp?.rawChampionName || '').split('_').pop() || lp?.championName || '';
+    const imgs = resolveChampImages(catalog || {}, 0, ddKey);
     const rid = lp?.riotId || (lp?.riotIdGameName && lp?.riotIdTagLine ? `${lp.riotIdGameName}#${lp.riotIdTagLine}` : '');
-    if (rid) liveByName.set(rid.toLowerCase(), lp);
-    if (lp?.summonerName) liveByName.set(String(lp.summonerName).toLowerCase(), lp);
-    if (lp?.championName) liveByName.set(`champ:${String(lp.championName).toLowerCase()}`, lp);
-  }
+    const rec = { ...lp, _teamSide: teamSide, _liveIdx: liveIdx, _champName: imgs.name || lp?.championName || '', _ddKey: ddKey };
+    if (rid) liveByKey.set(`rid:${rid.toLowerCase()}`, rec);
+    if (lp?.summonerName) liveByKey.set(`sum:${String(lp.summonerName).toLowerCase()}`, rec);
+    if (rec._champName) liveByKey.set(`champ:${teamSide}:${rec._champName.toLowerCase()}`, rec);
+    if (ddKey) liveByKey.set(`champ:${teamSide}:${ddKey.toLowerCase()}`, rec);
+    return rec;
+  });
 
   const myPuuid = currentSummoner?.puuid || '';
   const mySumId = currentSummoner?.summonerId || 0;
   const myApRiotId = String(ap?.riotId || (currentSummoner?.gameName && currentSummoner?.tagLine ? `${currentSummoner.gameName}#${currentSummoner.tagLine}` : '')).toLowerCase();
+  const mySumName = String(ap?.summonerName || currentSummoner?.displayName || '').toLowerCase();
 
+  const matchesMeRaw = (p) => {
+    if (!p) return false;
+    if (myPuuid && p.puuid && p.puuid === myPuuid) return true;
+    if (mySumId && Number(p.summonerId) === Number(mySumId)) return true;
+    const r = p.gameName && p.tagLine ? `${p.gameName}#${p.tagLine}`.toLowerCase() : String(p.riotId || '').toLowerCase();
+    if (myApRiotId && r && r === myApRiotId) return true;
+    if (mySumName && p.summonerName && String(p.summonerName).toLowerCase() === mySumName) return true;
+    return false;
+  };
+
+  let myTeamSide = 'BLUE';
   let allies = [];
   let enemies = [];
 
   if (t1.length || t2.length) {
-    const isMyTeamOne = t1.some(p => (myPuuid && p.puuid === myPuuid) || (mySumId && Number(p.summonerId) === Number(mySumId))) ||
-      (!t2.some(p => (myPuuid && p.puuid === myPuuid) || (mySumId && Number(p.summonerId) === Number(mySumId))));
-    const allyRaw = isMyTeamOne ? t1 : t2;
-    const enemyRaw = isMyTeamOne ? t2 : t1;
+    const inT1 = t1.some(matchesMeRaw);
+    const inT2 = t2.some(matchesMeRaw);
+    const meLive = enrichedLive.find(lp =>
+      (myApRiotId && String(lp.riotId || '').toLowerCase() === myApRiotId) ||
+      (mySumName && String(lp.summonerName || '').toLowerCase() === mySumName)
+    );
+    if (inT1) myTeamSide = 'BLUE';
+    else if (inT2) myTeamSide = 'RED';
+    else if (meLive) myTeamSide = meLive._teamSide;
 
-    const enrichTeam = async list => Promise.all(list.map(async (p, idx) => {
+    const enrichTeam = async (list, teamSide) => Promise.all(list.map(async (p, idx) => {
       const champId = Number(p.championId || 0);
       const imgs = resolveChampImages(catalog || {}, champId, p.championName);
-      const liveMatch = liveByName.get(`champ:${String(imgs.name || '').toLowerCase()}`) || null;
       const extras = await resolveLcuPlayerExtras(lock, p.puuid, p.summonerId, champId);
+      const baseRiotId = (p.gameName && p.tagLine ? `${p.gameName}#${p.tagLine}` : '') || extras.riotId || '';
+      const liveMatch =
+        (baseRiotId ? liveByKey.get(`rid:${baseRiotId.toLowerCase()}`) : null) ||
+        (p.summonerName ? liveByKey.get(`sum:${String(p.summonerName).toLowerCase()}`) : null) ||
+        liveByKey.get(`champ:${teamSide}:${String(imgs.name || '').toLowerCase()}`) ||
+        liveByKey.get(`champ:${teamSide}:${String(imgs.ddKey || '').toLowerCase()}`) ||
+        null;
       const liveRiotId = liveMatch?.riotId || (liveMatch?.riotIdGameName && liveMatch?.riotIdTagLine ? `${liveMatch.riotIdGameName}#${liveMatch.riotIdTagLine}` : '');
-      const riotId = liveRiotId || extras.riotId || (p.gameName && p.tagLine ? `${p.gameName}#${p.tagLine}` : '') || p.summonerName || '';
-      const pos = normalizePosition(liveMatch?.position || p.selectedPosition || '');
+      const riotId = liveRiotId || baseRiotId || p.summonerName || '';
+      const pos = normalizePosition(liveMatch?.position || '') || normalizePosition(p.selectedPosition || '');
+      const isMe = matchesMeRaw(p) || Boolean(myApRiotId && riotId.toLowerCase() === myApRiotId);
       return {
         slotIndex: idx,
+        liveSlotIndex: liveMatch ? liveMatch._liveIdx : null,
+        teamSide,
+        isMe,
         puuid: p.puuid || '',
         summonerId: p.summonerId || 0,
         teamParticipantId: p.teamParticipantId || p.partyId || null,
         riotId,
         summonerName: riotId || p.summonerName || '',
         championId: champId,
-        championName: imgs.name || liveMatch?.championName || `Champ ${champId}`,
+        championName: imgs.name || liveMatch?._champName || `Champ ${champId}`,
         position: pos,
         masteryPoints: extras.masteryPoints,
         masteryLevel: extras.masteryLevel
       };
     }));
 
-    [allies, enemies] = await Promise.all([enrichTeam(allyRaw), enrichTeam(enemyRaw)]);
-  } else if (livePlayers.length) {
-    const me = livePlayers.find(p =>
-      (myApRiotId && String(p.riotId || '').toLowerCase() === myApRiotId) ||
-      (ap.summonerName && p.summonerName === ap.summonerName)
-    ) || livePlayers[0];
-    const myTeamTag = me?.team || 'ORDER';
-    const mapLive = (lp, idx) => {
-      const ddKey = String(lp.rawChampionName || '').split('_').pop() || lp.championName;
-      const imgs = resolveChampImages(catalog || {}, 0, ddKey);
+    const [blueEnriched, redEnriched] = await Promise.all([
+      enrichTeam(t1, 'BLUE'),
+      enrichTeam(t2, 'RED')
+    ]);
+    allies = myTeamSide === 'BLUE' ? blueEnriched : redEnriched;
+    enemies = myTeamSide === 'BLUE' ? redEnriched : blueEnriched;
+  } else if (enrichedLive.length) {
+    const me = enrichedLive.find(lp =>
+      (myApRiotId && String(lp.riotId || '').toLowerCase() === myApRiotId) ||
+      (mySumName && String(lp.summonerName || '').toLowerCase() === mySumName)
+    ) || enrichedLive[0];
+    myTeamSide = me?._teamSide || 'BLUE';
+    const mapLive = (lp) => {
+      const imgs = resolveChampImages(catalog || {}, 0, lp._ddKey);
       const liveRiotId = lp.riotId || (lp.riotIdGameName && lp.riotIdTagLine ? `${lp.riotIdGameName}#${lp.riotIdTagLine}` : '');
       return {
-        slotIndex: idx,
+        slotIndex: lp._liveIdx,
+        liveSlotIndex: lp._liveIdx,
+        teamSide: lp._teamSide,
+        isMe: lp === me,
         riotId: liveRiotId,
         summonerName: liveRiotId || lp.summonerName || '',
         championId: imgs.id || 0,
@@ -404,16 +446,28 @@ export async function getOverlayLiveContext(catalog) {
         masteryLevel: 0
       };
     };
-    allies = livePlayers.filter(p => p.team === myTeamTag).map(mapLive);
-    enemies = livePlayers.filter(p => p.team !== myTeamTag).map(mapLive);
+    const blueList = enrichedLive.filter(p => p._teamSide === 'BLUE').map(mapLive);
+    const redList = enrichedLive.filter(p => p._teamSide === 'RED').map(mapLive);
+    allies = myTeamSide === 'BLUE' ? blueList : redList;
+    enemies = myTeamSide === 'BLUE' ? redList : blueList;
   }
 
-  const sortTeam = arr => [...arr].sort((a, b) => {
-    const ra = ROLE_SORT_ORDER[a.position];
-    const rb = ROLE_SORT_ORDER[b.position];
-    if (ra !== undefined && rb !== undefined && ra !== rb) return ra - rb;
-    return (a.slotIndex ?? 0) - (b.slotIndex ?? 0);
-  });
+  const sortTeam = arr => {
+    const distinctRoles = new Set(arr.map(x => x.position).filter(Boolean));
+    const useLiveVisualOrder = (isAram || isMayhem) || (arr.every(x => x.liveSlotIndex != null) && distinctRoles.size < Math.min(4, arr.length));
+    return [...arr].sort((a, b) => {
+      if (useLiveVisualOrder) {
+        return (a.liveSlotIndex ?? a.slotIndex ?? 0) - (b.liveSlotIndex ?? b.slotIndex ?? 0);
+      }
+      const ra = ROLE_SORT_ORDER[a.position] ?? (50 + (a.liveSlotIndex ?? a.slotIndex ?? 0));
+      const rb = ROLE_SORT_ORDER[b.position] ?? (50 + (b.liveSlotIndex ?? b.slotIndex ?? 0));
+      if (ra !== rb) return ra - rb;
+      return (a.liveSlotIndex ?? a.slotIndex ?? 0) - (b.liveSlotIndex ?? b.slotIndex ?? 0);
+    });
+  };
+
+  const alliesSorted = sortTeam(allies);
+  const enemiesSorted = sortTeam(enemies);
 
   return {
     isLoadingScreen,
@@ -425,8 +479,11 @@ export async function getOverlayLiveContext(catalog) {
     isMayhem,
     isAram,
     region,
-    allies: sortTeam(allies),
-    enemies: sortTeam(enemies)
+    myTeamSide,
+    allies: alliesSorted,
+    enemies: enemiesSorted,
+    blueTeam: myTeamSide === 'BLUE' ? alliesSorted : enemiesSorted,
+    redTeam: myTeamSide === 'RED' ? alliesSorted : enemiesSorted
   };
 }
 
@@ -481,7 +538,10 @@ export async function getLiveClientSnapshot(catalog, roleRates = null) {
         const localCellId = session.localPlayerCellId;
         const flatActions = (session.actions || []).flat();
 
-        const myPickAction = flatActions.find(a => a.actorCellId === localCellId && a.type === 'pick');
+        const myPickAction = flatActions.find(a => a.actorCellId === localCellId && a.type === 'pick' && !a.completed)
+          || flatActions.find(a => a.actorCellId === localCellId && a.type === 'pick');
+        const myBanAction = flatActions.find(a => a.actorCellId === localCellId && a.type === 'ban' && !a.completed)
+          || flatActions.find(a => a.actorCellId === localCellId && a.type === 'ban');
         const soloPractice = (session.myTeam || []).length === 1;
         const buildRawSlot = (player, isAlly) => {
           const actionChampId = player.cellId === localCellId ? (myPickAction?.championId || 0) : 0;
@@ -548,6 +608,18 @@ export async function getLiveClientSnapshot(catalog, roleRates = null) {
           return { championId: cid, name: imgs.name, ddKey: imgs.ddKey, icon: imgs.icon };
         }).filter(Boolean);
 
+        const canBanNow = Boolean(myBanAction && myBanAction.isInProgress && !myBanAction.completed);
+        const myBanCompleted = Boolean(myBanAction && myBanAction.completed);
+        const myPickCompleted = Boolean(myPickAction && myPickAction.completed);
+        const isMyTurnNow = Boolean(myPickAction && myPickAction.isInProgress && !myPickCompleted);
+        const myActionPhase = canBanNow
+          ? 'BAN_TURN'
+          : isMyTurnNow
+            ? 'PICK_TURN'
+            : myPickCompleted
+              ? 'LOCKED'
+              : (myPickAction && !myPickCompleted ? 'HOVER_PHASE' : 'WAITING');
+
         champSelect = {
           localCellId,
           myPosition: myPos,
@@ -556,8 +628,11 @@ export async function getLiveClientSnapshot(catalog, roleRates = null) {
           myChampionDdKey: me.ddKey || '',
           myChampionIcon: me.icon || '',
           myHovered: me.isHovered,
-          isMyTurnNow: Boolean(myPickAction && myPickAction.isInProgress),
-          myPickCompleted: Boolean(myPickAction && myPickAction.completed),
+          isMyTurnNow,
+          myPickCompleted,
+          canBanNow,
+          myBanCompleted,
+          myActionPhase,
           isBlindPick,
           draftCompleted,
           enemiesPickedCount: enemiesLockedCount,
@@ -811,6 +886,69 @@ export async function applySummonerSpellsInChampSelect(spell1Id, spell2Id) {
   return { ok: true, spell1Id, spell2Id };
 }
 
+// Hover, Pick+Lock, or Ban a champion directly in League of Legends Client (LCU)
+export async function performChampSelectActionInLolClient({ actionType = 'pick', championId = 0, lockIn = false }) {
+  const cid = Number(championId || 0);
+  if (!cid) throw new Error('Falta championId válido para enviar al Cliente de LoL.');
+  const lock = readLockfile();
+  if (!lock) throw new Error('El Cliente de LoL no está abierto.');
+
+  const session = await lcuRequest(lock, 'GET', '/lol-champ-select/v1/session', null, 1500).catch(() => null);
+  if (!session || !Array.isArray(session.actions)) {
+    throw new Error('No estás dentro de una Selección de Campeones activa en el Cliente de LoL.');
+  }
+
+  const type = String(actionType).toLowerCase() === 'ban' ? 'ban' : 'pick';
+  const localCellId = session.localPlayerCellId;
+  const flatActions = session.actions.flat();
+  const action =
+    flatActions.find(a => a.actorCellId === localCellId && a.type === type && !a.completed && a.isInProgress)
+    || flatActions.find(a => a.actorCellId === localCellId && a.type === type && !a.completed);
+
+  if (!action) {
+    throw new Error(
+      type === 'ban'
+        ? 'Tu turno de ban ya terminó o no hay fase de baneos activa.'
+        : 'Tu campeón ya está bloqueado o no hay acción de pick disponible.'
+    );
+  }
+
+  if (type === 'ban' && !action.isInProgress && lockIn) {
+    throw new Error('Todavía no estás en el turno de baneo en el Cliente de LoL.');
+  }
+
+  const wantsLock = Boolean(lockIn && action.isInProgress);
+  await lcuRequest(lock, 'PATCH', `/lol-champ-select/v1/session/actions/${action.id}`, {
+    championId: cid,
+    completed: wantsLock
+  }, 2000);
+
+  if (wantsLock) {
+    // Verify completion cleanly in case LCU requires explicit /complete after PATCH
+    const checkSession = await lcuRequest(lock, 'GET', '/lol-champ-select/v1/session', null, 1200).catch(() => null);
+    const updated = checkSession?.actions?.flat().find(a => a.id === action.id);
+    if (updated && !updated.completed) {
+      await lcuRequest(lock, 'POST', `/lol-champ-select/v1/session/actions/${action.id}/complete`, null, 1500).catch(() => {});
+    }
+  }
+
+  const hoveredOnly = Boolean(lockIn && !action.isInProgress && type === 'pick');
+  return {
+    ok: true,
+    actionType: type,
+    championId: cid,
+    locked: wantsLock,
+    hoveredOnly,
+    message: type === 'ban'
+      ? (wantsLock ? 'Ban bloqueado en el Cliente de LoL.' : 'Ban preseleccionado en el Cliente de LoL.')
+      : (wantsLock
+          ? 'Campeón pickeado y bloqueado en el Cliente de LoL.'
+          : hoveredOnly
+            ? 'Campeón preseleccionado (hover): aún no es tu turno de lockear.'
+            : 'Campeón marcado (hover) en el Cliente de LoL.')
+  };
+}
+
 const LCU_HISTORY_CACHE_DIR = path.resolve(process.cwd(), '.cache', 'lcu-history');
 
 function resolveLcuItemObj(itemId, catalog, mayhemItemsById = {}) {
@@ -901,6 +1039,32 @@ function normalizeLcuGameRecord(game, targetPuuid, catalog, mayhemItemsById = {}
     parts.filter((p) => Number(p.teamId) !== myTeamId).reduce((acc, p) => acc + Number(p.stats?.kills || 0), 0)
   );
 
+  // Team totals & role buckets for holistic 6-pillar scoring
+  const lcuTeamTotals = {};
+  const lcuRoleBuckets = {};
+  for (const p of parts) {
+    const tid = Number(p.teamId || 100);
+    const st = p.stats || {};
+    if (!lcuTeamTotals[tid]) {
+      lcuTeamTotals[tid] = { kills: 0, damage: 0, gold: 0, turretDmg: 0, objDmg: 0, barons: 0, dragons: 0, heralds: 0, grubs: 0 };
+    }
+    lcuTeamTotals[tid].kills += Number(st.kills || 0);
+    lcuTeamTotals[tid].damage += Number(st.totalDamageDealtToChampions || 0);
+    lcuTeamTotals[tid].gold += Number(st.goldEarned || 0);
+    lcuTeamTotals[tid].turretDmg += Number(st.damageDealtToTurrets || 0);
+    lcuTeamTotals[tid].objDmg += Number(st.damageDealtToObjectives || 0);
+    const pRole = normalizeRoleCode(p.timeline?.lane || st.lane || 'FLEX');
+    if (!lcuRoleBuckets[`${tid}:${pRole}`]) lcuRoleBuckets[`${tid}:${pRole}`] = p;
+  }
+  for (const t of teamsArr) {
+    const tid = Number(t.teamId || 100);
+    if (!lcuTeamTotals[tid]) continue;
+    lcuTeamTotals[tid].barons = Number(t.baronKills || 0);
+    lcuTeamTotals[tid].dragons = Number(t.dragonKills || 0);
+    lcuTeamTotals[tid].heralds = Number(t.riftHeraldKills || 0);
+    lcuTeamTotals[tid].grubs = Number(t.hordeKills || 0);
+  }
+
   // Score all participants if full game detail has >= 2 players
   const scoredParticipants = parts.map((p) => {
     const st = p.stats || {};
@@ -912,13 +1076,16 @@ function normalizeLcuGameRecord(game, targetPuuid, catalog, mayhemItemsById = {}
     const dmg = Number(st.totalDamageDealtToChampions || 0);
     const gold = Number(st.goldEarned || 0);
     const vis = Number(st.visionScore || 0);
-    const pTeamKills = Math.max(
-      1,
-      parts.filter((x) => Number(x.teamId) === Number(p.teamId)).reduce((acc, x) => acc + Number(x.stats?.kills || 0), 0)
-    );
+    const pTid = Number(p.teamId || 100);
+    const enemyTid = pTid === 100 ? 200 : 100;
+    const pTot = lcuTeamTotals[pTid] || {};
+    const pTeamKills = Math.max(1, pTot.kills || 0);
     const pKp = parts.length > 1 ? Math.min(1, (k + a) / pTeamKills) : 0;
     const pWin = Boolean(st.win);
     const role = normalizeRoleCode(p.timeline?.lane || st.lane || 'FLEX');
+    const oppPart = role !== 'FLEX' ? lcuRoleBuckets[`${enemyTid}:${role}`] : null;
+    const oppSt = oppPart?.stats || null;
+
     const cInfo = computeCarryScore0To100(
       {
         kills: k,
@@ -928,14 +1095,41 @@ function normalizeLcuGameRecord(game, targetPuuid, catalog, mayhemItemsById = {}
         damage: dmg,
         gold,
         visionScore: vis,
+        wardsPlaced: Number(st.wardsPlaced || 0),
+        wardsKilled: Number(st.wardsKilled || 0),
+        controlWards: Number(st.visionWardsBoughtInGame || 0),
         killParticipation: pKp,
         turretDamage: Number(st.damageDealtToTurrets || 0),
+        turretKills: Number(st.turretKills || 0),
+        inhibitorKills: Number(st.inhibitorKills || 0),
         objectiveDamage: Number(st.damageDealtToObjectives || 0),
+        timeCCingOthers: Number(st.timeCCingOthers || 0),
+        totalHeal: Number(st.totalHeal || 0),
+        damageSelfMitigated: Number(st.damageSelfMitigated || 0),
+        largestMultiKill: Number(st.largestMultiKill || 0),
+        largestKillingSpree: Number(st.largestKillingSpree || 0),
         win: pWin,
         role,
         queueKey: qInfo.queueKey,
       },
-      { durationMin, win: pWin, role, queueKey: qInfo.queueKey }
+      {
+        durationMin,
+        win: pWin,
+        role,
+        queueKey: qInfo.queueKey,
+        teamKills: pTot.kills || 0,
+        teamDamage: pTot.damage || 0,
+        teamGold: pTot.gold || 0,
+        teamTurretDmg: pTot.turretDmg || 0,
+        teamObjDmg: pTot.objDmg || 0,
+        teamDragons: pTot.dragons || 0,
+        teamBarons: pTot.barons || 0,
+        teamHeralds: pTot.heralds || 0,
+        teamGrubs: pTot.grubs || 0,
+        oppGold: oppSt ? Number(oppSt.goldEarned || 0) : null,
+        oppCs: oppSt ? (Number(oppSt.totalMinionsKilled || 0) + Number(oppSt.neutralMinionsKilled || 0)) : null,
+        oppDamage: oppSt ? Number(oppSt.totalDamageDealtToChampions || 0) : null,
+      }
     );
     const imgs = resolveChampImages(catalog, p.championId, '');
     const items = [st.item0, st.item1, st.item2, st.item3, st.item4, st.item5]
@@ -978,6 +1172,7 @@ function normalizeLcuGameRecord(game, targetPuuid, catalog, mayhemItemsById = {}
       killParticipation: pKp,
       carryScore: cInfo.carryScore,
       ringTone: cInfo.ringTone,
+      scoreBreakdown: cInfo.scoreBreakdown,
       items,
       trinket,
       spells: [resolveLcuSpellObj(p.spell1Id, catalog), resolveLcuSpellObj(p.spell2Id, catalog)].filter(Boolean),
@@ -1089,6 +1284,7 @@ function normalizeLcuGameRecord(game, targetPuuid, catalog, mayhemItemsById = {}
     opScoreRank: targetScored.rank || (win ? 2 : 5),
     carryScore: targetScored.carryScore,
     ringTone: targetScored.ringTone,
+    scoreBreakdown: targetScored.scoreBreakdown,
     rank: targetScored.rank || (win ? 2 : 5),
     rankBadge: parts.length > 1 ? targetScored.rankBadge : (targetScored.carryScore >= 85 ? (win ? 'MVP' : 'ACE') : ordinalRank(win ? 3 : 6)),
     teamQuality,
@@ -1152,6 +1348,7 @@ function normalizeLcuGameRecord(game, targetPuuid, catalog, mayhemItemsById = {}
       opScore: Number((sp.carryScore / 10).toFixed(1)),
       carryScore: sp.carryScore,
       ringTone: sp.ringTone,
+      scoreBreakdown: sp.scoreBreakdown,
       rankBadge: sp.rankBadge,
       badgeTone: sp.badgeTone,
       spells: sp.spells,

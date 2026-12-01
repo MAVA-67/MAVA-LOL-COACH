@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getSummonerBundle, getMatchDetail, getChampionMeta, getDDragonCatalog, loadMoreSummonerMatches, searchSummonersAutocomplete } from './src/opggClient.mjs';
 import { ITEMS_DB, CHAMPIONS_MATH, TACTICAL_PLAYBOOK, ENEMY_ARCHETYPES } from './src/lolMathData.mjs';
 import { getCoachConfig, setCoachConfig, askGeminiCoach } from './src/geminiCoach.mjs';
-import { getLiveClientSnapshot, getOverlayLiveContext, readLolHudConfig, importBuildToLolClient, importRunesToLolClient, applySummonerSpellsInChampSelect } from './src/lcuBridge.mjs';
+import { getLiveClientSnapshot, getOverlayLiveContext, readLolHudConfig, importBuildToLolClient, importRunesToLolClient, applySummonerSpellsInChampSelect, performChampSelectActionInLolClient } from './src/lcuBridge.mjs';
 import { getChampionRoleRates } from './src/rolePredictor.mjs';
 import { evaluateLiveDraft } from './src/liveDraftEngine.mjs';
 import { computeDiamondCsBenchmark, computeSkillLevelUpPlan, computeTabGoldDiff, computeJungleWardAdvisor } from './src/overlayEngine.mjs';
@@ -80,12 +80,22 @@ function sendJson(res, status, payload) {
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
-    let raw = '';
+    const chunks = [];
+    let totalBytes = 0;
+    let aborted = false;
     req.on('data', chunk => {
-      raw += chunk;
-      if (raw.length > 1_000_000) req.destroy();
+      totalBytes += chunk.length;
+      if (totalBytes > 12_000_000) {
+        aborted = true;
+        reject(new Error('Payload demasiado grande (>12MB)'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
     });
     req.on('end', () => {
+      if (aborted) return;
+      const raw = Buffer.concat(chunks).toString('utf8');
       if (!raw) return resolve({});
       try { resolve(JSON.parse(raw)); }
       catch (err) { reject(err); }
@@ -331,6 +341,7 @@ const server = http.createServer(async (req, res) => {
           ? triggerOrGetLobbyScout({
               allies: ctx.allies,
               enemies: ctx.enemies,
+              myTeamSide: ctx.myTeamSide || 'BLUE',
               region: ctx.region || 'euw',
               gameMode: ctx.gameMode || 'CLASSIC',
               queueId: ctx.queueId || 0,
@@ -345,6 +356,7 @@ const server = http.createServer(async (req, res) => {
           previewTabHeld: false,
           previewLoadingSim: false,
           gameMode: ctx.gameMode || 'CLASSIC',
+          myTeamSide: ctx.myTeamSide || 'BLUE',
           hudConfig: readLolHudConfig(),
           loadingScout,
           csBenchmark: null,
@@ -380,6 +392,7 @@ const server = http.createServer(async (req, res) => {
           triggerOrGetLobbyScout({
             allies: ctx.allies,
             enemies: ctx.enemies,
+            myTeamSide: ctx.myTeamSide || 'BLUE',
             region: ctx.region || 'euw',
             gameMode,
             queueId: ctx.queueId || 0,
@@ -498,7 +511,7 @@ const server = http.createServer(async (req, res) => {
       // 3. OFFLINE / PREVIEW SIMULATOR STATE
       const p = overlayStateTracker.preview;
       if (p.loadingSimActive) {
-        const simScout = await buildSimulatedLoadingScout(p.championName || 'Yasuo', catalog);
+        const simScout = await buildSimulatedLoadingScout(p.championName || 'Yasuo', catalog, p.loadingSide || 'blue');
         return sendJson(res, 200, {
           inGame: false,
           isLoadingScreen: Boolean(p.active),
@@ -506,6 +519,7 @@ const server = http.createServer(async (req, res) => {
           previewLoadingSim: true,
           previewTabHeld: Boolean(p.tabHeld),
           gameMode: 'CLASSIC',
+          myTeamSide: simScout.myTeamSide,
           gameTimeSec: 0,
           championName: p.championName || 'Yasuo',
           enemyLaner: p.enemyLaner || 'Jax',
@@ -604,7 +618,8 @@ const server = http.createServer(async (req, res) => {
       const catalog = await getDDragonCatalog();
       if (url.searchParams.get('sim') === '1') {
         const champ = url.searchParams.get('champion') || 'Yasuo';
-        const scout = await buildSimulatedLoadingScout(champ, catalog);
+        const side = url.searchParams.get('side') || 'blue';
+        const scout = await buildSimulatedLoadingScout(champ, catalog, side);
         return sendJson(res, 200, { scout });
       }
       const ctx = await getOverlayLiveContext(catalog);
@@ -612,6 +627,7 @@ const server = http.createServer(async (req, res) => {
         const scout = triggerOrGetLobbyScout({
           allies: ctx.allies,
           enemies: ctx.enemies,
+          myTeamSide: ctx.myTeamSide || 'BLUE',
           region: ctx.region || 'euw',
           gameMode: ctx.gameMode || 'CLASSIC',
           queueId: ctx.queueId || 0,
@@ -678,6 +694,7 @@ const server = http.createServer(async (req, res) => {
         enemies: body.enemies || [],
         bans: body.bans || [],
         myPick: body.myPick || null,
+        preferredChampKey: body.preferredChampKey || null,
         summonerBundle,
         allChampions: catalog.champList,
         roleRates,
@@ -714,6 +731,17 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/live/apply-spells') {
       const body = await readJsonBody(req);
       const out = await applySummonerSpellsInChampSelect(body.spell1Id, body.spell2Id);
+      return sendJson(res, 200, out);
+    }
+
+    // API: 1-Click Hover / Pick+Lock / Ban in Active Champ Select (LCU)
+    if (req.method === 'POST' && pathname === '/api/live/champ-select-action') {
+      const body = await readJsonBody(req);
+      const out = await performChampSelectActionInLolClient({
+        actionType: body?.actionType || 'pick',
+        championId: Number(body?.championId || 0),
+        lockIn: Boolean(body?.lockIn)
+      });
       return sendJson(res, 200, out);
     }
 

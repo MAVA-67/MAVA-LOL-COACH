@@ -720,15 +720,38 @@ function buildHighEloDiagnostics(summoner, matches, catalog, mayhemItemsById = {
           damage: st.total_damage_dealt_to_champions || 0,
           gold: st.gold_earned || 0,
           visionScore: st.vision_score || 0,
+          wardsPlaced: st.ward_place || 0,
+          wardsKilled: st.ward_kill || 0,
+          controlWards: st.vision_wards_bought_in_game || 0,
           killParticipation: kp,
           turretDamage: st.damage_dealt_to_turrets || 0,
+          turretKills: st.turret_kill || 0,
+          inhibitorKills: st.inhibitor_kill || 0,
           objectiveDamage: st.damage_dealt_to_objectives || 0,
+          timeCCingOthers: st.time_ccing_others || 0,
+          totalHeal: st.total_heal || 0,
+          damageSelfMitigated: st.damage_self_mitigated || 0,
+          laneScore: st.lane_score || 0,
+          largestMultiKill: st.largest_multi_kill || 0,
+          largestKillingSpree: st.largest_killing_spree || 0,
+          earlyTempoScore: computeEarlyTempoScore(st.op_score_timeline),
           win: isWin,
           opScore: st.op_score || 0,
           role,
           queueKey: qInfo.queueKey,
         },
-        { durationMin: durMin, win: isWin, role, queueKey: qInfo.queueKey }
+        {
+          durationMin: durMin,
+          win: isWin,
+          role,
+          queueKey: qInfo.queueKey,
+          teamKills: myTeamKills,
+          teamGold: myTeam.gold_earned || 0,
+          teamDragons: myTeam.dragon_kill || 0,
+          teamBarons: myTeam.baron_kill || 0,
+          teamHeralds: myTeam.rift_herald_kill || 0,
+          teamGrubs: myTeam.horde_kill || 0,
+        }
       );
 
       const rank = st.op_score_rank || (isWin ? 3 : 6);
@@ -785,6 +808,7 @@ function buildHighEloDiagnostics(summoner, matches, catalog, mayhemItemsById = {
         opScoreRank: st.op_score_rank || null,
         carryScore: cScore.carryScore,
         ringTone: cScore.ringTone,
+        scoreBreakdown: cScore.scoreBreakdown,
         rank,
         rankBadge,
         teamQuality,
@@ -1164,7 +1188,7 @@ function readBundleFromDisk(region, gameName, tagLine, ttlMs) {
   if (!fs.existsSync(file)) return null;
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (parsed && parsed.bundle?.bundleSchemaVer === 4 && parsed.cachedAtMs && (Date.now() - parsed.cachedAtMs < ttlMs)) {
+    if (parsed && parsed.bundle?.bundleSchemaVer === 6 && parsed.cachedAtMs && (Date.now() - parsed.cachedAtMs < ttlMs)) {
       return parsed.bundle;
     }
   } catch { /* ignore */ }
@@ -1212,6 +1236,67 @@ async function fetchOpggWebGamesPage(region, summonerInternalId, { limit = 20, e
   }
 }
 
+function computeEarlyTempoScore(timeline) {
+  if (!Array.isArray(timeline) || !timeline.length) return 0;
+  const earlyPts = timeline.filter(pt => Number(pt?.second) >= 300 && Number(pt?.second) <= 960 && Number(pt?.score) > 0);
+  if (!earlyPts.length) return 0;
+  const avg = earlyPts.reduce((acc, pt) => acc + Number(pt.score), 0) / earlyPts.length;
+  return Number(avg.toFixed(2));
+}
+
+function buildOpggMatchScoreContext(rawParticipants, rawTeams, fallbackMode = 'MID') {
+  const teamTotals = {};
+  const roleBuckets = {};
+  for (const p of rawParticipants) {
+    const tk = p.team_key || 'BLUE';
+    const st = p.stats || {};
+    if (!teamTotals[tk]) {
+      teamTotals[tk] = { kills: 0, damage: 0, gold: 0, turretDmg: 0, objDmg: 0, barons: 0, dragons: 0, heralds: 0, grubs: 0 };
+    }
+    teamTotals[tk].kills += st.kill || 0;
+    teamTotals[tk].damage += st.total_damage_dealt_to_champions || 0;
+    teamTotals[tk].gold += st.gold_earned || 0;
+    teamTotals[tk].turretDmg += st.damage_dealt_to_turrets || st.damage_to_turret || 0;
+    teamTotals[tk].objDmg += st.damage_dealt_to_objectives || 0;
+
+    const r = normalizeRoleCode(p.position || fallbackMode);
+    if (!roleBuckets[`${tk}:${r}`]) roleBuckets[`${tk}:${r}`] = p;
+  }
+  for (const t of (rawTeams || [])) {
+    const tk = t.key || 'BLUE';
+    if (!teamTotals[tk]) continue;
+    teamTotals[tk].barons = t.game_stat?.baron_kill || 0;
+    teamTotals[tk].dragons = t.game_stat?.dragon_kill || 0;
+    teamTotals[tk].heralds = t.game_stat?.rift_herald_kill || 0;
+    teamTotals[tk].grubs = t.game_stat?.horde_kill || 0;
+  }
+
+  const getScoreContextFor = (p, role) => {
+    const tk = p.team_key || 'BLUE';
+    const enemyTk = tk === 'BLUE' ? 'RED' : 'BLUE';
+    const tot = teamTotals[tk] || {};
+    const opp = role !== 'FLEX' ? roleBuckets[`${enemyTk}:${role}`] : null;
+    const oppSt = opp?.stats || null;
+    return {
+      teamKills: tot.kills || 0,
+      teamDamage: tot.damage || 0,
+      teamGold: tot.gold || 0,
+      teamTurretDmg: tot.turretDmg || 0,
+      teamObjDmg: tot.objDmg || 0,
+      teamDragons: tot.dragons || 0,
+      teamBarons: tot.barons || 0,
+      teamHeralds: tot.heralds || 0,
+      teamGrubs: tot.grubs || 0,
+      oppGold: oppSt ? (oppSt.gold_earned || 0) : null,
+      oppCs: oppSt ? ((oppSt.minion_kill || 0) + (oppSt.neutral_minion_kill || 0)) : null,
+      oppDamage: oppSt ? (oppSt.total_damage_dealt_to_champions || 0) : null,
+      oppLaneScore: oppSt ? (oppSt.lane_score || 0) : null,
+    };
+  };
+
+  return { teamTotals, getScoreContextFor };
+}
+
 function normalizeOpggWebFullGame(g, targetRiotId, targetPuuid, catalog, mayhemItemsById = {}) {
   if (!g || g.is_remake) return null;
   const durSec = Number(g.game_length_second || 0);
@@ -1244,11 +1329,8 @@ function normalizeOpggWebFullGame(g, targetRiotId, targetPuuid, catalog, mayhemI
     },
   }));
 
-  const teamKillsMap = {};
-  for (const p of rawParticipants) {
-    const tk = p.team_key || 'BLUE';
-    teamKillsMap[tk] = (teamKillsMap[tk] || 0) + (p.stats?.kill || 0);
-  }
+  const fallbackPos = (qInfo.queueKey === 'aram' || qInfo.queueKey === 'mayhem' || qInfo.queueKey === 'arena') ? 'FLEX' : 'MID';
+  const { teamTotals, getScoreContextFor } = buildOpggMatchScoreContext(rawParticipants, rawTeams, fallbackPos);
 
   const fbTier = g.average_tier_info?.tier ? String(g.average_tier_info.tier).toUpperCase() : '';
   const fbDiv = divToRoman(g.average_tier_info?.division);
@@ -1261,17 +1343,20 @@ function normalizeOpggWebFullGame(g, targetRiotId, targetPuuid, catalog, mayhemI
     const k = st.kill || 0;
     const d = st.death || 0;
     const a = st.assist || 0;
-    const kp = teamKillsMap[p.team_key] > 0 ? Math.min(1, (k + a) / teamKillsMap[p.team_key]) : 0;
-    const role = normalizeRoleCode(p.position || (qInfo.queueKey === 'aram' || qInfo.queueKey === 'mayhem' ? 'FLEX' : 'MID'));
+    const tKills = teamTotals[p.team_key]?.kills || 0;
+    const kp = tKills > 0 ? Math.min(1, (k + a) / tKills) : 0;
+    const role = normalizeRoleCode(p.position || fallbackPos);
     const isWin = st.result === 'WIN';
     const damage = st.total_damage_dealt_to_champions || 0;
     const damagePerMin = Math.round(damage / durMin);
     const wardsPlaced = st.ward_place || 0;
+    const wardsKilled = st.ward_kill || 0;
     const controlWards = st.vision_wards_bought_in_game || 0;
-    const visionScore = st.vision_score || Math.round((wardsPlaced * 1.65) + (controlWards * 2.5));
+    const visionScore = st.vision_score || Math.round((wardsPlaced * 1.65) + (controlWards * 2.5) + (wardsKilled * 1.8));
     const visionPerMin = Number((visionScore / durMin).toFixed(1));
     const turretDamage = st.damage_dealt_to_turrets || st.damage_to_turret || 0;
     const objectiveDamage = st.damage_dealt_to_objectives || 0;
+    const relCtx = getScoreContextFor(p, role);
 
     const csInfo = computeCarryScore0To100(
       {
@@ -1282,15 +1367,27 @@ function normalizeOpggWebFullGame(g, targetRiotId, targetPuuid, catalog, mayhemI
         damage,
         gold: st.gold_earned || 0,
         visionScore,
+        wardsPlaced,
+        wardsKilled,
+        controlWards,
         killParticipation: kp,
         turretDamage,
+        turretKills: st.turret_kill || 0,
+        inhibitorKills: st.inhibitor_kill || 0,
         objectiveDamage,
+        timeCCingOthers: st.time_ccing_others || 0,
+        totalHeal: st.total_heal || 0,
+        damageSelfMitigated: st.damage_self_mitigated || 0,
+        laneScore: st.lane_score || 0,
+        largestMultiKill: st.largest_multi_kill || 0,
+        largestKillingSpree: st.largest_killing_spree || 0,
+        earlyTempoScore: computeEarlyTempoScore(st.op_score_timeline),
         opScore: st.op_score || 0,
         win: isWin,
         role,
         queueKey: qInfo.queueKey,
       },
-      { durationMin: durMin, win: isWin, role, queueKey: qInfo.queueKey }
+      { ...relCtx, durationMin: durMin, win: isWin, role, queueKey: qInfo.queueKey }
     );
 
     const gn = p.summoner?.game_name || 'Player';
@@ -1353,6 +1450,7 @@ function normalizeOpggWebFullGame(g, targetRiotId, targetPuuid, catalog, mayhemI
       opScoreTimeline: st.op_score_timeline || [],
       carryScore: csInfo.carryScore,
       ringTone: csInfo.ringTone,
+      scoreBreakdown: csInfo.scoreBreakdown,
       spells: (p.spells || []).map(resolveSpell),
       keystone: catalog.runeById?.[p.rune?.primary_rune_id] || null,
       subStyle: catalog.runeById?.[p.rune?.secondary_page_id] || null,
@@ -1394,9 +1492,9 @@ function normalizeOpggWebFullGame(g, targetRiotId, targetPuuid, catalog, mayhemI
     ...participants.filter(p => p.teamKey !== 'BLUE').sort((a, b) => (ROLE_SORT_INDEX[a.position] ?? 5) - (ROLE_SORT_INDEX[b.position] ?? 5)),
   ];
 
-  // Write schemaVer 3 detail payload directly to disk so opening drawer is instant & zero-drift
+  // Write schemaVer 4 detail payload directly to disk so opening drawer is instant & zero-drift
   const detailPayload = {
-    schemaVer: 3,
+    schemaVer: 4,
     tiersComplete: true,
     gameId: g.id,
     queueLabel: qInfo.queueLabel,
@@ -1484,6 +1582,7 @@ function normalizeOpggWebFullGame(g, targetRiotId, targetPuuid, catalog, mayhemI
     opScoreRank: me.rank,
     carryScore: me.carryScore,
     ringTone: me.ringTone,
+    scoreBreakdown: me.scoreBreakdown,
     rank: me.rank,
     rankBadge: me.rankBadge,
     badgeTone: me.badgeTone,
@@ -1527,6 +1626,7 @@ function applyDetailToMatch(m, detail, gameName, tagLine) {
   if (!me) return false;
 
   m.carryScore = me.carryScore ?? m.carryScore;
+  m.scoreBreakdown = me.scoreBreakdown ?? m.scoreBreakdown;
   m.rank = me.rank ?? m.rank;
   m.rankBadge = me.rankBadge ?? m.rankBadge;
   m.badgeTone = me.badgeTone ?? m.badgeTone;
@@ -1564,7 +1664,7 @@ function applyCachedMatchDetailsSync(matches, gameName, tagLine) {
     if (fs.existsSync(diskFile)) {
       try {
         const parsed = JSON.parse(fs.readFileSync(diskFile, 'utf8'));
-        if (parsed?.schemaVer === 3) {
+        if (parsed?.schemaVer === 4) {
           applyDetailToMatch(m, parsed, gameName, tagLine);
           continue;
         }
@@ -1601,7 +1701,7 @@ async function warmUncachedMatchDetailsBackground(bundle, uncachedMatches, regio
 
 export async function getSummonerBundle(gameName = 'MAVA', tagLine = 'NKP', region = 'euw', forceRefresh = false) {
   const reg = region.toLowerCase();
-  const cacheKey = `summoner:v4:${reg}:${gameName.toLowerCase()}#${tagLine.toLowerCase()}`;
+  const cacheKey = `summoner:v6:${reg}:${gameName.toLowerCase()}#${tagLine.toLowerCase()}`;
   if (!forceRefresh) {
     const memHit = getCached(cacheKey, BUNDLE_TTL_MS);
     if (memHit) return memHit;
@@ -1711,7 +1811,7 @@ export async function getSummonerBundle(gameName = 'MAVA', tagLine = 'NKP', regi
     } : null;
 
     const bundle = {
-      bundleSchemaVer: 4,
+      bundleSchemaVer: 6,
       fetchedAt: new Date().toISOString(),
       opggUrl: `https://www.op.gg/summoners/${reg}/${encodeURIComponent(s.game_name)}-${encodeURIComponent(s.tagline)}`,
       summonerInternalId: s.summoner_id || null,
@@ -1793,7 +1893,7 @@ export async function loadMoreSummonerMatches({ region = 'euw', summonerId, riot
 
 export async function getMatchDetail(gameId, createdAt, region = 'euw', gameName = 'MAVA', tagLine = 'NKP', options = {}) {
   const includeTiers = Boolean(options?.includeTiers);
-  const cacheKey = `match:v3:${region}:${gameId}:${gameName.toLowerCase()}#${tagLine.toLowerCase()}:t${includeTiers ? 1 : 0}`;
+  const cacheKey = `match:v4:${region}:${gameId}:${gameName.toLowerCase()}#${tagLine.toLowerCase()}:t${includeTiers ? 1 : 0}`;
   const cached = getCached(cacheKey, 600_000);
   if (cached) return cached;
 
@@ -1808,7 +1908,7 @@ export async function getMatchDetail(gameId, createdAt, region = 'euw', gameName
   if (fs.existsSync(diskFile)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(diskFile, 'utf8'));
-      if (parsed?.schemaVer === 3 && parsed?.participants?.length) {
+      if (parsed?.schemaVer === 4 && parsed?.participants?.length) {
         diskParsed = parsed;
         if (!includeTiers || parsed.tiersComplete) {
           return setCached(cacheKey, { ...parsed, participants: retargetList(parsed.participants) });
@@ -1875,11 +1975,8 @@ export async function getMatchDetail(gameId, createdAt, region = 'euw', gameName
     }
   }));
 
-  const teamKillsMap = {};
-  for (const p of rawParticipants) {
-    const tk = p.team_key || 'BLUE';
-    teamKillsMap[tk] = (teamKillsMap[tk] || 0) + (p.stats?.kill || 0);
-  }
+  const fallbackPos = (qInfo.queueKey === 'aram' || qInfo.queueKey === 'mayhem' || qInfo.queueKey === 'arena') ? 'FLEX' : 'MID';
+  const { teamTotals, getScoreContextFor } = buildOpggMatchScoreContext(rawParticipants, rawTeams, fallbackPos);
 
   const tierLookup = qInfo.queueKey !== 'arena'
     ? await fetchParticipantSoloTiers(rawParticipants, region, gd?.average_tier_info, { fetchRemote: includeTiers })
@@ -1894,14 +1991,20 @@ export async function getMatchDetail(gameId, createdAt, region = 'euw', gameName
     const k = st.kill || 0;
     const d = st.death || 0;
     const a = st.assist || 0;
-    const kp = teamKillsMap[p.team_key] > 0 ? Math.min(1, (k + a) / teamKillsMap[p.team_key]) : 0;
-    const role = normalizeRoleCode(p.position || 'MID');
+    const tKills = teamTotals[p.team_key]?.kills || 0;
+    const kp = tKills > 0 ? Math.min(1, (k + a) / tKills) : 0;
+    const role = normalizeRoleCode(p.position || fallbackPos);
     const isWin = st.result === 'WIN';
     const damage = st.total_damage_dealt_to_champions || 0;
     const damagePerMin = Math.round(damage / durMin);
     const wardsPlaced = st.ward_place || 0;
+    const wardsKilled = st.ward_kill || 0;
     const controlWards = st.vision_wards_bought_in_game || 0;
-    const visionPerMin = Number((((wardsPlaced * 1.65) + (controlWards * 2.5)) / durMin).toFixed(1));
+    const visionScore = st.vision_score || Math.round((wardsPlaced * 1.65) + (controlWards * 2.5) + (wardsKilled * 1.8));
+    const visionPerMin = Number((visionScore / durMin).toFixed(1));
+    const turretDamage = st.damage_dealt_to_turrets || st.damage_to_turret || 0;
+    const objectiveDamage = st.damage_dealt_to_objectives || 0;
+    const relCtx = getScoreContextFor(p, role);
 
     const csInfo = computeCarryScore0To100(
       {
@@ -1911,15 +2014,28 @@ export async function getMatchDetail(gameId, createdAt, region = 'euw', gameName
         cs: totalCs,
         damage,
         gold: st.gold_earned || 0,
-        visionScore: Math.round(visionPerMin * durMin),
+        visionScore,
+        wardsPlaced,
+        wardsKilled,
+        controlWards,
         killParticipation: kp,
-        turretDamage: st.damage_dealt_to_turrets || st.damage_to_turret || 0,
+        turretDamage,
+        turretKills: st.turret_kill || 0,
+        inhibitorKills: st.inhibitor_kill || 0,
+        objectiveDamage,
+        timeCCingOthers: st.time_ccing_others || 0,
+        totalHeal: st.total_heal || 0,
+        damageSelfMitigated: st.damage_self_mitigated || 0,
+        laneScore: st.lane_score || 0,
+        largestMultiKill: st.largest_multi_kill || 0,
+        largestKillingSpree: st.largest_killing_spree || 0,
+        earlyTempoScore: computeEarlyTempoScore(st.op_score_timeline),
         opScore: st.op_score || 0,
         win: isWin,
         role,
         queueKey: qInfo.queueKey,
       },
-      { durationMin: durMin, win: isWin, role, queueKey: qInfo.queueKey }
+      { ...relCtx, durationMin: durMin, win: isWin, role, queueKey: qInfo.queueKey }
     );
 
     const gn = p.summoner?.game_name || 'Player';
@@ -1970,6 +2086,7 @@ export async function getMatchDetail(gameId, createdAt, region = 'euw', gameName
       opScore: st.op_score || 0,
       carryScore: csInfo.carryScore,
       ringTone: csInfo.ringTone,
+      scoreBreakdown: csInfo.scoreBreakdown,
       spells: (p.spells || []).map(resolveSpell),
       keystone: catalog.runeById?.[p.rune?.primary_rune_id] || null,
       subStyle: catalog.runeById?.[p.rune?.secondary_page_id] || null,
@@ -2008,7 +2125,7 @@ export async function getMatchDetail(gameId, createdAt, region = 'euw', gameName
   ];
 
   const payload = {
-    schemaVer: 3,
+    schemaVer: 4,
     tiersComplete,
     gameId,
     queueLabel: qInfo.queueLabel,

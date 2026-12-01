@@ -74,6 +74,7 @@ const LANE_MATCHUPS = {
 };
 
 function normKey(champ) {
+  if (typeof champ === 'string') return champ.replace(/[^A-Za-z]/g, '');
   return String(champ?.ddKey || champ?.name || '').replace(/[^A-Za-z]/g, '');
 }
 
@@ -96,6 +97,156 @@ function clampScore(v) {
   return Math.max(1.0, Math.min(9.9, Number(v.toFixed(1))));
 }
 
+// Role-filtered hard counters for core pool & class archetypes for Ban Recommendations
+const ROLE_BAN_PRIORITY = {
+  yasuo: {
+    MID: ['Vex', 'Pantheon', 'Annie', 'Lissandra', 'Malzahar', 'Leblanc', 'Renekton', 'Akali', 'Cassiopeia'],
+    TOP: ['Renekton', 'Jax', 'Pantheon', 'Darius', 'Sett', 'Malphite', 'Riven', 'Vex'],
+    ADC: ['Draven', 'Samira', 'Nilah', 'Nautilus', 'Pantheon', 'Caitlyn']
+  },
+  yone: {
+    MID: ['Vex', 'Akali', 'Pantheon', 'Leblanc', 'Irelia', 'Cassiopeia', 'Renekton', 'Yasuo'],
+    TOP: ['Renekton', 'Jax', 'Pantheon', 'Darius', 'Sett', 'Irelia', 'Akali'],
+    ADC: ['Caitlyn', 'Draven', 'Tristana', 'Nautilus']
+  },
+  akali: {
+    MID: ['Galio', 'Vex', 'Malzahar', 'Lissandra', 'Pantheon', 'TwistedFate', 'Leblanc', 'Annie'],
+    TOP: ['Galio', 'Pantheon', 'Kled', 'Jayce', 'Renekton', 'Malzahar', 'Darius'],
+    ADC: ['Caitlyn', 'Lulu', 'Janna', 'Nautilus']
+  }
+};
+
+const BAN_REASONS_ES = {
+  Vex: 'Pasiva corta todos tus dashes + fear instantáneo en trade.',
+  Pantheon: 'Stun point-and-click (W) + escudo bloquea burst en Nv.1–6.',
+  Renekton: 'W rompe escudos (pasiva Yasuo) y te borra en all-in temprano.',
+  Jax: 'E bloquea básicos/Q y te outscalea en sidelane 1v1.',
+  Lissandra: 'W + R point-and-click anulan tu movilidad en ganks y teamfights.',
+  Malzahar: 'Supresión R te obliga a gastar 1,300G en QSS y frena tu snowball.',
+  Annie: 'Stun instantáneo + burst imposible de esquivar con W.',
+  Galio: 'MR gratis + W taunt en área y R global cortan tu kill pressure.',
+  Darius: 'Castiga cuerpo a cuerpo desde Nv.1 y corta oleadas en Top.',
+  Sett: 'Gana el all-in temprano cuerpo a cuerpo con W escudo verdadero.',
+  Leblanc: 'Demasiada movilidad y burst antes de que cierres 1.er ítem.',
+  Akali: 'W humo anula tus Q/básicos en trade corto y te burstee a Nv.6.',
+  Kled: 'Su Q/E revelan sigilo (True Sight) dentro de tu W.',
+  TwistedFate: 'R revela tu W y su tarjeta dorada fija tu caída en sidelane.',
+  Cassiopeia: 'W miasma desactiva todos tus dashes en el suelo.',
+  Irelia: 'Te supera en trade de oleada con stacks y movilidad por minions.',
+  Malphite: 'Stackea armadura barata y arruina composiciones pesadas en AD.',
+  Jayce: 'Abusa de rango + martillo en niveles 1–5 en calle larga.'
+};
+
+const SOLO_META_OP_BANS = [
+  { key: 'Mel', tag: 'META OP S+', reason: 'Refleja proyectiles/ults y domina prioridad en Mid/Sup.' },
+  { key: 'Ambessa', tag: 'META S+', reason: 'Movilidad infinita en sidelane y teamfight, pick muy disputado.' },
+  { key: 'Viktor', tag: 'META MID', reason: 'Control total de oleada post-mejora y burst seguro en late.' },
+  { key: 'Viego', tag: 'META JGL', reason: 'Snowball descontrolado por resets en escaramuzas de Esmeralda/Diamante.' },
+  { key: 'Lulu', tag: 'ANTI-CARRY', reason: 'Polimorfia + R anulan asesinos/skirmishers al lanzarse.' },
+  { key: 'Skarner', tag: 'META JGL', reason: 'Demasiado aguante, ganks por muro y pick asegurado con R.' },
+  { key: 'Syndra', tag: 'META MID', reason: 'Prio constante de línea y ejecución en carry sin margen de error.' },
+  { key: 'Caitlyn', tag: 'META BOT', reason: 'Castiga placas temprano y controla zonas con trampas.' },
+  { key: 'Aurora', tag: 'FLEX META', reason: 'Flex peligroso Mid/Top con burst + movilidad en R.' },
+  { key: 'Graves', tag: 'CARRY JGL', reason: 'Invade fuerte y escala rápido en SoloQ desorganizado.' },
+  { key: 'Darius', tag: 'STOMP TOP', reason: 'Snowball brutal en Top si consigue mínima ventaja early.' }
+];
+
+function buildBanRecommendations({
+  intendedChamp,
+  position,
+  activeAllies = [],
+  activeEnemies = [],
+  bannedKeys = new Set(),
+  pickedKeys = new Set(),
+  allyAd = 0,
+  allyAp = 0,
+  allyKnockups = [],
+  allChampions = []
+}) {
+  const unavailable = new Set([...bannedKeys, ...pickedKeys].map(x => String(x || '').toLowerCase()));
+  const pos = ['MID', 'TOP', 'ADC'].includes(String(position || '').toUpperCase())
+    ? String(position).toUpperCase()
+    : 'MID';
+
+  const findDd = k => (allChampions || []).find(c =>
+    c.ddKey.toLowerCase() === String(k || '').toLowerCase()
+    || c.name.toLowerCase() === String(k || '').toLowerCase()
+  );
+
+  const intendedKey = String(intendedChamp?.ddKey || intendedChamp?.name || '').toLowerCase();
+  const forMyPick = [];
+  const usedBanKeys = new Set();
+
+  // 1. Direct counters against intended pick
+  let counterList = ROLE_BAN_PRIORITY[intendedKey]?.[pos] || ROLE_BAN_PRIORITY[intendedKey]?.MID || [];
+  if (!counterList.length) {
+    // Fallback by archetype / tags for non-pool champions
+    const ddIntended = findDd(intendedChamp?.ddKey || intendedChamp?.name);
+    const tags = ddIntended?.tags || [];
+    if (tags.includes('Assassin')) counterList = ['Lissandra', 'Malzahar', 'Pantheon', 'Lulu', 'Poppy'];
+    else if (tags.includes('Marksman')) counterList = ['Draven', 'Caitlyn', 'Nautilus', 'Blitzcrank', 'Yasuo'];
+    else if (tags.includes('Mage')) counterList = ['Yasuo', 'Irelia', 'Fizz', 'Kassadin', 'Naafiri'];
+    else counterList = ['Vex', 'Pantheon', 'Renekton', 'Jax', 'Fiora'];
+  }
+
+  for (const ck of counterList) {
+    const dd = findDd(ck);
+    if (!dd) continue;
+    const norm = dd.ddKey.replace(/[^A-Za-z]/g, '').toLowerCase();
+    if (unavailable.has(norm) || usedBanKeys.has(norm)) continue;
+    usedBanKeys.add(norm);
+    const mod = LANE_MATCHUPS[intendedKey]?.[dd.ddKey];
+    const severity = (mod !== undefined && mod <= -1.4) || forMyPick.length < 2 ? 'COUNTER DURO' : 'COUNTER';
+    forMyPick.push({
+      id: dd.id,
+      ddKey: dd.ddKey,
+      name: dd.name,
+      icon: dd.icon,
+      severity,
+      reason: BAN_REASONS_ES[dd.ddKey] || `Matchup muy desfavorable en ${pos} contra ${intendedChamp?.name || 'tu pick'}.`
+    });
+    if (forMyPick.length >= 4) break;
+  }
+
+  // 2. General Meta + Team-Comp Protection Bans
+  const generalMeta = [];
+  const pushMeta = (key, tag, reason) => {
+    if (generalMeta.length >= 4) return;
+    const dd = findDd(key);
+    if (!dd) return;
+    const norm = dd.ddKey.replace(/[^A-Za-z]/g, '').toLowerCase();
+    if (unavailable.has(norm) || usedBanKeys.has(norm)) return;
+    usedBanKeys.add(norm);
+    generalMeta.push({ id: dd.id, ddKey: dd.ddKey, name: dd.name, icon: dd.icon, tag, reason });
+  };
+
+  if (allyAd >= 2 && allyAp === 0) {
+    pushMeta('Malphite', 'PROTEGER COMPO', 'Tenéis mucho daño AD: si queda abierto castiga toda la compo con Armadura.');
+    pushMeta('Rammus', 'ANTI FULL-AD', 'Destruye composiciones sin AP en escaramuzas y mid-game.');
+  }
+  const hasResetDiveAlly = activeAllies.some(a => ['Diana', 'Yone', 'Yasuo', 'Akali', 'Katarina', 'Viego', 'MasterYi', 'Samira'].includes(a.ddKey))
+    || ['yasuo', 'yone', 'akali'].includes(intendedKey);
+  if (hasResetDiveAlly) {
+    pushMeta('Lulu', 'ANTI-DIVE', 'Polimorfia + R frenan vuestro engage y resets en teamfight.');
+    pushMeta('Poppy', 'ANTI-DASH', 'Su W bloquea entradas de ' + (intendedChamp?.name || 'vuestros carries') + (allyKnockups.length ? ' y aliados de engage' : '') + '.');
+  }
+  const enemiesHaveHeal = activeEnemies.some(e => ['Aatrox', 'Sylas', 'Soraka', 'Briar', 'Vladimir'].includes(e.ddKey));
+  if (!enemiesHaveHeal) {
+    pushMeta('Aatrox', 'SUSTAIN TOP', 'Domina peleas largas si vuestro Top no tiene presión temprana.');
+  }
+
+  for (const m of SOLO_META_OP_BANS) {
+    pushMeta(m.key, m.tag, m.reason);
+  }
+
+  return {
+    forChampName: intendedChamp?.name || 'Tu Pick',
+    forChampDdKey: intendedChamp?.ddKey || '',
+    forMyPick,
+    generalMeta
+  };
+}
+
 export function evaluateLiveDraft({
   position = 'MID',
   isBlindPick = true,
@@ -103,6 +254,7 @@ export function evaluateLiveDraft({
   enemies = [],
   bans = [],
   myPick = null,
+  preferredChampKey = null,
   summonerBundle = null,
   allChampions = [],
   roleRates = null,
@@ -1265,6 +1417,22 @@ export function evaluateLiveDraft({
       alternatives: e.flexRoles.slice(1).map(f => `${f.role} ${f.pct}%`).join(' / ')
     }));
 
+  const intendedChamp = (myCurrentPick.ddKey || myCurrentPick.name)
+    ? myCurrentPick
+    : (recommendations.find(r => r.key === String(preferredChampKey || '').toLowerCase()) || recommendations[0]);
+  const banRecommendations = buildBanRecommendations({
+    intendedChamp,
+    position: pos,
+    activeAllies,
+    activeEnemies,
+    bannedKeys,
+    pickedKeys,
+    allyAd,
+    allyAp,
+    allyKnockups: knockupAlliesNames,
+    allChampions
+  });
+
   return {
     context: {
       position: pos,
@@ -1292,6 +1460,7 @@ export function evaluateLiveDraft({
     },
     bestPick: recommendations[0],
     recommendations,
+    banRecommendations,
     liveInGameAdvice
   };
 }

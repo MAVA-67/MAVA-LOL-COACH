@@ -48,23 +48,25 @@ const state = {
   chatHistory: [],
   previousInteractionId: null,
   liveDraft: {
+    simulatorActive: false,
+    pickerLockMode: false,
     position: 'MID',
     isBlindPick: true,
     allies: [
       { role: 'TOP', name: '', ddKey: '', id: 0, icon: '' },
-      { role: 'JGL', name: 'Diana', ddKey: 'Diana', id: 131, icon: 'https://ddragon.leagueoflegends.com/cdn/16.23.1/img/champion/Diana.png' },
+      { role: 'JGL', name: '', ddKey: '', id: 0, icon: '' },
       { role: 'ADC', name: '', ddKey: '', id: 0, icon: '' },
       { role: 'SUP', name: '', ddKey: '', id: 0, icon: '' }
     ],
     enemies: [
-      { role: 'TOP', name: 'Ornn', ddKey: 'Ornn', id: 516, icon: 'https://ddragon.leagueoflegends.com/cdn/16.23.1/img/champion/Ornn.png' },
+      { role: 'TOP', name: '', ddKey: '', id: 0, icon: '' },
       { role: 'JGL', name: '', ddKey: '', id: 0, icon: '' },
       { role: 'MID', name: '', ddKey: '', id: 0, icon: '' },
       { role: 'ADC', name: '', ddKey: '', id: 0, icon: '' },
-      { role: 'SUP', name: 'Nami', ddKey: 'Nami', id: 267, icon: 'https://ddragon.leagueoflegends.com/cdn/16.23.1/img/champion/Nami.png' }
+      { role: 'SUP', name: '', ddKey: '', id: 0, icon: '' }
     ],
     bans: [null, null, null, null, null, null],
-    myPick: { championId: 0, name: '', ddKey: '', icon: '', isHovered: false, isMyTurnNow: false, myPickCompleted: false },
+    myPick: { championId: 0, name: '', ddKey: '', icon: '', isHovered: false, isMyTurnNow: false, myPickCompleted: false, canBanNow: false, myActionPhase: 'WAITING' },
     lastSyncedPickKey: '',
     buildMode: 'comp',
     autoPredictRoles: true,
@@ -168,14 +170,12 @@ async function init() {
     renderOptimizerTab();
     renderPlaybookTab();
     seedInitialCoachMessage();
-    renderLiveDraftBoard();
-    await runLiveDraftEvaluation();
+    syncLiveModeVisibility();
   } catch (err) {
     console.error('Error loading static data:', err);
   }
 
   await loadSummonerData(false);
-  await runLiveDraftEvaluation();
   initOverlaysTab();
   initMayhemTab();
   initKpiTab();
@@ -493,8 +493,22 @@ function getWeatherFateSvg(key, size = 16) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"><path d="M6.5 14h10.5a3.5 3.5 0 0 0 .4-6.98A4.8 4.8 0 0 0 8 6.5a3.8 3.8 0 0 0-.5 7.5z" fill="#64748b"/><path d="M13 13l-2.8 4.5h2.6L11.2 22l4.8-5.5h-2.7L15 13h-2z" fill="#fbbf24" stroke="#ef4444" stroke-width="0.6"/></svg>`;
 }
 
+function formatScoreBreakdownTooltip(bd, score = null) {
+  if (!bd) return score != null ? `AI-Score: ${Math.round(Number(score) || 0)}` : '';
+  const head = `AI-Score: ${Math.round(Number(score) || 0)}${bd.primaryLabel ? ` (Peso Principal: ${bd.primaryLabel})` : ''}`;
+  const parts = [
+    `Combate: ${bd.combat ?? '-'}`,
+    `Economía/CS: ${bd.economy ?? '-'}`,
+    `Torres: ${bd.structures ?? '-'}`,
+    `Objetivos: ${bd.objectives ?? '-'}`,
+    `Roam/Línea: ${bd.roamLane ?? '-'}`,
+    `Visión/CC: ${bd.visionUtility ?? '-'}`,
+  ];
+  return `${head}\n${parts.join(' · ')}`;
+}
+
 let _ringGradSeq = 0;
-function renderScoreRingSvg(score, rankBadge, tone, size = 48) {
+function renderScoreRingSvg(score, rankBadge, tone, size = 48, scoreBreakdown = null) {
   const numScore = Math.max(0, Math.round(Number(score) || 0));
   const arcPct = Math.min(100, numScore);
   const isMvp = rankBadge === 'MVP' || tone === 'mvp-rainbow';
@@ -506,9 +520,10 @@ function renderScoreRingSvg(score, rankBadge, tone, size = 48) {
   const gradId = isMvp ? `mvpGrad_${++_ringGradSeq}` : '';
   const rankColor = isMvp ? '#fde047' : (rankBadge === 'ACE' ? '#c084fc' : '#9ca3af');
   const labelText = isMvp ? '👑 MVP' : (rankBadge || '');
+  const tipText = formatScoreBreakdownTooltip(scoreBreakdown, numScore);
 
   return `
-    <div class="dpm-ring-wrap ${isMvp ? 'is-mvp-ring' : ''}" style="width:${size}px;height:${size}px;">
+    <div class="dpm-ring-wrap ${isMvp ? 'is-mvp-ring' : ''}" style="width:${size}px;height:${size}px;cursor:help;" title="${esc(tipText)}">
       <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" style="transform: rotate(-90deg);">
         ${isMvp ? `
           <defs>
@@ -932,8 +947,8 @@ function renderDpmProfileTab() {
           ${b.aiRankPrediction ? `
           <div class="dpm-ai-predict-card">
             <div class="dpm-side-title" style="margin-bottom:6px;">
-              <span>🤖 PREDICCIÓN IA DE RANGO</span>
-              <span class="badge badge-emerald mono">${b.aiRankPrediction.confidencePct}% conf.</span>
+              <span>🤖 PREDICCIÓN IA (35 SOLO/DUO)</span>
+              <span class="badge mono" style="border-color:${b.aiRankPrediction.verdictColor || '#38bdf8'}; color:${b.aiRankPrediction.verdictColor || '#38bdf8'};">${esc(b.aiRankPrediction.verdictLabel || `${b.aiRankPrediction.confidencePct}% conf.`)}</span>
             </div>
             <div class="dpm-predict-row">
               <div class="dpm-predict-tier">
@@ -943,18 +958,18 @@ function renderDpmProfileTab() {
                   <div class="mono" style="font-size:0.75rem; font-weight:800; color:${b.aiRankPrediction.currentRank?.color || '#fff'};">${esc(b.aiRankPrediction.currentRank?.label || '')}</div>
                 </div>
               </div>
-              <span style="color:var(--neon-red); font-weight:900;">➔</span>
+              <span style="color:${b.aiRankPrediction.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--crimson)'}; font-weight:900;">➔</span>
               <div class="dpm-predict-tier" style="text-align:right;">
                 <div>
-                  <div style="font-size:0.62rem; color:var(--gold); font-weight:800;">EN ~${b.aiRankPrediction.predictedGames} GAMES</div>
+                  <div style="font-size:0.62rem; color:${b.aiRankPrediction.verdictColor || 'var(--gold)'}; font-weight:800;">EN ${b.aiRankPrediction.predictedGames} GAMES (${b.aiRankPrediction.confidencePct}% conf.)</div>
                   <div class="mono" style="font-size:0.78rem; font-weight:900; color:${b.aiRankPrediction.predictedRank?.color || '#fbbf24'};">${esc(b.aiRankPrediction.predictedRank?.label || '')}</div>
                 </div>
                 ${b.aiRankPrediction.predictedRank?.tierImage ? `<img src="${esc(b.aiRankPrediction.predictedRank.tierImage)}" alt="" />` : ''}
               </div>
             </div>
             <div class="mono" style="display:flex; justify-content:space-between; font-size:0.7rem; color:var(--text-muted); margin-bottom:6px;">
-              <span>Proyección: <strong style="color:${b.aiRankPrediction.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--neon-red)'};">${b.aiRankPrediction.predictedDelta >= 0 ? '+' : ''}${b.aiRankPrediction.predictedDelta} LP</strong></span>
-              <span>WR Proyectado: <strong style="color:#fff;">${b.aiRankPrediction.projectedWr}%</strong></span>
+              <span>EV 35G: <strong style="color:${b.aiRankPrediction.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--neon-red)'};">${b.aiRankPrediction.predictedDelta >= 0 ? '+' : ''}${b.aiRankPrediction.predictedDelta} LP</strong></span>
+              <span>WR Est.: <strong style="color:#fff;">${b.aiRankPrediction.projectedWr}%</strong> · +${b.aiRankPrediction.gainPerWin || 20}/-${b.aiRankPrediction.lossPerLoss || 20}</span>
             </div>
             <div style="display:flex; flex-direction:column; gap:4px; font-size:0.71rem; color:var(--text-muted); margin-bottom:8px;">
               ${(b.aiRankPrediction.reasons || []).map((rs) => `<div>• ${esc(rs)}</div>`).join('')}
@@ -972,8 +987,8 @@ function renderDpmProfileTab() {
         ${b.aiRankPrediction ? `
           <div class="dpm-ai-predict-card">
             <div class="dpm-side-title" style="margin-bottom:6px;">
-              <span>🤖 PREDICCIÓN IA DE RANGO</span>
-              <span class="badge badge-emerald mono">${b.aiRankPrediction.confidencePct}% conf.</span>
+              <span>🤖 PREDICCIÓN IA (35 SOLO/DUO)</span>
+              <span class="badge mono" style="border-color:${b.aiRankPrediction.verdictColor || '#38bdf8'}; color:${b.aiRankPrediction.verdictColor || '#38bdf8'};">${esc(b.aiRankPrediction.verdictLabel || `${b.aiRankPrediction.confidencePct}% conf.`)}</span>
             </div>
             <div class="dpm-predict-row">
               <div class="dpm-predict-tier">
@@ -983,18 +998,18 @@ function renderDpmProfileTab() {
                   <div class="mono" style="font-size:0.75rem; font-weight:800; color:${b.aiRankPrediction.currentRank?.color || '#fff'};">${esc(b.aiRankPrediction.currentRank?.label || '')}</div>
                 </div>
               </div>
-              <span style="color:var(--neon-red); font-weight:900;">➔</span>
+              <span style="color:${b.aiRankPrediction.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--crimson)'}; font-weight:900;">➔</span>
               <div class="dpm-predict-tier" style="text-align:right;">
                 <div>
-                  <div style="font-size:0.62rem; color:var(--gold); font-weight:800;">EN ~${b.aiRankPrediction.predictedGames} GAMES</div>
+                  <div style="font-size:0.62rem; color:${b.aiRankPrediction.verdictColor || 'var(--gold)'}; font-weight:800;">EN ${b.aiRankPrediction.predictedGames} GAMES (${b.aiRankPrediction.confidencePct}% conf.)</div>
                   <div class="mono" style="font-size:0.78rem; font-weight:900; color:${b.aiRankPrediction.predictedRank?.color || '#fbbf24'};">${esc(b.aiRankPrediction.predictedRank?.label || '')}</div>
                 </div>
                 ${b.aiRankPrediction.predictedRank?.tierImage ? `<img src="${esc(b.aiRankPrediction.predictedRank.tierImage)}" alt="" />` : ''}
               </div>
             </div>
             <div class="mono" style="display:flex; justify-content:space-between; font-size:0.7rem; color:var(--text-muted); margin-bottom:6px;">
-              <span>Proyección: <strong style="color:${b.aiRankPrediction.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--neon-red)'};">${b.aiRankPrediction.predictedDelta >= 0 ? '+' : ''}${b.aiRankPrediction.predictedDelta} LP</strong></span>
-              <span>WR Proyectado: <strong style="color:#fff;">${b.aiRankPrediction.projectedWr}%</strong></span>
+              <span>EV 35G: <strong style="color:${b.aiRankPrediction.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--neon-red)'};">${b.aiRankPrediction.predictedDelta >= 0 ? '+' : ''}${b.aiRankPrediction.predictedDelta} LP</strong></span>
+              <span>WR Est.: <strong style="color:#fff;">${b.aiRankPrediction.projectedWr}%</strong> · +${b.aiRankPrediction.gainPerWin || 20}/-${b.aiRankPrediction.lossPerLoss || 20}</span>
             </div>
             <div style="display:flex; flex-direction:column; gap:4px; font-size:0.71rem; color:var(--text-muted); margin-bottom:8px;">
               ${(b.aiRankPrediction.reasons || []).map((rs) => `<div>• ${esc(rs)}</div>`).join('')}
@@ -1032,8 +1047,8 @@ function renderDpmProfileTab() {
         ${b.aiRankPrediction ? `
           <div class="dpm-ai-predict-card">
             <div class="dpm-side-title" style="margin-bottom:6px;">
-              <span>🤖 PREDICCIÓN IA DE RANGO</span>
-              <span class="badge badge-emerald mono">${b.aiRankPrediction.confidencePct}% conf.</span>
+              <span>🤖 PREDICCIÓN IA (35 SOLO/DUO)</span>
+              <span class="badge mono" style="border-color:${b.aiRankPrediction.verdictColor || '#38bdf8'}; color:${b.aiRankPrediction.verdictColor || '#38bdf8'};">${esc(b.aiRankPrediction.verdictLabel || `${b.aiRankPrediction.confidencePct}% conf.`)}</span>
             </div>
             <div class="dpm-predict-row">
               <div class="dpm-predict-tier">
@@ -1043,18 +1058,18 @@ function renderDpmProfileTab() {
                   <div class="mono" style="font-size:0.75rem; font-weight:800; color:${b.aiRankPrediction.currentRank?.color || '#fff'};">${esc(b.aiRankPrediction.currentRank?.label || '')}</div>
                 </div>
               </div>
-              <span style="color:var(--neon-red); font-weight:900;">➔</span>
+              <span style="color:${b.aiRankPrediction.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--crimson)'}; font-weight:900;">➔</span>
               <div class="dpm-predict-tier" style="text-align:right;">
                 <div>
-                  <div style="font-size:0.62rem; color:var(--gold); font-weight:800;">EN ~${b.aiRankPrediction.predictedGames} GAMES</div>
+                  <div style="font-size:0.62rem; color:${b.aiRankPrediction.verdictColor || 'var(--gold)'}; font-weight:800;">EN ${b.aiRankPrediction.predictedGames} GAMES (${b.aiRankPrediction.confidencePct}% conf.)</div>
                   <div class="mono" style="font-size:0.78rem; font-weight:900; color:${b.aiRankPrediction.predictedRank?.color || '#fbbf24'};">${esc(b.aiRankPrediction.predictedRank?.label || '')}</div>
                 </div>
                 ${b.aiRankPrediction.predictedRank?.tierImage ? `<img src="${esc(b.aiRankPrediction.predictedRank.tierImage)}" alt="" />` : ''}
               </div>
             </div>
             <div class="mono" style="display:flex; justify-content:space-between; font-size:0.7rem; color:var(--text-muted); margin-bottom:6px;">
-              <span>Proyección: <strong style="color:${b.aiRankPrediction.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--neon-red)'};">${b.aiRankPrediction.predictedDelta >= 0 ? '+' : ''}${b.aiRankPrediction.predictedDelta} LP</strong></span>
-              <span>WR Proyectado: <strong style="color:#fff;">${b.aiRankPrediction.projectedWr}%</strong></span>
+              <span>EV 35G: <strong style="color:${b.aiRankPrediction.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--neon-red)'};">${b.aiRankPrediction.predictedDelta >= 0 ? '+' : ''}${b.aiRankPrediction.predictedDelta} LP</strong></span>
+              <span>WR Est.: <strong style="color:#fff;">${b.aiRankPrediction.projectedWr}%</strong> · +${b.aiRankPrediction.gainPerWin || 20}/-${b.aiRankPrediction.lossPerLoss || 20}</span>
             </div>
             <div style="display:flex; flex-direction:column; gap:4px; font-size:0.71rem; color:var(--text-muted); margin-bottom:8px;">
               ${(b.aiRankPrediction.reasons || []).map((rs) => `<div>• ${esc(rs)}</div>`).join('')}
@@ -1252,7 +1267,7 @@ function renderDpmProfileTab() {
                       </div>
 
                       <div class="dpm-score-col">
-                        ${renderScoreRingSvg(m.carryScore, m.rankBadge, m.ringTone, 50)}
+                        ${renderScoreRingSvg(m.carryScore, m.rankBadge, m.ringTone, 50, m.scoreBreakdown)}
                       </div>
 
                       <div class="dpm-expand-chevron">▼</div>
@@ -1545,7 +1560,7 @@ async function populateDpmMatchDrawer(match) {
                   </div>
                 </div>
 
-                <div class="dpm-sb-score mono ${isMvpP ? 'mvp-text-rainbow' : ''}" style="${isMvpP ? '' : `color:${scoreCol};`}">${pScore}</div>
+                <div class="dpm-sb-score mono ${isMvpP ? 'mvp-text-rainbow' : ''}" style="${isMvpP ? 'cursor:help;' : `color:${scoreCol};cursor:help;`}" title="${esc(formatScoreBreakdownTooltip(p.scoreBreakdown, pScore))}">${pScore}</div>
               </div>
             `;
           }).join('')}
@@ -2684,7 +2699,17 @@ async function sendCoachQuery(override = null) {
   const loadingBubble = appendChatBubble('model', 'Calculando respuesta táctica y cruzando telemetría de `MAVA#NKP` + `LoLMath 26.23`...');
 
   try {
-    const res = await fetch('/api/coach', {
+    const sb = state.summonerBundle;
+    const compactSummonerContext = sb ? {
+      summoner: sb.summoner,
+      champDiagnostics: sb.champDiagnostics,
+      corePoolSummary: sb.corePoolSummary,
+      aiRankPrediction: sb.aiRankPrediction,
+      teamFateSummary: sb.teamFateSummary,
+      rolePerformance: sb.rolePerformance,
+    } : null;
+
+    const httpRes = await fetch('/api/coach', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -2696,12 +2721,13 @@ async function sendCoachQuery(override = null) {
         previousInteractionId: state.previousInteractionId,
         riotId: document.getElementById('riotIdInput').value.trim() || 'MAVA#NKP',
         region: document.getElementById('regionSelect').value || 'euw',
-        summonerContext: state.summonerBundle,
+        summonerContext: compactSummonerContext,
         matchContext: override?.matchContext || null
       })
-    }).then(r => r.json());
+    });
+    const res = await httpRes.json().catch(() => ({ error: `Error HTTP ${httpRes.status}` }));
 
-    if (res.error) throw new Error(res.error);
+    if (!httpRes.ok || res.error) throw new Error(res.error || `Error HTTP ${httpRes.status}`);
     loadingBubble.remove();
     if (res.interactionId) state.previousInteractionId = res.interactionId;
     appendChatBubble('model', res.reply, `MOTOR: ${res.model}`);
@@ -3160,6 +3186,111 @@ function syncAllyRolesForPosition(pos) {
   }));
 }
 
+function syncLiveModeVisibility() {
+  const ld = state.liveDraft;
+  const idleBox = document.getElementById('liveIdleWaitingState');
+  const activeBox = document.getElementById('liveActiveWorkspace');
+  const simControls = document.getElementById('liveSimControls');
+  const actionPill = document.getElementById('liveLcuActionPill');
+  const idlePill = document.getElementById('liveIdleClientPill');
+
+  const phase = ld.lcuClient?.phase || 'Offline';
+  const lcuConnected = Boolean(ld.lcuClient?.lcuConnected);
+  const inLivePhase = lcuConnected && ['ChampSelect', 'GameStart', 'InProgress', 'Reconnect'].includes(phase);
+  const isChampSelect = lcuConnected && phase === 'ChampSelect';
+  const showActive = inLivePhase || Boolean(ld.simulatorActive);
+
+  if (idleBox) idleBox.hidden = showActive;
+  if (activeBox) activeBox.hidden = !showActive;
+  if (simControls) simControls.hidden = isChampSelect;
+
+  if (idlePill) {
+    if (!lcuConnected) {
+      idlePill.textContent = '⚪ ABRE LEAGUE OF LEGENDS O USA EL SIMULADOR';
+      idlePill.className = 'badge mono';
+    } else if (phase === 'Matchmaking' || phase === 'ReadyCheck') {
+      idlePill.textContent = '🟢 BUSCANDO PARTIDA · LISTO PARA CHAMP SELECT';
+      idlePill.className = 'badge badge-emerald mono';
+    } else {
+      idlePill.textContent = `🟢 CLIENTE LOL CONECTADO (${phase})`;
+      idlePill.className = 'badge badge-cyan mono';
+    }
+  }
+
+  if (actionPill) {
+    if (isChampSelect && ld.myPick?.myActionPhase) {
+      const map = {
+        BAN_TURN: { txt: '🚫 TU TURNO DE BANEAR', cls: 'badge badge-crimson mono' },
+        PICK_TURN: { txt: '⚡ TU TURNO DE PICKEAR / LOCKEAR', cls: 'badge badge-emerald mono' },
+        HOVER_PHASE: { txt: '👁 FASE DE PRESELECCIÓN (HOVER)', cls: 'badge badge-cyan mono' },
+        LOCKED: { txt: '✓ PICK FIJADO EN CLIENTE', cls: 'badge badge-emerald mono' },
+        WAITING: { txt: '⏳ ESPERANDO TURNO EN DRAFT', cls: 'badge badge-gold mono' },
+      };
+      const cfg = map[ld.myPick.myActionPhase] || map.WAITING;
+      actionPill.hidden = false;
+      actionPill.className = cfg.cls;
+      actionPill.textContent = cfg.txt;
+    } else {
+      actionPill.hidden = true;
+    }
+  }
+}
+
+let _lcuToastTimer = null;
+function showLiveLcuToast(msg, isErr = false) {
+  const el = document.getElementById('liveLcuActionToast');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.toggle('is-err', Boolean(isErr));
+  el.hidden = false;
+  clearTimeout(_lcuToastTimer);
+  _lcuToastTimer = setTimeout(() => { el.hidden = true; }, 4500);
+}
+
+async function triggerLcuChampSelectAction({ actionType = 'pick', championId = 0, name = '', ddKey = '', icon = '', lockIn = false }) {
+  const ld = state.liveDraft;
+  const inRealChampSelect = Boolean(ld.lcuClient?.lcuConnected && ld.lcuClient?.phase === 'ChampSelect');
+
+  if (!inRealChampSelect) {
+    // Simulator fallback: update simulator draft immediately
+    if (actionType === 'ban') {
+      const idx = ld.bans.findIndex(b => !b);
+      const targetIdx = idx === -1 ? 0 : idx;
+      ld.bans[targetIdx] = { id: Number(championId || 0), name: name || ddKey, ddKey: ddKey || name, icon: icon || '' };
+      showLiveLcuToast(`🧪 Simulador: ${name || ddKey} añadido a Bans (entra a Champ Select para banear en el Cliente LoL).`, false);
+    } else {
+      ld.myPick = {
+        ...ld.myPick,
+        championId: Number(championId || 0),
+        name: name || ddKey,
+        ddKey: ddKey || name,
+        icon: icon || '',
+        isHovered: !lockIn,
+        myPickCompleted: Boolean(lockIn)
+      };
+      const poolKey = ['yasuo', 'yone', 'akali'].find(k => k === String(ddKey || name).toLowerCase());
+      if (poolKey) ld.selectedLoadoutKey = poolKey;
+      showLiveLcuToast(`🧪 Simulador: ${name || ddKey} ${lockIn ? 'fijado' : 'marcado'} en tu slot.`, false);
+    }
+    await runLiveDraftEvaluation();
+    return;
+  }
+
+  try {
+    const httpRes = await fetch('/api/live/champ-select-action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ actionType, championId: Number(championId), lockIn: Boolean(lockIn) })
+    });
+    const j = await httpRes.json().catch(() => ({ error: `Error HTTP ${httpRes.status}` }));
+    if (!httpRes.ok || j.error) throw new Error(j.error || `Error HTTP ${httpRes.status}`);
+    showLiveLcuToast(`✓ ${j.message || `${name || ddKey} enviado al Cliente de LoL.`}`, false);
+    await pollLiveLolClient();
+  } catch (err) {
+    showLiveLcuToast(`✕ ${err.message}`, true);
+  }
+}
+
 async function pollLiveLolClient() {
   try {
     const riotId = document.getElementById('riotIdInput')?.value.trim() || 'MAVA#NKP';
@@ -3187,13 +3318,14 @@ async function pollLiveLolClient() {
         lbl.textContent = 'LoL: Champ Select';
       } else if (data.client.phase === 'InProgress' || data.client.phase === 'Reconnect') {
         lbl.textContent = 'LoL: En partida';
-        if (lobbyScoutUiState.visible) fetchAndRenderLiveLobbyScout(false);
+        fetchAndRenderLiveLobbyScout(!lobbyScoutUiState.lastAutoOpenedKey);
       } else {
         lbl.textContent = 'LoL: Conectado';
       }
 
       if (data.client.phase === 'ChampSelect' && data.client.champSelect && document.getElementById('autoSyncLcuCheck')?.checked) {
         const cs = data.client.champSelect;
+        state.liveDraft.simulatorActive = false;
         state.liveDraft.position = cs.myPosition || 'MID';
         state.liveDraft.isBlindPick = cs.isBlindPick;
         if (cs.enemiesPickedCount === 0 && !cs.draftCompleted) {
@@ -3215,7 +3347,10 @@ async function pollLiveLolClient() {
           icon: cs.myChampionIcon || '',
           isHovered: Boolean(cs.myHovered),
           isMyTurnNow: Boolean(cs.isMyTurnNow),
-          myPickCompleted: Boolean(cs.myPickCompleted)
+          myPickCompleted: Boolean(cs.myPickCompleted),
+          canBanNow: Boolean(cs.canBanNow),
+          myBanCompleted: Boolean(cs.myBanCompleted),
+          myActionPhase: cs.myActionPhase || 'WAITING'
         };
         const syncedPoolKey = data.evaluation?.context?.myCurrentPick?.poolKey || '';
         if (syncedPoolKey && syncedPoolKey !== state.liveDraft.lastSyncedPickKey) {
@@ -3229,6 +3364,7 @@ async function pollLiveLolClient() {
             ? `● DRAFT COMPLETO · ${cs.myPosition} · BUILDS LISTAS`
             : `● CHAMP SELECT (${cs.enemiesPickedCount ?? 0}/5) · ${cs.myPosition}`;
         }
+        syncLiveModeVisibility();
         renderLiveDraftBoard();
         renderLiveEvaluationOutput();
         handleLiveMayhemClientUpdate(data.client);
@@ -3244,7 +3380,9 @@ async function pollLiveLolClient() {
             icon: igHit?.icon || '',
             isHovered: false,
             isMyTurnNow: false,
-            myPickCompleted: true
+            myPickCompleted: true,
+            canBanNow: false,
+            myActionPhase: 'LOCKED'
           };
           const syncedPoolKey = data.evaluation?.context?.myCurrentPick?.poolKey || '';
           if (syncedPoolKey && syncedPoolKey !== state.liveDraft.lastSyncedPickKey) {
@@ -3252,6 +3390,7 @@ async function pollLiveLolClient() {
           }
           state.liveDraft.lastSyncedPickKey = syncedPoolKey;
           state.liveDraft.evaluation = data.evaluation;
+          syncLiveModeVisibility();
           renderLiveDraftBoard();
           renderLiveEvaluationOutput();
         }
@@ -3265,11 +3404,10 @@ async function pollLiveLolClient() {
         handleLiveMayhemClientUpdate(data.client);
         if (badge) {
           badge.classList.remove('live-active');
-          badge.textContent = 'SIMULADOR';
+          badge.textContent = state.liveDraft.simulatorActive ? '🧪 SIMULADOR' : 'EN ESPERA';
         }
-        if (inGameEl) {
-          inGameEl.hidden = true;
-        }
+        if (inGameEl) inGameEl.hidden = true;
+        syncLiveModeVisibility();
       }
     } else {
       handleLiveMayhemClientUpdate(null);
@@ -3277,9 +3415,10 @@ async function pollLiveLolClient() {
       lbl.textContent = 'LoL: Cerrado';
       if (badge) {
         badge.classList.remove('live-active');
-        badge.textContent = 'SIMULADOR';
+        badge.textContent = state.liveDraft.simulatorActive ? '🧪 SIMULADOR' : 'EN ESPERA';
       }
       if (inGameEl) inGameEl.hidden = true;
+      syncLiveModeVisibility();
     }
   } catch { /* ignore transient poll errors */ }
 }
@@ -3327,6 +3466,12 @@ async function runLiveDraftEvaluation() {
   const ld = state.liveDraft;
   const riotId = document.getElementById('riotIdInput')?.value.trim() || 'MAVA#NKP';
   const region = document.getElementById('regionSelect')?.value || 'euw';
+  const sb = state.summonerBundle;
+  const compactSummonerContext = sb ? {
+    summoner: sb.summoner,
+    champDiagnostics: sb.champDiagnostics,
+    corePoolSummary: sb.corePoolSummary
+  } : null;
 
   const ev = await fetch('/api/live/evaluate', {
     method: 'POST',
@@ -3338,10 +3483,11 @@ async function runLiveDraftEvaluation() {
       enemies: ld.enemies,
       bans: ld.bans.filter(Boolean),
       myPick: ld.myPick,
+      preferredChampKey: ld.selectedLoadoutKey || null,
       autoPredictRoles: ld.autoPredictRoles,
       riotId,
       region,
-      summonerContext: state.summonerBundle
+      summonerContext: compactSummonerContext
     })
   }).then(r => r.json());
 
@@ -3350,6 +3496,7 @@ async function runLiveDraftEvaluation() {
   }
   ld.isBlindPick = Boolean(ev?.context?.isBlindPick);
   ld.evaluation = ev;
+  syncLiveModeVisibility();
   renderLiveDraftBoard();
   renderLiveEvaluationOutput();
 }
@@ -3359,6 +3506,7 @@ function openLivePickerForTarget() {
   const panel = document.getElementById('livePickerPanel');
   const labelEl = document.getElementById('liveActiveSlotLabel');
   const searchEl = document.getElementById('liveChampSearch');
+  const lcuModeRow = document.getElementById('livePickerLcuModeRow');
   if (!panel) return;
 
   const grpName = ld.activeTarget.group === 'myPick'
@@ -3369,6 +3517,12 @@ function openLivePickerForTarget() {
         ? `BAN #${ld.activeTarget.index + 1}`
         : `RIVAL ${ld.enemies[ld.activeTarget.index]?.role || ''}`;
   if (labelEl) labelEl.textContent = grpName;
+  const inRealCs = Boolean(ld.lcuClient?.lcuConnected && ld.lcuClient?.phase === 'ChampSelect');
+  if (lcuModeRow) {
+    lcuModeRow.hidden = !(inRealCs && (ld.activeTarget.group === 'myPick' || ld.activeTarget.group === 'bans'));
+    document.getElementById('pickerModeHoverBtn')?.classList.toggle('active', !ld.pickerLockMode);
+    document.getElementById('pickerModeLockBtn')?.classList.toggle('active', Boolean(ld.pickerLockMode));
+  }
   panel.hidden = false;
   if (searchEl) {
     searchEl.value = '';
@@ -3393,7 +3547,7 @@ function renderLivePicker() {
   `).join('');
 
   grid.querySelectorAll('.live-pick-champ').forEach(el => {
-    el.addEventListener('click', () => {
+    el.addEventListener('click', async () => {
       const picked = {
         name: el.dataset.name,
         ddKey: el.dataset.dd,
@@ -3401,21 +3555,47 @@ function renderLivePicker() {
         icon: el.dataset.icon
       };
       const { group, index } = ld.activeTarget;
+      const inRealCs = Boolean(ld.lcuClient?.lcuConnected && ld.lcuClient?.phase === 'ChampSelect');
+      const panel = document.getElementById('livePickerPanel');
+      if (panel) panel.hidden = true;
+
       if (group === 'myPick') {
+        if (inRealCs) {
+          await triggerLcuChampSelectAction({
+            actionType: 'pick',
+            championId: picked.id,
+            name: picked.name,
+            ddKey: picked.ddKey,
+            icon: picked.icon,
+            lockIn: Boolean(ld.pickerLockMode)
+          });
+          return;
+        }
         ld.myPick = {
           championId: picked.id,
           name: picked.name,
           ddKey: picked.ddKey,
           icon: picked.icon,
-          isHovered: true,
+          isHovered: !ld.pickerLockMode,
           isMyTurnNow: false,
-          myPickCompleted: false
+          myPickCompleted: Boolean(ld.pickerLockMode)
         };
         const poolKey = ['yasuo', 'yone', 'akali'].find(k => k === picked.ddKey.toLowerCase());
         if (poolKey) ld.selectedLoadoutKey = poolKey;
       } else if (group === 'allies' && ld.allies[index]) {
         ld.allies[index] = { ...ld.allies[index], ...picked };
       } else if (group === 'bans') {
+        if (inRealCs) {
+          await triggerLcuChampSelectAction({
+            actionType: 'ban',
+            championId: picked.id,
+            name: picked.name,
+            ddKey: picked.ddKey,
+            icon: picked.icon,
+            lockIn: Boolean(ld.pickerLockMode)
+          });
+          return;
+        }
         ld.bans[index] = picked;
       } else if (group === 'enemies' && ld.enemies[index]) {
         ld.enemies[index] = {
@@ -3427,8 +3607,6 @@ function renderLivePicker() {
         };
         if (ld.enemies[index].role === ld.position) ld.isBlindPick = false;
       }
-      const panel = document.getElementById('livePickerPanel');
-      if (panel) panel.hidden = true;
       runLiveDraftEvaluation();
     });
   });
@@ -3597,6 +3775,60 @@ function renderLiveEvaluationOutput() {
   const ctx = ev.context;
   const curPick = ctx.myCurrentPick || state.liveDraft.myPick || {};
   const hasCurPick = Boolean(curPick.name || curPick.ddKey);
+  const inRealCs = Boolean(state.liveDraft.lcuClient?.lcuConnected && state.liveDraft.lcuClient?.phase === 'ChampSelect');
+
+  // Render Recommended Bans (Counters vs Intended Pick + General Meta/Comp Bans)
+  const banRecBox = document.getElementById('liveBanRecsContainer');
+  if (banRecBox) {
+    const br = ev.banRecommendations;
+    if (br) {
+      const renderChip = (item, isMeta) => `
+        <button type="button"
+          class="ban-rec-chip ${isMeta ? 'meta-chip' : ''}"
+          data-ban-rec-id="${item.id}"
+          data-ban-rec-dd="${esc(item.ddKey)}"
+          data-ban-rec-name="${esc(item.name)}"
+          data-ban-rec-icon="${esc(item.icon || '')}"
+          title="${esc(item.reason)} — Clic para ${inRealCs ? 'banear en el Cliente de LoL' : 'simular ban'}">
+          ${item.icon ? `<img src="${esc(item.icon)}" alt="${esc(item.name)}" />` : ''}
+          <div class="ban-rec-chip-meta">
+            <div class="ban-rec-name">${esc(item.name)}</div>
+            <div class="ban-rec-tag mono">${esc(isMeta ? item.tag : item.severity)}</div>
+          </div>
+          <span class="mono" style="font-size:0.62rem; color:${isMeta ? '#fcd34d' : 'var(--neon-red)'}; font-weight:900;">🚫</span>
+        </button>
+      `;
+      banRecBox.innerHTML = `
+        <div>
+          <div class="ban-rec-group-title">⚔️ Counters de ${esc(br.forChampName || 'tu Pick')}</div>
+          <div class="ban-rec-grid">
+            ${(br.forMyPick || []).slice(0, 4).map(it => renderChip(it, false)).join('') || '<span class="text-muted" style="font-size:0.68rem;">Sin counters abiertos</span>'}
+          </div>
+        </div>
+        <div>
+          <div class="ban-rec-group-title">🔥 Meta OP / Proteger Partida</div>
+          <div class="ban-rec-grid">
+            ${(br.generalMeta || []).slice(0, 4).map(it => renderChip(it, true)).join('') || '<span class="text-muted" style="font-size:0.68rem;">Sin amenazas abiertas</span>'}
+          </div>
+        </div>
+      `;
+      banRecBox.querySelectorAll('[data-ban-rec-id]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          triggerLcuChampSelectAction({
+            actionType: 'ban',
+            championId: Number(btn.dataset.banRecId),
+            name: btn.dataset.banRecName,
+            ddKey: btn.dataset.banRecDd,
+            icon: btn.dataset.banRecIcon,
+            lockIn: true
+          });
+        });
+      });
+    } else {
+      banRecBox.innerHTML = '';
+    }
+  }
+
   const pickBannerEl = document.getElementById('liveCurrentPickBanner');
   if (pickBannerEl) {
     const bannerClass = curPick.myPickCompleted
@@ -3615,25 +3847,42 @@ function renderLiveEvaluationOutput() {
       ? (curPick.poolKey
           ? `Campeón de tu pool activo · ${curPick.isMyTurnNow ? 'Tu turno en curso' : curPick.myPickCompleted ? 'Bloqueado en Champ Select' : 'Preseleccionado (hover)'}`
           : 'Campeón fuera del núcleo Yasuo/Yone/Akali — puedes comparar o cambiar tu hover en el slot TÚ')
-      : 'Haz hover en el Cliente de LoL o haz clic en el slot «TÚ» de la izquierda para simular tu campeón';
+      : 'Elige o lockea un campeón abajo con 1 clic o desde el slot «TÚ» de la izquierda';
     const pickImg = hasCurPick ? (curPick.icon || ev.bestPick.portrait) : ev.bestPick.portrait;
+    const bannerTargetId = hasCurPick ? curPick.championId : ev.bestPick.id;
+    const bannerTargetName = hasCurPick ? curPick.name : ev.bestPick.name;
+    const bannerTargetDd = hasCurPick ? curPick.ddKey : ev.bestPick.ddKey;
+    const bannerTargetIcon = hasCurPick ? (curPick.icon || ev.bestPick.portrait) : ev.bestPick.portrait;
 
     pickBannerEl.innerHTML = `
       <div class="current-pick-banner ${bannerClass}">
         <div style="display: flex; align-items: center; gap: 9px; min-width: 0;">
-          <img src="${esc(pickImg)}" style="width: 36px; height: 36px; border-radius: 8px; border: 1.5px solid ${curPick.myPickCompleted ? 'var(--emerald)' : 'var(--cyan)'}; flex-shrink: 0;" alt="${esc(curPick.name || ev.bestPick.name)}" />
+          <img src="${esc(pickImg)}" style="width: 36px; height: 36px; border-radius: 8px; border: 1.5px solid ${curPick.myPickCompleted ? 'var(--emerald)' : 'var(--cyan)'}; flex-shrink: 0;" alt="${esc(bannerTargetName)}" />
           <div style="min-width: 0;">
             <div style="font-size: 0.82rem; font-weight: 800; color: ${curPick.myPickCompleted ? 'var(--emerald)' : hasCurPick ? 'var(--cyan)' : 'var(--text-main)'};">${esc(pickTitle)}</div>
             <div style="font-size: 0.7rem; color: var(--text-muted);">${esc(pickSub)}</div>
           </div>
         </div>
         <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap;">
+          ${!curPick.myPickCompleted && bannerTargetId ? `
+            <button type="button" id="bannerLcuLockBtn" class="btn btn-emerald btn-xs" title="Pickear y bloquear directamente en League of Legends">🔒 Pick + Lock ${esc(bannerTargetName)}</button>
+          ` : ''}
           ${ctx.teamsCompleted
-            ? `<span class="badge badge-emerald mono">✓ EQUIPOS COMPLETOS (5v5) · VEREDICTO FINAL</span>`
-            : `<span class="badge badge-gold mono">Draft ${ctx.alliesCount + 1}/5 vs ${ctx.enemiesCount}/5 · 3 Builds</span>`}
+            ? `<span class="badge badge-emerald mono">✓ EQUIPOS COMPLETOS (5v5)</span>`
+            : `<span class="badge badge-gold mono">Draft ${ctx.alliesCount + 1}/5 vs ${ctx.enemiesCount}/5</span>`}
         </div>
       </div>
     `;
+    document.getElementById('bannerLcuLockBtn')?.addEventListener('click', () => {
+      triggerLcuChampSelectAction({
+        actionType: 'pick',
+        championId: bannerTargetId,
+        name: bannerTargetName,
+        ddKey: bannerTargetDd,
+        icon: bannerTargetIcon,
+        lockIn: true
+      });
+    });
   }
 
   document.getElementById('liveContextPills').innerHTML = `
@@ -3699,9 +3948,30 @@ function renderLiveEvaluationOutput() {
           }).join('')}
           ${hiddenCount > 0 ? `<span class="factor-more-link" data-expand-factors="${r.key}">+${hiddenCount} motivos</span>` : ''}
         </div>
+
+        ${r.available ? `
+          <div class="rec-lcu-actions">
+            <button type="button" class="btn btn-xs" data-lcu-pick="hover" data-cid="${r.id}" data-cname="${esc(r.name)}" data-cdd="${esc(r.ddKey)}" data-cicon="${esc(r.portrait)}">👁 Marcar (Hover)</button>
+            <button type="button" class="btn btn-emerald btn-xs" data-lcu-pick="lock" data-cid="${r.id}" data-cname="${esc(r.name)}" data-cdd="${esc(r.ddKey)}" data-cicon="${esc(r.portrait)}">🔒 Pickear y Lockear en LoL</button>
+          </div>
+        ` : ''}
       </div>
     `;
   }).join('');
+
+  document.querySelectorAll('[data-lcu-pick]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      triggerLcuChampSelectAction({
+        actionType: 'pick',
+        championId: Number(btn.dataset.cid),
+        name: btn.dataset.cname,
+        ddKey: btn.dataset.cdd,
+        icon: btn.dataset.cicon,
+        lockIn: btn.dataset.lcuPick === 'lock'
+      });
+    });
+  });
 
   document.querySelectorAll('[data-expand-factors]').forEach(el => {
     el.addEventListener('click', e => {
@@ -3715,8 +3985,12 @@ function renderLiveEvaluationOutput() {
     card.addEventListener('click', () => {
       state.liveDraft.selectedLoadoutKey = card.dataset.selchamp;
       state.liveDraft.toast = null;
-      renderLiveDraftBoard();
-      renderLiveEvaluationOutput();
+      if (!curPick.ddKey && !curPick.name) {
+        runLiveDraftEvaluation();
+      } else {
+        renderLiveDraftBoard();
+        renderLiveEvaluationOutput();
+      }
     });
   });
 
@@ -4065,6 +4339,48 @@ function renderLiveEvaluationOutput() {
 }
 
 function bindLiveDraftEvents() {
+  document.getElementById('enterLiveSimBtn')?.addEventListener('click', () => {
+    state.liveDraft.simulatorActive = true;
+    const badge = document.getElementById('liveModeBadge');
+    if (badge) {
+      badge.classList.remove('live-active');
+      badge.textContent = '🧪 SIMULADOR';
+    }
+    syncLiveModeVisibility();
+    runLiveDraftEvaluation();
+  });
+
+  document.getElementById('exitLiveSimBtn')?.addEventListener('click', () => {
+    state.liveDraft.simulatorActive = false;
+    state.liveDraft.selectedLoadoutKey = null;
+    state.liveDraft.showProvisionalBuilds = false;
+    state.liveDraft.toast = null;
+    state.liveDraft.bans = [null, null, null, null, null, null];
+    state.liveDraft.myPick = { championId: 0, name: '', ddKey: '', icon: '', isHovered: false, isMyTurnNow: false, myPickCompleted: false, canBanNow: false, myActionPhase: 'WAITING' };
+    syncAllyRolesForPosition(state.liveDraft.position);
+    state.liveDraft.allies.forEach(a => Object.assign(a, { name: '', ddKey: '', id: 0, icon: '' }));
+    state.liveDraft.enemies.forEach(en => Object.assign(en, { name: '', ddKey: '', id: 0, icon: '' }));
+    const panel = document.getElementById('livePickerPanel');
+    if (panel) panel.hidden = true;
+    syncLiveModeVisibility();
+  });
+
+  document.getElementById('liveIdleRefreshBtn')?.addEventListener('click', () => {
+    pollLiveLolClient();
+  });
+
+  document.getElementById('pickerModeHoverBtn')?.addEventListener('click', () => {
+    state.liveDraft.pickerLockMode = false;
+    document.getElementById('pickerModeHoverBtn')?.classList.add('active');
+    document.getElementById('pickerModeLockBtn')?.classList.remove('active');
+  });
+
+  document.getElementById('pickerModeLockBtn')?.addEventListener('click', () => {
+    state.liveDraft.pickerLockMode = true;
+    document.getElementById('pickerModeHoverBtn')?.classList.remove('active');
+    document.getElementById('pickerModeLockBtn')?.classList.add('active');
+  });
+
   document.getElementById('toggleAutoRoleBtn')?.addEventListener('click', () => {
     state.liveDraft.autoPredictRoles = !state.liveDraft.autoPredictRoles;
     if (state.liveDraft.autoPredictRoles) {
@@ -4490,18 +4806,27 @@ async function refreshOverlaysPreview() {
   } catch { /* ignore */ }
 }
 
-function renderScoutTeamCards(players, isEnemy) {
+function renderScoutTeamCards(players) {
   return (players || []).map(p => {
+    const isEnemy = !p.isAlly;
+    const isMe = Boolean(p.isMe);
     const premadeCls = p.groupColor && p.groupColor !== 'none' ? `premade-${p.groupColor}` : '';
     const profColor = (p.proficiencyTone === 'otp' || p.proficiencyTone === 'main') ? 'var(--emerald)'
       : (p.proficiencyTone === 'first' || p.proficiencyTone === 'bad') ? 'var(--crimson)'
       : 'var(--gold)';
     return `
-      <div class="scout-card ${isEnemy ? 'is-enemy' : ''} ${premadeCls}">
+      <div class="scout-card ${isEnemy ? 'is-enemy' : ''} ${isMe ? 'is-me' : ''} ${premadeCls}">
         <div style="display: flex; align-items: center; gap: 6px;">
           ${p.championIcon ? `<img src="${esc(p.championIcon)}" style="width: 26px; height: 26px; border-radius: 6px;" alt="${esc(p.championName)}" />` : ''}
           <div style="min-width: 0; flex: 1;">
-            <div style="font-size: 0.74rem; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${esc(p.riotId || p.championName)}</div>
+            <div style="display:flex; align-items:center; gap:4px; min-width:0;">
+              ${p.position ? `<span class="badge mono" style="font-size:0.58rem; padding:1px 4px;">${esc(p.position)}</span>` : ''}
+              ${isMe ? `<span class="badge badge-cyan mono" style="font-size:0.58rem; padding:1px 4px;">TÚ</span>` : ''}
+              ${p.riotId && p.riotId.includes('#')
+                ? `<button type="button" class="scout-name-btn" data-scout-open-profile="${esc(p.riotId)}" data-scout-region="${esc(p.region || 'euw')}" title="Abrir perfil de ${esc(p.riotId)} en MAVA LoL Coach">${esc(p.riotId)}</button>`
+                : `<div style="font-size: 0.74rem; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${esc(p.riotId || p.championName)}</div>`
+              }
+            </div>
             <div class="mono" style="font-size: 0.65rem; color: var(--cyan);">${esc(p.rankText || '')}${p.champGames ? ` · ${p.champGames}G (${p.champWinRate ?? '-'}%)` : ''}</div>
           </div>
           ${p.opggUrl ? `<a href="${esc(p.opggUrl)}" target="_blank" rel="noopener" class="btn btn-xs" style="padding: 2px 5px; font-size: 0.62rem;">OP.GG ↗</a>` : ''}
@@ -4521,7 +4846,7 @@ function renderScoutTeamCards(players, isEnemy) {
   }).join('');
 }
 
-const lobbyScoutUiState = { visible: false, data: null };
+const lobbyScoutUiState = { visible: false, data: null, simSide: 'blue', dismissedLobbyKey: '', lastAutoOpenedKey: '' };
 
 async function fetchAndRenderLiveLobbyScout(autoShow = false) {
   const panel = document.getElementById('liveLoadingScoutPanel');
@@ -4530,31 +4855,61 @@ async function fetchAndRenderLiveLobbyScout(autoShow = false) {
     let res = await fetch('/api/live/lobby-scout').then(r => r.json());
     if (!res?.scout) {
       const myChamp = state.liveDraft.myPick?.ddKey || 'Yasuo';
-      res = await fetch(`/api/live/lobby-scout?sim=1&champion=${encodeURIComponent(myChamp)}`).then(r => r.json());
+      res = await fetch(`/api/live/lobby-scout?sim=1&champion=${encodeURIComponent(myChamp)}&side=${encodeURIComponent(lobbyScoutUiState.simSide)}`).then(r => r.json());
     }
     lobbyScoutUiState.data = res?.scout || null;
-    if (autoShow) lobbyScoutUiState.visible = true;
+    const scKey = lobbyScoutUiState.data?.lobbyKey || '';
+    if (autoShow && scKey && lobbyScoutUiState.dismissedLobbyKey !== scKey) {
+      lobbyScoutUiState.visible = true;
+      lobbyScoutUiState.lastAutoOpenedKey = scKey;
+    }
     if (!lobbyScoutUiState.visible || !lobbyScoutUiState.data) {
       panel.hidden = true;
       return;
     }
     const sc = lobbyScoutUiState.data;
+    const isRedSide = sc.myTeamSide === 'RED';
+    const topPlayers = sc.topTeam || (isRedSide ? sc.enemies : sc.allies) || [];
+    const bottomPlayers = sc.bottomTeam || (isRedSide ? sc.allies : sc.enemies) || [];
+
     panel.hidden = false;
     panel.innerHTML = `
       <div class="section-head" style="margin-bottom: 8px;">
         <div>
           <div class="section-title">🔎 Scouting OP.GG del Lobby (${sc.loadedCount}/${sc.totalCount})${sc.isSimulated ? ' · MODO DEMO (Sin partida activa)' : ''}</div>
-          <div class="section-sub">Dúos/Tríos, OTP/Main/1.ª Vez, uso de App OP.GG, Fortalezas (verde) y Debilidades (rojo) — También visible en Pantalla de Carga con TAB</div>
+          <div class="section-sub">Orden exacto de Pantalla de Carga (Azul Arriba · Rojo Abajo) · Haz clic en un nombre para ver su perfil</div>
         </div>
-        <button id="closeLobbyScoutPanelBtn" class="btn btn-xs">✕ Cerrar</button>
+        <div style="display:flex; gap:6px; align-items:center;">
+          ${sc.isSimulated ? `<button id="toggleSimScoutSideBtn" class="btn btn-xs">⇄ Probar lado: ${isRedSide ? 'ROJO' : 'AZUL'}</button>` : ''}
+          <button id="closeLobbyScoutPanelBtn" class="btn btn-xs">✕ Cerrar</button>
+        </div>
       </div>
-      <div class="mono" style="font-size: 0.68rem; color: var(--cyan); font-weight: 800; margin-bottom: 4px;">TU EQUIPO (FILA SUPERIOR EN PANTALLA DE CARGA)</div>
-      <div class="scout-team-grid" style="margin-bottom: 8px;">${renderScoutTeamCards(sc.allies, false)}</div>
-      <div class="mono" style="font-size: 0.68rem; color: var(--crimson); font-weight: 800; margin-bottom: 4px;">EQUIPO RIVAL (FILA INFERIOR EN PANTALLA DE CARGA)</div>
-      <div class="scout-team-grid">${renderScoutTeamCards(sc.enemies, true)}</div>
+      <div class="mono" style="font-size: 0.68rem; color: #38bdf8; font-weight: 800; margin-bottom: 4px;">
+        🔵 EQUIPO AZUL (FILA SUPERIOR EN PANTALLA DE CARGA · ${isRedSide ? 'RIVALES' : 'TU EQUIPO'})
+      </div>
+      <div class="scout-team-grid" style="margin-bottom: 8px;">${renderScoutTeamCards(topPlayers)}</div>
+      <div class="mono" style="font-size: 0.68rem; color: var(--crimson); font-weight: 800; margin-bottom: 4px;">
+        🔴 EQUIPO ROJO (FILA INFERIOR EN PANTALLA DE CARGA · ${isRedSide ? 'TU EQUIPO' : 'RIVALES'})
+      </div>
+      <div class="scout-team-grid">${renderScoutTeamCards(bottomPlayers)}</div>
     `;
+    panel.querySelectorAll('[data-scout-open-profile]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const rid = btn.dataset.scoutOpenProfile;
+        const reg = btn.dataset.scoutRegion || 'euw';
+        if (rid) {
+          switchTab('dpm');
+          openSummonerProfile(rid, reg);
+        }
+      });
+    });
+    document.getElementById('toggleSimScoutSideBtn')?.addEventListener('click', () => {
+      lobbyScoutUiState.simSide = lobbyScoutUiState.simSide === 'blue' ? 'red' : 'blue';
+      fetchAndRenderLiveLobbyScout(true);
+    });
     document.getElementById('closeLobbyScoutPanelBtn')?.addEventListener('click', () => {
       lobbyScoutUiState.visible = false;
+      lobbyScoutUiState.dismissedLobbyKey = sc.lobbyKey || '';
       panel.hidden = true;
     });
   } catch { /* ignore */ }
@@ -4568,16 +4923,19 @@ function renderInlineOverlayStage(st, tabHeld) {
   const cfg = overlayUiState.config;
   if (st.previewLoadingSim && st.loadingScout) {
     const sc = st.loadingScout;
+    const isRedSide = sc.myTeamSide === 'RED';
+    const topPlayers = sc.topTeam || (isRedSide ? sc.enemies : sc.allies) || [];
+    const bottomPlayers = sc.bottomTeam || (isRedSide ? sc.allies : sc.enemies) || [];
     box.innerHTML = `
       <div style="display: flex; justify-content: space-between; align-items: center;">
-        <span class="badge badge-cyan mono">PANTALLA DE CARGA · OVERLAYS DE PARTIDA OCULTOS</span>
+        <span class="badge badge-cyan mono">PANTALLA DE CARGA · OVERLAYS DE PARTIDA OCULTOS (${isRedSide ? 'LADO ROJO' : 'LADO AZUL'})</span>
         <span class="mono" style="font-size: 0.7rem; color: var(--text-muted);">${tabHeld ? 'TAB pulsado: 10 Tarjetas OP.GG visibles' : 'Sin TAB: Solo píldora de estado'}</span>
       </div>
       ${tabHeld ? `
-        <div class="mono" style="font-size: 0.66rem; color: var(--cyan); font-weight: 800;">ALIADOS (FILA SUPERIOR)</div>
-        <div class="scout-team-grid">${renderScoutTeamCards(sc.allies, false)}</div>
-        <div class="mono" style="font-size: 0.66rem; color: var(--crimson); font-weight: 800;">RIVALES (FILA INFERIOR)</div>
-        <div class="scout-team-grid">${renderScoutTeamCards(sc.enemies, true)}</div>
+        <div class="mono" style="font-size: 0.66rem; color: #38bdf8; font-weight: 800;">🔵 EQUIPO AZUL (FILA SUPERIOR · ${isRedSide ? 'RIVALES' : 'TU EQUIPO'})</div>
+        <div class="scout-team-grid">${renderScoutTeamCards(topPlayers)}</div>
+        <div class="mono" style="font-size: 0.66rem; color: var(--crimson); font-weight: 800;">🔴 EQUIPO ROJO (FILA INFERIOR · ${isRedSide ? 'TU EQUIPO' : 'RIVALES'})</div>
+        <div class="scout-team-grid">${renderScoutTeamCards(bottomPlayers)}</div>
       ` : `
         <div style="align-self: center; padding: 6px 14px; border-radius: 99px; background: rgba(6,11,22,0.92); border: 1.5px solid #38bdf8; font-size: 0.76rem; font-weight: 800;">
           🔍 SCOUTING 10/10 OP.GG · Mantén TAB o pulsa O para ver las 10 tarjetas

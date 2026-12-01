@@ -200,19 +200,51 @@ Presenta tabla comparativa obligatoria con orden de compra (1.º, Botas T3, 2.º
     };
   }
 
-  // Official @google/genai SDK (Interactions API v1)
+  // Official @google/genai SDK (Interactions API v1) with automatic transient-503 retry & fallback
   const ai = new GoogleGenAI({ apiKey: runtimeApiKey });
-  const interaction = await ai.interactions.create({
-    model: runtimeModel,
-    input: userPrompt,
-    system_instruction: systemText,
-    ...(previousInteractionId ? { previous_interaction_id: previousInteractionId } : {})
-  });
+  const candidates = [runtimeModel, 'gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-4-argon', 'gemini-4-neon']
+    .filter((v, i, arr) => v && arr.indexOf(v) === i);
 
-  return {
-    mode: 'gemini-live',
-    model: runtimeModel,
-    interactionId: interaction.id || null,
-    reply: (interaction.output_text || '').trim() || 'Sin respuesta generada por Gemini.'
-  };
+  let lastErr = null;
+  for (let i = 0; i < candidates.length; i++) {
+    const modelName = candidates[i];
+    const maxAttempts = i === 0 ? 2 : 1;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const ctl = new AbortController();
+      const timeoutMs = i === 0 ? (attempt === 0 ? 18000 : 12000) : 14000;
+      const timer = setTimeout(() => ctl.abort(), timeoutMs);
+      try {
+        const interaction = await ai.interactions.create(
+          {
+            model: modelName,
+            input: userPrompt,
+            system_instruction: systemText,
+            ...(previousInteractionId && modelName === runtimeModel ? { previous_interaction_id: previousInteractionId } : {})
+          },
+          { signal: ctl.signal }
+        );
+        clearTimeout(timer);
+        return {
+          mode: 'gemini-live',
+          model: modelName === runtimeModel ? modelName : `${modelName} (respaldo por saturación en ${runtimeModel})`,
+          interactionId: interaction.id || null,
+          reply: (interaction.output_text || '').trim() || 'Sin respuesta generada por Gemini.'
+        };
+      } catch (err) {
+        clearTimeout(timer);
+        lastErr = err;
+        const msg = String(err?.message || '');
+        const isTransient = err?.name === 'APIUserAbortError' || err?.name === 'AbortError'
+          || err?.status === 503 || err?.status === 429 || err?.status === 500
+          || /503|429|high demand|temporarily|rate|overloaded|abort/i.test(msg);
+        if (isTransient && attempt + 1 < maxAttempts) {
+          await new Promise(r => setTimeout(r, 600));
+          continue;
+        }
+        if (isTransient) break; // Try next fallback model cleanly
+        throw err; // Auth/permission error (400/401/403) surfaces directly
+      }
+    }
+  }
+  throw lastErr || new Error('No se pudo conectar con ningún modelo de Gemini en este momento.');
 }
