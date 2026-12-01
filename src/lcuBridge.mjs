@@ -193,16 +193,53 @@ export function fetchLiveInGameData(timeoutMs = 1000) {
 export const MAYHEM_QUEUE_IDS = new Set([2400, 2401, 2403, 2405, 2410, 2450, 3240, 3270, 3280]);
 export const ARAM_QUEUE_IDS = new Set([65, 100, 450, 720, ...MAYHEM_QUEUE_IDS]);
 
-export function isMayhemQueue(queueId = 0, gameMode = '') {
-  const q = Number(queueId || 0);
-  const gm = String(gameMode || '').toUpperCase();
-  return MAYHEM_QUEUE_IDS.has(q) || gm === 'KIWI' || gm === 'CHERRY';
+function collectSessionModeText(gfSession = null, liveData = null) {
+  const q = gfSession?.gameData?.queue || {};
+  const m = gfSession?.map || {};
+  const g = liveData?.gameData || {};
+  const mutators = Array.isArray(m.gameMutators) ? m.gameMutators.join(' ') : '';
+  return [
+    q.gameMode, q.type, q.name, q.description, q.shortName, q.category, q.gameTypeConfig?.name,
+    gfSession?.gameData?.gameName,
+    m.gameMode, m.mapStringId, m.name, m.description, mutators,
+    g.gameMode, g.mapName
+  ].filter(Boolean).join(' ').toUpperCase();
 }
 
-export function isAramQueue(queueId = 0, gameMode = '') {
+export function isMayhemQueue(queueId = 0, gameMode = '', extraCtx = null) {
   const q = Number(queueId || 0);
   const gm = String(gameMode || '').toUpperCase();
-  return ARAM_QUEUE_IDS.has(q) || gm === 'ARAM' || gm === 'KIWI';
+  if (MAYHEM_QUEUE_IDS.has(q) || gm === 'KIWI' || gm === 'CHERRY') return true;
+  if (!extraCtx) return false;
+
+  const { gfSession = null, liveData = null } = extraCtx;
+  const metaText = collectSessionModeText(gfSession, liveData);
+  if (/KIWI|CHERRY|MAYHEM|CAOS|AUGMENT|AUMENTO/i.test(metaText)) return true;
+
+  // Custom ARAM Mayhem often reports queueId=0 and gameMode="ARAM" / Map12, but Augments replace standard Keystone Runes
+  const mapId = Number(liveData?.gameData?.mapNumber || gfSession?.map?.id || 0);
+  const isHowlingAbyss = gm === 'ARAM' || mapId === 12 || /MAP12|HA_|HOWLING_ABYSS/i.test(metaText);
+  if (isHowlingAbyss && liveData) {
+    const players = Array.isArray(liveData.allPlayers) ? liveData.allPlayers : [];
+    const apKeystone = Number(liveData.activePlayer?.fullRunes?.keystone?.id || 0);
+    const apPrimary = Number(liveData.activePlayer?.fullRunes?.primaryRuneTree?.id || 0);
+    const anyPlayerKeystone = players.some(p => Number(p?.runes?.keystone?.id || 0) > 0);
+    if (players.length > 0 && !anyPlayerKeystone && apKeystone === 0 && apPrimary === 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isAramQueue(queueId = 0, gameMode = '', extraCtx = null) {
+  const q = Number(queueId || 0);
+  const gm = String(gameMode || '').toUpperCase();
+  if (ARAM_QUEUE_IDS.has(q) || gm === 'ARAM' || gm === 'KIWI') return true;
+  if (extraCtx) {
+    const mapId = Number(extraCtx.liveData?.gameData?.mapNumber || extraCtx.gfSession?.map?.id || 0);
+    if (mapId === 12) return true;
+  }
+  return false;
 }
 
 function normalizePosition(pos = '') {
@@ -328,8 +365,8 @@ export async function getOverlayLiveContext(catalog) {
 
   const queueId = Number(gfSession?.gameData?.queue?.id || 0);
   const gameMode = String(liveData?.gameData?.gameMode || gfSession?.gameData?.queue?.gameMode || 'CLASSIC').toUpperCase();
-  const isMayhem = isMayhemQueue(queueId, gameMode);
-  const isAram = isAramQueue(queueId, gameMode);
+  const isMayhem = isMayhemQueue(queueId, gameMode, { gfSession, liveData });
+  const isAram = isAramQueue(queueId, gameMode, { gfSession, liveData });
 
   const t1 = Array.isArray(gfSession?.gameData?.teamOne) ? gfSession.gameData.teamOne : [];
   const t2 = Array.isArray(gfSession?.gameData?.teamTwo) ? gfSession.gameData.teamTwo : [];
@@ -684,7 +721,7 @@ export async function getLiveClientSnapshot(catalog, roleRates = null) {
         gameTimeSec,
         gameTimeFormatted: `${Math.floor(gameTimeSec / 60)}:${String(Math.floor(gameTimeSec % 60)).padStart(2, '0')}`,
         gameMode: effectiveMode,
-        isMayhem: isMayhemQueue(queueId, effectiveMode),
+        isMayhem: isMayhemQueue(queueId, effectiveMode, { gfSession: gameflowSession, liveData }),
         isDead: Boolean(meRow.isDead),
         championName: meRow.championName || '',
         championDdKey: rawChampAlias,
@@ -716,8 +753,8 @@ export async function getLiveClientSnapshot(catalog, roleRates = null) {
     phase,
     queueId,
     gameMode: inGame?.gameMode || queueGameMode,
-    isMayhem: Boolean(inGame?.isMayhem || isMayhemQueue(queueId, queueGameMode)),
-    isAram: Boolean(isAramQueue(queueId, inGame?.gameMode || queueGameMode)),
+    isMayhem: Boolean(inGame?.isMayhem || isMayhemQueue(queueId, queueGameMode, { gfSession: gameflowSession })),
+    isAram: Boolean(isAramQueue(queueId, inGame?.gameMode || queueGameMode, { gfSession: gameflowSession })),
     summoner: currentSummoner ? {
       summonerId: currentSummoner.summonerId,
       accountId: currentSummoner.accountId,

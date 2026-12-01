@@ -530,9 +530,11 @@ function renderOverlay(payload) {
 
   // 6. ARAM Mayhem Top 3 Builds Mini-HUD (Best #1 -> Worst #3)
   const mayhemBuilds = Array.isArray(mayhem?.builds) ? mayhem.builds : [];
-  if (config.showMayhemBuildsHud !== false && mayhemBuilds.length && (mayhemCards.length || isTabActive || state.isPreview || editMode)) {
-    const bx = Number(config.mayhemBuildsX ?? 18);
-    const by = Number(config.mayhemBuildsY ?? 140);
+  const mayhemAlwaysWindow = Boolean(mayhem?.isDead || Number(state.gameTimeSec || 0) < 95);
+  if (config.showMayhemBuildsHud !== false && mayhemBuilds.length && (mayhemCards.length || isTabActive || mayhemAlwaysWindow || state.isPreview || editMode)) {
+    const ySc = autoSync ? resScale : 1;
+    const bx = Math.max(8, Math.min(Math.max(8, winW - 290), Math.round(Number(config.mayhemBuildsX ?? 18) * xScale)));
+    const by = Math.max(6, Math.min(Math.max(6, winH - 220), Math.round(Number(config.mayhemBuildsY ?? 140) * ySc)));
     parts.push(`
       <div id="ovMayhemBuildsWidget" class="ov-mayhem-builds-hud ov-draggable" style="left: ${bx}px; top: ${by}px; transform: scale(${mayhemScale});">
         <div class="mayhem-hud-head">
@@ -600,7 +602,11 @@ function renderOverlay(payload) {
     });
 
     attachDrag(document.getElementById('ovMayhemBuildsWidget'), async ({ newLeft, newTop }) => {
-      await window.mavaOverlay?.savePositions({ mayhemBuildsX: newLeft, mayhemBuildsY: newTop });
+      const ySc = autoSync ? resScale : 1;
+      await window.mavaOverlay?.savePositions({
+        mayhemBuildsX: Math.max(8, Math.min(1820, Math.round(newLeft / Math.max(0.4, xScale)))),
+        mayhemBuildsY: Math.max(4, Math.min(960, Math.round(newTop / Math.max(0.4, ySc))))
+      });
     });
 
     attachDrag(document.getElementById('ovAdaptiveHudWidget'), async ({ newLeft, newTop }) => {

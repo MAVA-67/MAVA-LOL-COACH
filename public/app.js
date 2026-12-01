@@ -4941,6 +4941,7 @@ function syncOverlayControlsFromConfig() {
   setChk('ovWardCheck', cfg.showJungleWard);
   setChk('ovMayhemAugCheck', cfg.showMayhemAugments !== false);
   setChk('ovMayhemBuildsCheck', cfg.showMayhemBuildsHud !== false);
+  setChk('ovForceMayhemCheck', Boolean(cfg.forceMayhemMode));
   setChk('ovLoadingScoutCheck', cfg.showLoadingScout !== false);
   setChk('ovAdaptiveHudCheck', cfg.showAdaptiveBuildHud !== false);
   setChk('ovAllyUltsCheck', cfg.showAllyUlts !== false);
@@ -5042,7 +5043,8 @@ async function refreshOverlaysPreview() {
         enemyJunglerName: 'LeeSin'
       })
     });
-    const st = await fetch(`/api/overlays/state?targetLeague=${encodeURIComponent(targetLeague)}`).then(r => r.json());
+    const forceParam = overlayUiState.config?.forceMayhemMode ? '&forceMayhem=1' : '';
+    const st = await fetch(`/api/overlays/state?targetLeague=${encodeURIComponent(targetLeague)}${forceParam}`).then(r => r.json());
     const hudEl = document.getElementById('ovHudSyncStatus');
     if (hudEl && st?.hudConfig) {
       const hc = st.hudConfig;
@@ -5363,6 +5365,7 @@ async function initOverlaysTab() {
   document.getElementById('ovWardCheck')?.addEventListener('change', e => pushOverlayConfig({ showJungleWard: e.target.checked }));
   document.getElementById('ovMayhemAugCheck')?.addEventListener('change', e => pushOverlayConfig({ showMayhemAugments: e.target.checked }));
   document.getElementById('ovMayhemBuildsCheck')?.addEventListener('change', e => pushOverlayConfig({ showMayhemBuildsHud: e.target.checked }));
+  document.getElementById('ovForceMayhemCheck')?.addEventListener('change', e => pushOverlayConfig({ forceMayhemMode: e.target.checked }));
   document.getElementById('ovLoadingScoutCheck')?.addEventListener('change', e => pushOverlayConfig({ showLoadingScout: e.target.checked }));
   document.getElementById('ovAdaptiveHudCheck')?.addEventListener('change', e => pushOverlayConfig({ showAdaptiveBuildHud: e.target.checked }));
   document.getElementById('ovAllyUltsCheck')?.addEventListener('change', e => pushOverlayConfig({ showAllyUlts: e.target.checked }));

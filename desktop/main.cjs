@@ -45,6 +45,7 @@ const DEFAULT_OVERLAY_CONFIG = {
   showAdaptiveBuildHud: true,
   showMayhemAugments: true,
   showMayhemBuildsHud: true,
+  forceMayhemMode: false,
   showLoadingScout: true,
   opacity: 0.95,
   csTargetLeague: 'AUTO',
@@ -479,8 +480,10 @@ public static class MayhemWinProbe {
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 }
 "@
+[MayhemWinProbe]::SetProcessDPIAware() | Out-Null
 
 $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
   $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation\`1'
@@ -667,7 +670,9 @@ while ($true) {
           body: JSON.stringify({ phrases })
         });
         if (phrases.length > 0) {
-          const stRes = await fetch(`http://127.0.0.1:${PORT}/api/overlays/state`);
+          const targetLeague = encodeURIComponent(overlayConfig.csTargetLeague || 'AUTO');
+          const forceFlag = overlayConfig.forceMayhemMode ? '&forceMayhem=1' : '';
+          const stRes = await fetch(`http://127.0.0.1:${PORT}/api/overlays/state?targetLeague=${targetLeague}${forceFlag}`);
           if (stRes.ok) {
             lastOverlayPayload = await stRes.json();
             pushOverlayState();
@@ -733,7 +738,8 @@ function startOverlayPollLoop() {
   setInterval(async () => {
     try {
       const targetLeague = encodeURIComponent(overlayConfig.csTargetLeague || 'AUTO');
-      const res = await fetch(`http://127.0.0.1:${PORT}/api/overlays/state?targetLeague=${targetLeague}`);
+      const forceFlag = overlayConfig.forceMayhemMode ? '&forceMayhem=1' : '';
+      const res = await fetch(`http://127.0.0.1:${PORT}/api/overlays/state?targetLeague=${targetLeague}${forceFlag}`);
       if (!res.ok) return;
       const st = await res.json();
       lastOverlayPayload = st;
@@ -744,7 +750,7 @@ function startOverlayPollLoop() {
         overlayConfig.showMayhemAugments !== false &&
         st.inGame &&
         !st.isLoadingScreen &&
-        st.mayhem?.activeMode
+        (st.mayhem?.activeMode || st.isAram || st.gameMode === 'ARAM' || overlayConfig.forceMayhemMode)
       );
       if (wantsMayhemOcr) startMayhemOcrWatcher();
       else stopMayhemOcrWatcher();
