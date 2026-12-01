@@ -737,6 +737,125 @@ function drawLpSparklineCanvas() {
   }
 }
 
+function recordAndDiffPredictionSnapshot(summoner, pred) {
+  if (!summoner || !pred) return null;
+  try {
+    const key = `mavaAiPredHist:${String(summoner.region || 'EUW').toUpperCase()}:${String(summoner.gameName || '').toLowerCase()}#${String(summoner.tagLine || '').toLowerCase()}`;
+    let list = [];
+    try { list = JSON.parse(localStorage.getItem(key) || '[]') || []; } catch { list = []; }
+    if (!Array.isArray(list)) list = [];
+
+    const curEntry = {
+      at: Date.now(),
+      sampleSize: Number(pred.sampleSize || pred.soloSampleCount || 0),
+      latestMatchId: String(pred.latestMatchId || ''),
+      totalLp: Number(pred.currentRank?.totalLp ?? 0),
+      predictedDelta: Number(pred.predictedDelta || 0),
+      projectedWr: Number(pred.projectedWr || 50),
+      weightedAvgAiScore: Number(pred.weightedAvgAiScore ?? pred.avgAiScore ?? 50),
+    };
+
+    const last = list[list.length - 1];
+    const changed = !last
+      || last.latestMatchId !== curEntry.latestMatchId
+      || last.sampleSize !== curEntry.sampleSize
+      || last.totalLp !== curEntry.totalLp
+      || Math.abs(last.weightedAvgAiScore - curEntry.weightedAvgAiScore) >= 0.4;
+
+    if (changed) {
+      list.push(curEntry);
+      if (list.length > 15) list = list.slice(-15);
+      localStorage.setItem(key, JSON.stringify(list));
+    }
+
+    // Find most recent previous checkpoint with a different sample/match/LP so user sees change across games
+    for (let i = list.length - 2; i >= 0; i--) {
+      const prev = list[i];
+      if (prev.latestMatchId !== curEntry.latestMatchId || prev.sampleSize !== curEntry.sampleSize || prev.totalLp !== curEntry.totalLp) {
+        return {
+          prev,
+          evDiff: curEntry.predictedDelta - prev.predictedDelta,
+          aiDiff: Number((curEntry.weightedAvgAiScore - prev.weightedAvgAiScore).toFixed(1)),
+          wrDiff: Number((curEntry.projectedWr - prev.projectedWr).toFixed(1)),
+        };
+      }
+    }
+  } catch { /* ignore localStorage errors */ }
+  return null;
+}
+
+function renderAiRankPredictionCardHtml(b) {
+  const p = b?.aiRankPrediction;
+  if (!p) return '';
+  const tm = p.trendMetrics;
+  const snapDiff = recordAndDiffPredictionSnapshot(b.summoner, p);
+  const fmtSigned = (v, unit = '') => `${v >= 0 ? '+' : ''}${v}${unit}`;
+
+  return `
+    <div class="dpm-ai-predict-card">
+      <div class="dpm-side-title" style="margin-bottom:6px; flex-wrap:wrap; gap:4px;">
+        <span>🤖 PREDICCIÓN IA (${p.sampleSize || p.soloSampleCount || 0}P ${p.soloSampleCount >= 3 ? 'SOLO' : 'SR'})</span>
+        <div style="display:flex; gap:4px; flex-wrap:wrap;">
+          ${p.trendStatus && p.trendStatus !== 'INSUFFICIENT' ? `
+            <span class="badge mono" style="font-size:0.62rem; border-color:${p.trendColor || '#38bdf8'}; color:${p.trendColor || '#38bdf8'};">${esc(p.trendLabel)}</span>
+          ` : ''}
+          <span class="badge mono" style="font-size:0.62rem; border-color:${p.verdictColor || '#38bdf8'}; color:${p.verdictColor || '#38bdf8'};">${esc(p.verdictLabel || `${p.confidencePct}% conf.`)}</span>
+        </div>
+      </div>
+
+      <div class="dpm-predict-row">
+        <div class="dpm-predict-tier">
+          ${p.currentRank?.tierImage ? `<img src="${esc(p.currentRank.tierImage)}" alt="" />` : ''}
+          <div>
+            <div style="font-size:0.62rem; color:var(--text-muted);">ACTUAL</div>
+            <div class="mono" style="font-size:0.75rem; font-weight:800; color:${p.currentRank?.color || '#fff'};">${esc(p.currentRank?.label || '')}</div>
+          </div>
+        </div>
+        <span style="color:${p.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--crimson)'}; font-weight:900;">➔</span>
+        <div class="dpm-predict-tier" style="text-align:right;">
+          <div>
+            <div style="font-size:0.62rem; color:${p.verdictColor || 'var(--gold)'}; font-weight:800;">EN ${p.predictedGames} GAMES (${p.confidencePct}% conf.)</div>
+            <div class="mono" style="font-size:0.78rem; font-weight:900; color:${p.predictedRank?.color || '#fbbf24'};">${esc(p.predictedRank?.label || '')}</div>
+          </div>
+          ${p.predictedRank?.tierImage ? `<img src="${esc(p.predictedRank.tierImage)}" alt="" />` : ''}
+        </div>
+      </div>
+
+      <div class="mono" style="display:flex; justify-content:space-between; font-size:0.7rem; color:var(--text-muted); margin-bottom:6px;">
+        <span>EV 35G: <strong style="color:${p.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--neon-red)'};">${p.predictedDelta >= 0 ? '+' : ''}${p.predictedDelta} LP</strong></span>
+        <span>WR Est.: <strong style="color:#fff;">${p.projectedWr}%</strong> · +${p.gainPerWin || 20}/-${p.lossPerLoss || 20}</span>
+      </div>
+
+      ${tm ? `
+        <div style="padding:6px 8px; border-radius:7px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.07); margin-bottom:7px;">
+          <div class="mono" style="font-size:0.61rem; color:var(--text-dim); font-weight:800; margin-bottom:4px;">
+            EVOLUCIÓN (${p.trendWindowCount}P RECIENTES VS ${p.baselineWindowCount}P PREVIAS)
+          </div>
+          <div class="mono" style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:4px; font-size:0.66rem;">
+            <div>AI-Score: <strong style="color:#fff;">${tm.recentAvgAi}</strong> <span style="color:${tm.aiDelta >= 1 ? 'var(--emerald)' : tm.aiDelta <= -1 ? 'var(--crimson)' : 'var(--text-muted)'};">(${fmtSigned(tm.aiDelta)})</span></div>
+            <div>CS/min: <strong style="color:#fff;">${tm.recentCsPerMin}</strong> <span style="color:${tm.csDelta >= 0.2 ? 'var(--emerald)' : tm.csDelta <= -0.2 ? 'var(--crimson)' : 'var(--text-muted)'};">(${fmtSigned(tm.csDelta)})</span></div>
+            <div>Muertes: <strong style="color:#fff;">${tm.recentDeaths}/p</strong> <span style="color:${tm.deathsDelta <= -0.3 ? 'var(--emerald)' : tm.deathsDelta >= 0.3 ? 'var(--crimson)' : 'var(--text-muted)'};">(${fmtSigned(tm.deathsDelta)})</span></div>
+            <div>WR Rec.: <strong style="color:#fff;">${tm.recentWr}%</strong> <span style="color:${tm.wrDelta >= 2 ? 'var(--emerald)' : tm.wrDelta <= -2 ? 'var(--crimson)' : 'var(--text-muted)'};">(${fmtSigned(tm.wrDelta, '%')})</span></div>
+          </div>
+        </div>
+      ` : ''}
+
+      ${snapDiff ? `
+        <div class="mono" style="font-size:0.64rem; padding:4px 7px; border-radius:6px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.22); color:var(--cyan); margin-bottom:7px;">
+          Última actualización (${snapDiff.prev.sampleSize}P → ${p.sampleSize}P):
+          <strong style="color:${snapDiff.evDiff >= 0 ? 'var(--emerald)' : 'var(--crimson)'};">${fmtSigned(snapDiff.evDiff, ' LP')} EV</strong> ·
+          <strong style="color:${snapDiff.aiDiff >= 0 ? 'var(--emerald)' : 'var(--crimson)'};">${fmtSigned(snapDiff.aiDiff, ' AI')}</strong>
+        </div>
+      ` : ''}
+
+      <div style="display:flex; flex-direction:column; gap:4px; font-size:0.71rem; color:var(--text-muted); margin-bottom:8px;">
+        ${(p.reasons || []).map((rs) => `<div>• ${esc(rs)}</div>`).join('')}
+      </div>
+      <button id="dpmPredictGeminiBtn" class="btn btn-primary btn-xs" style="width:100%;">🧠 Preguntar Plan Exacto a Coach Gemini</button>
+    </div>
+  `;
+}
+
 function renderDpmProfileTab() {
   const root = document.getElementById('dpmProfileRoot');
   const b = state.summonerBundle;
@@ -944,79 +1063,13 @@ function renderDpmProfileTab() {
             ` : ''}
           </div>
         ` : `
-          ${b.aiRankPrediction ? `
-          <div class="dpm-ai-predict-card">
-            <div class="dpm-side-title" style="margin-bottom:6px;">
-              <span>🤖 PREDICCIÓN IA (35 SOLO/DUO)</span>
-              <span class="badge mono" style="border-color:${b.aiRankPrediction.verdictColor || '#38bdf8'}; color:${b.aiRankPrediction.verdictColor || '#38bdf8'};">${esc(b.aiRankPrediction.verdictLabel || `${b.aiRankPrediction.confidencePct}% conf.`)}</span>
-            </div>
-            <div class="dpm-predict-row">
-              <div class="dpm-predict-tier">
-                ${b.aiRankPrediction.currentRank?.tierImage ? `<img src="${esc(b.aiRankPrediction.currentRank.tierImage)}" alt="" />` : ''}
-                <div>
-                  <div style="font-size:0.62rem; color:var(--text-muted);">ACTUAL</div>
-                  <div class="mono" style="font-size:0.75rem; font-weight:800; color:${b.aiRankPrediction.currentRank?.color || '#fff'};">${esc(b.aiRankPrediction.currentRank?.label || '')}</div>
-                </div>
-              </div>
-              <span style="color:${b.aiRankPrediction.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--crimson)'}; font-weight:900;">➔</span>
-              <div class="dpm-predict-tier" style="text-align:right;">
-                <div>
-                  <div style="font-size:0.62rem; color:${b.aiRankPrediction.verdictColor || 'var(--gold)'}; font-weight:800;">EN ${b.aiRankPrediction.predictedGames} GAMES (${b.aiRankPrediction.confidencePct}% conf.)</div>
-                  <div class="mono" style="font-size:0.78rem; font-weight:900; color:${b.aiRankPrediction.predictedRank?.color || '#fbbf24'};">${esc(b.aiRankPrediction.predictedRank?.label || '')}</div>
-                </div>
-                ${b.aiRankPrediction.predictedRank?.tierImage ? `<img src="${esc(b.aiRankPrediction.predictedRank.tierImage)}" alt="" />` : ''}
-              </div>
-            </div>
-            <div class="mono" style="display:flex; justify-content:space-between; font-size:0.7rem; color:var(--text-muted); margin-bottom:6px;">
-              <span>EV 35G: <strong style="color:${b.aiRankPrediction.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--neon-red)'};">${b.aiRankPrediction.predictedDelta >= 0 ? '+' : ''}${b.aiRankPrediction.predictedDelta} LP</strong></span>
-              <span>WR Est.: <strong style="color:#fff;">${b.aiRankPrediction.projectedWr}%</strong> · +${b.aiRankPrediction.gainPerWin || 20}/-${b.aiRankPrediction.lossPerLoss || 20}</span>
-            </div>
-            <div style="display:flex; flex-direction:column; gap:4px; font-size:0.71rem; color:var(--text-muted); margin-bottom:8px;">
-              ${(b.aiRankPrediction.reasons || []).map((rs) => `<div>• ${esc(rs)}</div>`).join('')}
-            </div>
-            <button id="dpmPredictGeminiBtn" class="btn btn-primary btn-xs" style="width:100%;">🧠 Preguntar Plan Exacto a Coach Gemini</button>
-          </div>
-        ` : ''}
-
-        <div class="dpm-side-card">
+          <div class="dpm-side-card">
             <div class="dpm-side-title"><span>Clasificatoria Solo/Duo</span></div>
             <div class="text-muted" style="font-size:0.78rem;">Unranked en esta temporada.</div>
           </div>
         `}
 
-        ${b.aiRankPrediction ? `
-          <div class="dpm-ai-predict-card">
-            <div class="dpm-side-title" style="margin-bottom:6px;">
-              <span>🤖 PREDICCIÓN IA (35 SOLO/DUO)</span>
-              <span class="badge mono" style="border-color:${b.aiRankPrediction.verdictColor || '#38bdf8'}; color:${b.aiRankPrediction.verdictColor || '#38bdf8'};">${esc(b.aiRankPrediction.verdictLabel || `${b.aiRankPrediction.confidencePct}% conf.`)}</span>
-            </div>
-            <div class="dpm-predict-row">
-              <div class="dpm-predict-tier">
-                ${b.aiRankPrediction.currentRank?.tierImage ? `<img src="${esc(b.aiRankPrediction.currentRank.tierImage)}" alt="" />` : ''}
-                <div>
-                  <div style="font-size:0.62rem; color:var(--text-muted);">ACTUAL</div>
-                  <div class="mono" style="font-size:0.75rem; font-weight:800; color:${b.aiRankPrediction.currentRank?.color || '#fff'};">${esc(b.aiRankPrediction.currentRank?.label || '')}</div>
-                </div>
-              </div>
-              <span style="color:${b.aiRankPrediction.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--crimson)'}; font-weight:900;">➔</span>
-              <div class="dpm-predict-tier" style="text-align:right;">
-                <div>
-                  <div style="font-size:0.62rem; color:${b.aiRankPrediction.verdictColor || 'var(--gold)'}; font-weight:800;">EN ${b.aiRankPrediction.predictedGames} GAMES (${b.aiRankPrediction.confidencePct}% conf.)</div>
-                  <div class="mono" style="font-size:0.78rem; font-weight:900; color:${b.aiRankPrediction.predictedRank?.color || '#fbbf24'};">${esc(b.aiRankPrediction.predictedRank?.label || '')}</div>
-                </div>
-                ${b.aiRankPrediction.predictedRank?.tierImage ? `<img src="${esc(b.aiRankPrediction.predictedRank.tierImage)}" alt="" />` : ''}
-              </div>
-            </div>
-            <div class="mono" style="display:flex; justify-content:space-between; font-size:0.7rem; color:var(--text-muted); margin-bottom:6px;">
-              <span>EV 35G: <strong style="color:${b.aiRankPrediction.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--neon-red)'};">${b.aiRankPrediction.predictedDelta >= 0 ? '+' : ''}${b.aiRankPrediction.predictedDelta} LP</strong></span>
-              <span>WR Est.: <strong style="color:#fff;">${b.aiRankPrediction.projectedWr}%</strong> · +${b.aiRankPrediction.gainPerWin || 20}/-${b.aiRankPrediction.lossPerLoss || 20}</span>
-            </div>
-            <div style="display:flex; flex-direction:column; gap:4px; font-size:0.71rem; color:var(--text-muted); margin-bottom:8px;">
-              ${(b.aiRankPrediction.reasons || []).map((rs) => `<div>• ${esc(rs)}</div>`).join('')}
-            </div>
-            <button id="dpmPredictGeminiBtn" class="btn btn-primary btn-xs" style="width:100%;">🧠 Preguntar Plan Exacto a Coach Gemini</button>
-          </div>
-        ` : ''}
+        ${renderAiRankPredictionCardHtml(b)}
 
         <div class="dpm-side-card">
           <div class="dpm-side-title"><span>Rendimiento por Campeón</span></div>
@@ -1043,40 +1096,6 @@ function renderDpmProfileTab() {
             </div>
           `).join('') : `<div class="text-muted" style="font-size:0.75rem;">Sin partidas en esta cola.</div>`}
         </div>
-
-        ${b.aiRankPrediction ? `
-          <div class="dpm-ai-predict-card">
-            <div class="dpm-side-title" style="margin-bottom:6px;">
-              <span>🤖 PREDICCIÓN IA (35 SOLO/DUO)</span>
-              <span class="badge mono" style="border-color:${b.aiRankPrediction.verdictColor || '#38bdf8'}; color:${b.aiRankPrediction.verdictColor || '#38bdf8'};">${esc(b.aiRankPrediction.verdictLabel || `${b.aiRankPrediction.confidencePct}% conf.`)}</span>
-            </div>
-            <div class="dpm-predict-row">
-              <div class="dpm-predict-tier">
-                ${b.aiRankPrediction.currentRank?.tierImage ? `<img src="${esc(b.aiRankPrediction.currentRank.tierImage)}" alt="" />` : ''}
-                <div>
-                  <div style="font-size:0.62rem; color:var(--text-muted);">ACTUAL</div>
-                  <div class="mono" style="font-size:0.75rem; font-weight:800; color:${b.aiRankPrediction.currentRank?.color || '#fff'};">${esc(b.aiRankPrediction.currentRank?.label || '')}</div>
-                </div>
-              </div>
-              <span style="color:${b.aiRankPrediction.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--crimson)'}; font-weight:900;">➔</span>
-              <div class="dpm-predict-tier" style="text-align:right;">
-                <div>
-                  <div style="font-size:0.62rem; color:${b.aiRankPrediction.verdictColor || 'var(--gold)'}; font-weight:800;">EN ${b.aiRankPrediction.predictedGames} GAMES (${b.aiRankPrediction.confidencePct}% conf.)</div>
-                  <div class="mono" style="font-size:0.78rem; font-weight:900; color:${b.aiRankPrediction.predictedRank?.color || '#fbbf24'};">${esc(b.aiRankPrediction.predictedRank?.label || '')}</div>
-                </div>
-                ${b.aiRankPrediction.predictedRank?.tierImage ? `<img src="${esc(b.aiRankPrediction.predictedRank.tierImage)}" alt="" />` : ''}
-              </div>
-            </div>
-            <div class="mono" style="display:flex; justify-content:space-between; font-size:0.7rem; color:var(--text-muted); margin-bottom:6px;">
-              <span>EV 35G: <strong style="color:${b.aiRankPrediction.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--neon-red)'};">${b.aiRankPrediction.predictedDelta >= 0 ? '+' : ''}${b.aiRankPrediction.predictedDelta} LP</strong></span>
-              <span>WR Est.: <strong style="color:#fff;">${b.aiRankPrediction.projectedWr}%</strong> · +${b.aiRankPrediction.gainPerWin || 20}/-${b.aiRankPrediction.lossPerLoss || 20}</span>
-            </div>
-            <div style="display:flex; flex-direction:column; gap:4px; font-size:0.71rem; color:var(--text-muted); margin-bottom:8px;">
-              ${(b.aiRankPrediction.reasons || []).map((rs) => `<div>• ${esc(rs)}</div>`).join('')}
-            </div>
-            <button id="dpmPredictGeminiBtn" class="btn btn-primary btn-xs" style="width:100%;">🧠 Preguntar Plan Exacto a Coach Gemini</button>
-          </div>
-        ` : ''}
 
         <div class="dpm-side-card">
           <div class="dpm-side-title"><span>Rendimiento por Rol</span></div>
@@ -1304,7 +1323,7 @@ function renderDpmProfileTab() {
     sendCoachQuery({
       protocol: 'kpi',
       champion: 'yasuo',
-      message: `Mi predicción IA actual proyecta pasar de ${p?.currentRank?.label} a ${p?.predictedRank?.label} en ~35 partidas (AI-Score medio: ${p?.avgAiScore}, Fate equipos: ${b.teamFateSummary?.overallFate?.weatherLabel}). Dame el plan táctico exacto para acelerar la subida a Diamante.`,
+      message: `Mi predicción IA actual proyecta pasar de ${p?.currentRank?.label} a ${p?.predictedRank?.label} en ~35 partidas (AI-Score ponderado: ${p?.weightedAvgAiScore ?? p?.avgAiScore}, Tendencia: ${p?.trendLabel || 'Estable'}, Fate equipos: ${b.teamFateSummary?.overallFate?.weatherLabel}). Analiza si estoy mejorando o empeorando y dame el plan exacto para subir.`,
     });
   });
   document.getElementById('dpmLoadMoreBtn')?.addEventListener('click', async (ev) => {
@@ -1339,6 +1358,8 @@ function renderDpmProfileTab() {
         }
         b.recentMatches = list;
         b.nextMatchesCursor = res.nextCursor || null;
+        if (res.aiRankPrediction) b.aiRankPrediction = res.aiRankPrediction;
+        if (res.teamFateSummary) b.teamFateSummary = res.teamFateSummary;
         renderDpmProfileTab();
       } else {
         b.nextMatchesCursor = null;
@@ -3299,6 +3320,15 @@ async function pollLiveLolClient() {
     if (!data?.client) return;
 
     state.liveDraft.lcuClient = data.client;
+    const prevPhase = state.liveDraft.prevLolPhase || '';
+    const nextPhase = data.client.phase || 'Offline';
+    state.liveDraft.prevLolPhase = nextPhase;
+    const wasPlaying = prevPhase === 'InProgress' || prevPhase === 'Reconnect';
+    const matchJustEnded = wasPlaying && (nextPhase === 'EndOfGame' || nextPhase === 'PreEndOfGame' || nextPhase === 'WaitingForStats' || nextPhase === 'None' || nextPhase === 'Lobby');
+    if (matchJustEnded) {
+      setTimeout(() => { loadSummonerData(true); }, 3500);
+      setTimeout(() => { loadSummonerData(true); }, 18000);
+    }
     const dot = document.getElementById('lcuStatusDot');
     const lbl = document.getElementById('lcuStatusLabel');
     const badge = document.getElementById('liveModeBadge');

@@ -623,13 +623,52 @@ export function computeTeamFateSummary(matches = []) {
   };
 }
 
+function computeMatchSliceAverages(slice = []) {
+  const n = slice.length;
+  if (!n) return null;
+  let aiSum = 0;
+  let csSum = 0;
+  let deathsSum = 0;
+  let kdaSum = 0;
+  let dmgSum = 0;
+  let visSum = 0;
+  let wins = 0;
+  for (const m of slice) {
+    aiSum += num(m.carryScore, 50);
+    csSum += num(m.csPerMin, 0);
+    const k = num(m.kills, 0);
+    const d = num(m.deaths, 0);
+    const a = num(m.assists, 0);
+    deathsSum += d;
+    kdaSum += (k + a) / Math.max(1, d);
+    dmgSum += num(m.damagePerMin, num(m.dmgPerMin, 0));
+    const mins = Math.max(1, num(m.durationSec, num(m.durationSeconds, 1800)) / 60);
+    visSum += num(m.visionPerMin, num(m.visionScore, 0) / mins);
+    if (m.win) wins++;
+  }
+  return {
+    count: n,
+    aiScore: Number((aiSum / n).toFixed(1)),
+    csPerMin: Number((csSum / n).toFixed(2)),
+    deaths: Number((deathsSum / n).toFixed(1)),
+    kdaRatio: Number((kdaSum / n).toFixed(2)),
+    damagePerMin: Math.round(dmgSum / n),
+    visionPerMin: Number((visSum / n).toFixed(2)),
+    winRate: Number(((wins / n) * 100).toFixed(1)),
+  };
+}
+
 export function computeAiRankPrediction({ soloQueue, soloPeak, estimatedMmr, currentTotalLp, recentMatches = [], teamFateSummary = null } = {}) {
   if (!soloQueue || currentTotalLp == null) return null;
 
-  const soloMatches = recentMatches.filter(m => m.queueKey === 'solo' && !isExcludedCustomOrPracticeMatch(m));
+  const sortedRecent = [...(recentMatches || [])]
+    .filter(m => !isExcludedCustomOrPracticeMatch(m))
+    .sort((a, b) => (Date.parse(b?.createdAt || '') || 0) - (Date.parse(a?.createdAt || '') || 0));
+
+  const soloMatches = sortedRecent.filter(m => m.queueKey === 'solo');
   const srSample = soloMatches.length >= 3
     ? soloMatches
-    : recentMatches.filter(m => m.queueKey !== 'aram' && m.queueKey !== 'mayhem' && m.queueKey !== 'arena' && !isExcludedCustomOrPracticeMatch(m));
+    : sortedRecent.filter(m => m.queueKey !== 'aram' && m.queueKey !== 'mayhem' && m.queueKey !== 'arena');
   const usedPureSolo = soloMatches.length >= 3;
 
   const sampleCount = Math.max(1, srSample.length);
@@ -645,29 +684,93 @@ export function computeAiRankPrediction({ soloQueue, soloPeak, estimatedMmr, cur
     ? Number(((recentWins / recentWindow.length) * 100).toFixed(1))
     : seasonWr;
 
+  // Unweighted + recency-weighted AI-Score (exponential decay so newest matches move prediction immediately)
+  let weightSum = 0;
+  let weightedAiSum = 0;
+  let weightedWinSum = 0;
+  srSample.forEach((m, idx) => {
+    const w = Math.exp(-idx / 9);
+    weightSum += w;
+    weightedAiSum += num(m.carryScore, 50) * w;
+    weightedWinSum += (m.win ? 1 : 0) * w;
+  });
   const avgAiScore = srSample.length
     ? Math.round(srSample.reduce((s, m) => s + num(m.carryScore, 50), 0) / sampleCount)
     : 50;
+  const weightedAvgAiScore = weightSum > 0 ? Number((weightedAiSum / weightSum).toFixed(1)) : avgAiScore;
+  const weightedRecentWr = weightSum > 0 ? Number(((weightedWinSum / weightSum) * 100).toFixed(1)) : recentSoloWr;
+
   const avgSoloDeaths = srSample.length
     ? Number((srSample.reduce((s, m) => s + num(m.deaths, 5), 0) / sampleCount).toFixed(1))
     : 5.5;
   const mvpAceCount = srSample.filter(m => m.rankBadge === 'MVP' || m.rankBadge === 'ACE').length;
   const mvpAceRate = srSample.length ? Math.round((mvpAceCount / sampleCount) * 100) : 0;
 
+  // Performance trajectory: newest slice (up to 8 games) vs previous baseline (next up to 32 games)
+  const hasTrendSample = srSample.length >= 6;
+  const trendWindowCount = hasTrendSample ? (srSample.length >= 16 ? 8 : Math.max(3, Math.floor(srSample.length / 2))) : srSample.length;
+  const recentStats = computeMatchSliceAverages(srSample.slice(0, trendWindowCount));
+  const baselineStats = hasTrendSample ? computeMatchSliceAverages(srSample.slice(trendWindowCount, 40)) : null;
+
+  let trendStatus = 'INSUFFICIENT';
+  let trendLabel = 'MUESTRA INICIAL';
+  let trendColor = '#94a3b8';
+  let aiDelta = 0;
+  let csDelta = 0;
+  let deathsDelta = 0;
+  let dmgDelta = 0;
+  let wrDelta = 0;
+  let kdaDelta = 0;
+  let momentumScore = 0;
+
+  if (recentStats && baselineStats) {
+    aiDelta = Number((recentStats.aiScore - baselineStats.aiScore).toFixed(1));
+    csDelta = Number((recentStats.csPerMin - baselineStats.csPerMin).toFixed(2));
+    deathsDelta = Number((recentStats.deaths - baselineStats.deaths).toFixed(1));
+    dmgDelta = Math.round(recentStats.damagePerMin - baselineStats.damagePerMin);
+    wrDelta = Number((recentStats.winRate - baselineStats.winRate).toFixed(1));
+    kdaDelta = Number((recentStats.kdaRatio - baselineStats.kdaRatio).toFixed(2));
+
+    momentumScore = Number((
+      aiDelta * 1.2
+      + clamp(wrDelta * 0.12, -2.5, 2.5)
+      + csDelta * 3.2
+      - deathsDelta * 2.2
+      + clamp(dmgDelta / 60, -3, 3)
+    ).toFixed(1));
+
+    if (momentumScore >= 4.2 || (aiDelta >= 3.2 && deathsDelta <= 0.4)) {
+      trendStatus = 'IMPROVING';
+      trendLabel = `↗ MEJORANDO (${aiDelta >= 0 ? '+' : ''}${aiDelta} AI)`;
+      trendColor = '#34d399';
+    } else if (momentumScore <= -4.2 || (aiDelta <= -3.2 && deathsDelta >= -0.4)) {
+      trendStatus = 'DECLINING';
+      trendLabel = `↘ EMPEORANDO (${aiDelta} AI)`;
+      trendColor = '#f87171';
+    } else {
+      trendStatus = 'STABLE';
+      trendLabel = `→ ESTABLE (${aiDelta >= 0 ? '+' : ''}${aiDelta} AI)`;
+      trendColor = '#38bdf8';
+    }
+  }
+
   // MMR gap vs visible rank drives actual +LP / -LP ratio
   const mmrGap = (estimatedMmr?.totalLp ?? currentTotalLp) - currentTotalLp;
   const gainPerWin = clamp(Math.round(20 + mmrGap * 0.032), 15, 27);
   const lossPerLoss = clamp(Math.round(20 - mmrGap * 0.032), 15, 27);
 
-  // Empirical Bayesian expected SoloQ WR (blends season prior + shrunken recent SoloQ form + holistic 6-pillar skill)
+  // Empirical Bayesian expected SoloQ WR (blends season prior + recency-weighted recent SoloQ form + holistic 6-pillar skill + momentum)
   const priorWr = seasonGames > 0
     ? ((seasonWins + 12 * 0.5) / (seasonGames + 12)) * 100
     : 50;
-  const recentWeight = recentWindow.length / (recentWindow.length + 18);
-  const empiricalWr = recentSoloWr * recentWeight + priorWr * (1 - recentWeight);
+  const recentWeight = recentWindow.length / (recentWindow.length + 14);
+  const effectiveRecentWr = srSample.length >= 6 ? (recentSoloWr * 0.45 + weightedRecentWr * 0.55) : recentSoloWr;
+  const empiricalWr = effectiveRecentWr * recentWeight + priorWr * (1 - recentWeight);
 
-  // Skill WR signal from holistic AI-Score (52 = ~50% WR baseline in your elo)
-  const aiImpliedWr = 50 + clamp((avgAiScore - 52) * 0.22, -5.5, 6.5);
+  // Skill WR signal from recency-weighted AI-Score + performance trajectory adjustment
+  const effectiveAiScore = srSample.length >= 4 ? (avgAiScore * 0.35 + weightedAvgAiScore * 0.65) : avgAiScore;
+  const trendWrBonus = hasTrendSample ? clamp(aiDelta * 0.16 - deathsDelta * 0.45 + csDelta * 0.5, -2.4, 2.4) : 0;
+  const aiImpliedWr = 50 + clamp((effectiveAiScore - 52) * 0.24, -6.0, 7.0) + trendWrBonus;
 
   // Compute SoloQ-only Fate check so ARAM/Mayhem cannot distort SoloQ rank projection
   const srWithTeammates = srSample.filter(m => Array.isArray(m.participants) && m.participants.length >= 6);
@@ -686,30 +789,30 @@ export function computeAiRankPrediction({ soloQueue, soloPeak, estimatedMmr, cur
     }
     if (mateCount > 0) {
       const avgMateSolo = mateSum / mateCount;
-      soloFateDrag = Math.max(0, avgAiScore - avgMateSolo);
+      soloFateDrag = Math.max(0, effectiveAiScore - avgMateSolo);
     }
   } else if (teamFateSummary) {
-    soloFateDrag = Math.max(0, (teamFateSummary.myAvgScore || avgAiScore) - (teamFateSummary.teammateAvgScore || avgAiScore));
+    soloFateDrag = Math.max(0, (teamFateSummary.myAvgScore || effectiveAiScore) - (teamFateSummary.teammateAvgScore || effectiveAiScore));
   }
 
   // Only allow minor variance reversion (+0..1.2% WR) if player individually carried (58+ AI-Score) despite bad teammates
-  const fateAdj = (soloFateDrag >= 8 && avgAiScore >= 58 && empiricalWr >= 48)
+  const fateAdj = (soloFateDrag >= 8 && effectiveAiScore >= 58 && empiricalWr >= 48)
     ? Math.min(1.2, (soloFateDrag - 6) * 0.08)
     : 0;
 
-  const rawProjectedWr = empiricalWr * 0.68 + aiImpliedWr * 0.32 + fateAdj;
-  const projectedWr = clamp(Number(rawProjectedWr.toFixed(1)), 40.0, 66.0);
+  const rawProjectedWr = empiricalWr * 0.64 + aiImpliedWr * 0.36 + fateAdj;
+  const projectedWr = clamp(Number(rawProjectedWr.toFixed(1)), 39.0, 67.0);
 
-  // Honest 35-game mathematical Expected Value (EV) without artificial optimistic floors
+  // Honest 35-game mathematical Expected Value (EV) responding dynamically to live improvement/decline
   const expectedWins = 35 * (projectedWr / 100);
   const expectedLosses = 35 - expectedWins;
-  const projectedDelta = clamp(Math.round(expectedWins * gainPerWin - expectedLosses * lossPerLoss), -220, 320);
+  const projectedDelta = clamp(Math.round(expectedWins * gainPerWin - expectedLosses * lossPerLoss), -240, 340);
 
   const predictedTotalLp = Math.max(0, Math.round(currentTotalLp + projectedDelta));
   const confidencePct = clamp(
-    Math.round(52 + Math.min(22, (usedPureSolo ? soloMatches.length : srSample.length * 0.5) * 0.9) + Math.min(14, seasonGames * 0.08)),
+    Math.round(52 + Math.min(22, (usedPureSolo ? soloMatches.length : srSample.length * 0.5) * 0.85) + Math.min(14, seasonGames * 0.08)),
     48,
-    92
+    93
   );
 
   let verdict = 'ESTANCADO';
@@ -734,18 +837,25 @@ export function computeAiRankPrediction({ soloQueue, soloPeak, estimatedMmr, cur
     `Forma ${usedPureSolo ? 'Solo/Duo' : 'SR'} reciente: ${recentSoloWr}% WR (${recentWins}V-${recentWindow.length - recentWins}D en ${recentWindow.length}P) · Temp.: ${seasonWr}% WR (${seasonGames}P).`
   );
 
-  if (avgAiScore >= 64) {
-    reasons.push(`AI-Score medio de ${avgAiScore} (${mvpAceRate}% MVP/ACE, ${avgSoloDeaths} muertes/p): rindes claramente por encima de tu división actual.`);
-  } else if (avgAiScore >= 53) {
+  if (recentStats && baselineStats) {
+    const dirTxt = trendStatus === 'IMPROVING' ? 'Claro progreso reciente' : trendStatus === 'DECLINING' ? 'Bajón de rendimiento reciente' : 'Rendimiento constante';
+    reasons.push(
+      `${dirTxt} (${recentStats.count}P recientes vs ${baselineStats.count}P prev.): AI ${aiDelta >= 0 ? '+' : ''}${aiDelta} (${recentStats.aiScore} vs ${baselineStats.aiScore}), CS/m ${csDelta >= 0 ? '+' : ''}${csDelta}, muertes ${deathsDelta >= 0 ? '+' : ''}${deathsDelta}/p.`
+    );
+  }
+
+  if (weightedAvgAiScore >= 64) {
+    reasons.push(`AI-Score ponderado de ${weightedAvgAiScore} (${mvpAceRate}% MVP/ACE, ${avgSoloDeaths} muertes/p): rindes por encima de tu división actual.`);
+  } else if (weightedAvgAiScore >= 53) {
     const bottleneck = avgSoloDeaths >= 6.5 ? `bajar tus ${avgSoloDeaths} muertes/p` : 'subir a 64+ de AI-Score medio';
-    reasons.push(`AI-Score en SoloQ de ${avgAiScore} (${mvpAceRate}% MVP/ACE): ligero margen positivo, pero necesitas ${bottleneck} para escalar más rápido.`);
+    reasons.push(`AI-Score ponderado de ${weightedAvgAiScore} (${mvpAceRate}% MVP/ACE): margen positivo, pero necesitas ${bottleneck} para escalar más rápido.`);
   } else {
-    reasons.push(`AI-Score en SoloQ de ${avgAiScore} (${avgSoloDeaths} muertes/p): ahora mismo tu impacto medio no supera tu liga actual; toca corregir línea y muertes.`);
+    reasons.push(`AI-Score ponderado de ${weightedAvgAiScore} (${avgSoloDeaths} muertes/p): impacto actual por debajo de tu liga; prioriza supervivencia y farm.`);
   }
 
   const mmrTag = mmrGap >= 20 ? 'por encima' : mmrGap <= -20 ? 'por debajo' : 'alineado con tu rango';
   reasons.push(
-    `MMR ${mmrTag} (~+${gainPerWin}/-${lossPerLoss} LP) → EV matemático a 35 partidas: ${projectedDelta >= 0 ? '+' : ''}${projectedDelta} LP (${projectedWr}% WR est.).`
+    `MMR ${mmrTag} (~+${gainPerWin}/-${lossPerLoss} LP) → EV a 35P: ${projectedDelta >= 0 ? '+' : ''}${projectedDelta} LP (${projectedWr}% WR est.).`
   );
 
   return {
@@ -754,11 +864,39 @@ export function computeAiRankPrediction({ soloQueue, soloPeak, estimatedMmr, cur
     predictedGames: 35,
     confidencePct,
     avgAiScore,
+    weightedAvgAiScore,
     avgSoloDeaths,
     mvpAceRate,
     seasonWr,
     recentSoloWr,
+    weightedRecentWr,
     soloSampleCount: soloMatches.length,
+    sampleSize: srSample.length,
+    latestMatchId: srSample[0]?.id ? String(srSample[0].id) : '',
+    trendStatus,
+    trendLabel,
+    trendColor,
+    momentumScore,
+    trendWindowCount,
+    baselineWindowCount: baselineStats?.count || 0,
+    trendMetrics: (recentStats && baselineStats) ? {
+      recentAvgAi: recentStats.aiScore,
+      baselineAvgAi: baselineStats.aiScore,
+      recentCsPerMin: recentStats.csPerMin,
+      baselineCsPerMin: baselineStats.csPerMin,
+      recentDeaths: recentStats.deaths,
+      baselineDeaths: baselineStats.deaths,
+      recentDmgPerMin: recentStats.damagePerMin,
+      baselineDmgPerMin: baselineStats.damagePerMin,
+      recentWr: recentStats.winRate,
+      baselineWr: baselineStats.winRate,
+      aiDelta,
+      csDelta,
+      deathsDelta,
+      dmgDelta,
+      wrDelta,
+      kdaDelta,
+    } : null,
     gainPerWin,
     lossPerLoss,
     projectedWr,

@@ -1741,6 +1741,25 @@ function applyCachedMatchDetailsSync(matches, gameName, tagLine) {
   return uncached;
 }
 
+function buildAiPredictionForBundle(soloQueueObj, soloPeak, estimatedMmr, recentMatches = [], teamFateSummary = null) {
+  if (!soloQueueObj) return null;
+  const currentTotalLp = tierToTotalLp(soloQueueObj.tier, soloQueueObj.division, soloQueueObj.lp);
+  if (currentTotalLp == null) return null;
+  const predBase = computeAiRankPrediction({
+    soloQueue: soloQueueObj,
+    soloPeak,
+    estimatedMmr,
+    currentTotalLp,
+    recentMatches,
+    teamFateSummary,
+  });
+  return predBase ? {
+    ...predBase,
+    predictedRank: totalLpToTierObj(predBase.predictedTotalLp),
+    currentRank: totalLpToTierObj(currentTotalLp),
+  } : null;
+}
+
 async function warmUncachedMatchDetailsBackground(bundle, uncachedMatches, region, gameName, tagLine, cacheKey) {
   if (!uncachedMatches.length) return;
   try {
@@ -1757,6 +1776,15 @@ async function warmUncachedMatchDetailsBackground(bundle, uncachedMatches, regio
     });
     if (updated) {
       bundle.teamFateSummary = computeTeamFateSummary(bundle.recentMatches);
+      if (bundle.summoner?.soloQueue) {
+        bundle.aiRankPrediction = buildAiPredictionForBundle(
+          bundle.summoner.soloQueue,
+          bundle.summoner.soloPeak,
+          bundle.summoner.estimatedMmr,
+          bundle.recentMatches,
+          bundle.teamFateSummary
+        );
+      }
       setCached(cacheKey, bundle);
       writeBundleToDisk(region, gameName, tagLine, bundle);
     }
@@ -1770,7 +1798,19 @@ export async function getSummonerBundle(gameName = 'MAVA', tagLine = 'NKP', regi
     const memHit = getCached(cacheKey, BUNDLE_TTL_MS);
     if (memHit) return memHit;
     const diskHit = readBundleFromDisk(reg, gameName, tagLine, BUNDLE_TTL_MS);
-    if (diskHit) return setCached(cacheKey, diskHit);
+    if (diskHit) {
+      if (diskHit.summoner?.soloQueue && !diskHit.aiRankPrediction?.trendStatus) {
+        diskHit.teamFateSummary = computeTeamFateSummary(diskHit.recentMatches);
+        diskHit.aiRankPrediction = buildAiPredictionForBundle(
+          diskHit.summoner.soloQueue,
+          diskHit.summoner.soloPeak,
+          diskHit.summoner.estimatedMmr,
+          diskHit.recentMatches,
+          diskHit.teamFateSummary
+        );
+      }
+      return setCached(cacheKey, diskHit);
+    }
   }
 
   const inflightKey = `${cacheKey}:${forceRefresh ? '1' : '0'}`;
@@ -1857,22 +1897,13 @@ export async function getSummonerBundle(gameName = 'MAVA', tagLine = 'NKP', regi
       winRate: Number((((soloRank.win || 0) / Math.max(1, (soloRank.win || 0) + (soloRank.lose || 0))) * 100).toFixed(1))
     } : null;
 
-    const currentTotalLp = soloQueueObj
-      ? tierToTotalLp(soloQueueObj.tier, soloQueueObj.division, soloQueueObj.lp)
-      : null;
-    const predBase = computeAiRankPrediction({
-      soloQueue: soloQueueObj,
-      soloPeak: rankedAnalytics.soloPeak,
-      estimatedMmr: rankedAnalytics.estimatedMmr,
-      currentTotalLp,
-      recentMatches: diagnostics.recentMatches,
-      teamFateSummary,
-    });
-    const aiRankPrediction = predBase ? {
-      ...predBase,
-      predictedRank: totalLpToTierObj(predBase.predictedTotalLp),
-      currentRank: currentTotalLp != null ? totalLpToTierObj(currentTotalLp) : null,
-    } : null;
+    const aiRankPrediction = buildAiPredictionForBundle(
+      soloQueueObj,
+      rankedAnalytics.soloPeak,
+      rankedAnalytics.estimatedMmr,
+      diagnostics.recentMatches,
+      teamFateSummary
+    );
 
     const bundle = {
       bundleSchemaVer: 6,
@@ -1946,12 +1977,36 @@ export async function loadMoreSummonerMatches({ region = 'euw', summonerId, riot
     if (norm) matches.push(norm);
   }
   const [gn, tl] = String(riotId || 'MAVA#NKP').split('#');
-  if (gn && tl && matches.length) {
-    mergeAndPersistSummonerHistory(region, gn, tl, matches);
+  const reg = String(region || 'euw').toLowerCase();
+  let updatedPrediction = null;
+  let updatedFate = null;
+  if (gn && tl) {
+    const fullHistory = mergeAndPersistSummonerHistory(reg, gn, tl, matches);
+    const cacheKey = `summoner:v6:${reg}:${gn.toLowerCase()}#${tl.toLowerCase()}`;
+    const existingBundle = getCached(cacheKey, 86_400_000) || readBundleFromDisk(reg, gn, tl, 86_400_000);
+    if (existingBundle) {
+      existingBundle.recentMatches = fullHistory;
+      updatedFate = computeTeamFateSummary(fullHistory);
+      existingBundle.teamFateSummary = updatedFate;
+      if (existingBundle.summoner?.soloQueue) {
+        updatedPrediction = buildAiPredictionForBundle(
+          existingBundle.summoner.soloQueue,
+          existingBundle.summoner.soloPeak,
+          existingBundle.summoner.estimatedMmr,
+          fullHistory,
+          updatedFate
+        );
+        existingBundle.aiRankPrediction = updatedPrediction;
+      }
+      setCached(cacheKey, existingBundle);
+      writeBundleToDisk(reg, gn, tl, existingBundle);
+    }
   }
   return {
     matches,
     nextCursor: page?.meta?.last_game_created_at || null,
+    aiRankPrediction: updatedPrediction,
+    teamFateSummary: updatedFate,
   };
 }
 
