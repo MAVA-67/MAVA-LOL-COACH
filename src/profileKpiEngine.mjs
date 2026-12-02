@@ -482,64 +482,48 @@ export function computeCarryScore0To100(stats = {}, context = {}) {
   };
 }
 
-export function classifyTeamFate({ teammateAvgScore = 50, teamKillRatio = 0.5, win = false } = {}) {
-  let score = Number(teammateAvgScore || 0);
-  if (score <= 0) {
-    score = teamKillRatio > 0 ? Math.round(teamKillRatio * 100) : (win ? 58 : 41);
-  }
-  if (score >= 66) {
-    return {
-      key: 'sun',
-      icon: 'sun',
-      weatherLabel: 'Sol brillante',
-      fateTag: 'Fate Radiante',
-      teamLabel: 'Equipo muy bueno',
-      label: 'Equipo muy bueno',
-      tone: 'sun',
-      color: '#fbbf24',
-      teammateAvgScore: Math.round(score),
-    };
-  }
-  if (score >= 55) {
-    return {
-      key: 'partly_sunny',
-      icon: 'partly_sunny',
-      weatherLabel: 'Nublado con sol',
-      fateTag: 'Fate Sólido',
-      teamLabel: 'Equipo bueno',
-      label: 'Equipo bueno',
-      tone: 'good',
-      color: '#34d399',
-      teammateAvgScore: Math.round(score),
-    };
-  }
-  if (score >= 45) {
-    return {
-      key: 'cloudy',
-      icon: 'cloudy',
-      weatherLabel: 'Nublado',
-      fateTag: 'Fate Equilibrado',
-      teamLabel: 'Equipo equilibrado',
-      label: 'Equipo equilibrado',
-      tone: 'mid',
-      color: '#cbd5e1',
-      teammateAvgScore: Math.round(score),
-    };
-  }
-  if (score >= 35) {
-    return {
-      key: 'rain',
-      icon: 'rain',
-      weatherLabel: 'Lluvia',
-      fateTag: 'Fate Malo',
-      teamLabel: 'Equipo malo',
-      label: 'Equipo malo',
-      tone: 'bad',
-      color: '#fb7185',
-      teammateAvgScore: Math.round(score),
-    };
-  }
-  return {
+const TEAM_FATE_TIERS = {
+  sun: {
+    key: 'sun',
+    icon: 'sun',
+    weatherLabel: 'Sol brillante',
+    fateTag: 'Fate Radiante',
+    teamLabel: 'Equipo muy bueno',
+    label: 'Equipo muy bueno',
+    tone: 'sun',
+    color: '#fbbf24',
+  },
+  partly_sunny: {
+    key: 'partly_sunny',
+    icon: 'partly_sunny',
+    weatherLabel: 'Nublado con sol',
+    fateTag: 'Fate Sólido',
+    teamLabel: 'Equipo bueno',
+    label: 'Equipo bueno',
+    tone: 'good',
+    color: '#34d399',
+  },
+  cloudy: {
+    key: 'cloudy',
+    icon: 'cloudy',
+    weatherLabel: 'Nublado',
+    fateTag: 'Fate Equilibrado',
+    teamLabel: 'Equipo equilibrado',
+    label: 'Equipo equilibrado',
+    tone: 'mid',
+    color: '#cbd5e1',
+  },
+  rain: {
+    key: 'rain',
+    icon: 'rain',
+    weatherLabel: 'Lluvia',
+    fateTag: 'Fate Malo',
+    teamLabel: 'Equipo malo',
+    label: 'Equipo malo',
+    tone: 'bad',
+    color: '#fb7185',
+  },
+  storm: {
     key: 'storm',
     icon: 'storm',
     weatherLabel: 'Tormenta',
@@ -548,25 +532,119 @@ export function classifyTeamFate({ teammateAvgScore = 50, teamKillRatio = 0.5, w
     label: 'Equipo muy malo',
     tone: 'storm',
     color: '#ef4444',
-    teammateAvgScore: Math.round(score),
+  },
+};
+
+const FATE_RAW_MEAN = 63.5;
+
+function fateKeyFromScore(score, cutoffs = {}) {
+  const { sun = 63, good = 54, rain = 46, storm = 37 } = cutoffs;
+  if (score >= sun) return 'sun';
+  if (score >= good) return 'partly_sunny';
+  if (score >= rain) return 'cloudy';
+  if (score >= storm) return 'rain';
+  return 'storm';
+}
+
+function buildTeamFatePayload(key, { fateScore = 50, teammateAvgScore = 50, enemyAvgScore = null } = {}) {
+  const tier = TEAM_FATE_TIERS[key] || TEAM_FATE_TIERS.cloudy;
+  return {
+    ...tier,
+    fateScore: Math.round(clamp(fateScore, 0, 100)),
+    teammateAvgScore: Math.round(Number(teammateAvgScore || 50)),
+    enemyAvgScore: enemyAvgScore != null && Number.isFinite(Number(enemyAvgScore)) ? Math.round(Number(enemyAvgScore)) : null,
+    calibrationVer: 2,
   };
+}
+
+/**
+ * Calibrated Team Fate classifier centered at 50 (= balanced teammate vs enemy performance).
+ * Uses teammate vs enemy Carry Score delta when both sides are present and anchors raw scores
+ * against empirical global mean (~63.5) instead of an uncalibrated 50 baseline.
+ */
+export function classifyTeamFate({ teammateAvgScore = 0, enemyAvgScore = null, teamKillRatio = 0.5, win = false } = {}) {
+  const mate = Number(teammateAvgScore || 0);
+  const hasMate = Number.isFinite(mate) && mate > 0;
+  const enemy = Number(enemyAvgScore);
+  const hasEnemy = enemyAvgScore != null && Number.isFinite(enemy) && enemy > 0;
+  const kr = Number(teamKillRatio);
+
+  let fateScore = 50;
+  if (hasMate && hasEnemy) {
+    const diff = mate - enemy;
+    const baselineEdge = mate - FATE_RAW_MEAN;
+    fateScore = Math.round(clamp(50 + diff * 0.32 + baselineEdge * 0.32, 0, 100));
+  } else if (hasMate) {
+    const killNudge = kr > 0 ? (kr - 0.5) * 14 : 0;
+    fateScore = Math.round(clamp(50 + (mate - FATE_RAW_MEAN) * 0.65 + killNudge * 0.35, 0, 100));
+  } else {
+    fateScore = kr > 0 ? Math.round(clamp(50 + (kr - 0.5) * 44, 15, 85)) : (win ? 57 : 43);
+  }
+
+  return buildTeamFatePayload(fateKeyFromScore(fateScore), {
+    fateScore,
+    teammateAvgScore: hasMate ? mate : (win ? 66 : 52),
+    enemyAvgScore: hasEnemy ? enemy : null,
+  });
 }
 
 export function classifyTeamQuality(opts = {}) {
   return classifyTeamFate(opts);
 }
 
+/** Recomputes calibrated Fate directly from match participants (allies vs enemies) when available. */
+export function computeMatchTeamFate(m) {
+  if (!m) return classifyTeamFate();
+  const parts = Array.isArray(m.participants) ? m.participants : [];
+  const me = parts.find(p => p?.isTarget);
+  if (me && parts.length >= 2) {
+    const myKey = me.teamKey ?? me.teamId;
+    const sameTeam = p => (me.teamKey != null ? p.teamKey === myKey : p.teamId === myKey);
+    const mates = parts.filter(p => p && p !== me && !p.isTarget && sameTeam(p));
+    const enemies = parts.filter(p => p && !sameTeam(p));
+    const teammateAvgScore = mates.length
+      ? mates.reduce((s, t) => s + num(t.carryScore, 50), 0) / mates.length
+      : 0;
+    const enemyAvgScore = enemies.length
+      ? enemies.reduce((s, e) => s + num(e.carryScore, 50), 0) / enemies.length
+      : null;
+
+    let myK = num(m.objectives?.myKills, 0);
+    let enK = num(m.objectives?.enemyKills, 0);
+    if (myK + enK <= 0) {
+      myK = parts.filter(sameTeam).reduce((s, p) => s + num(p.kills, 0), 0);
+      enK = enemies.reduce((s, p) => s + num(p.kills, 0), 0);
+    }
+    const teamKillRatio = (myK + enK) > 0 ? myK / (myK + enK) : 0.5;
+    return classifyTeamFate({
+      teammateAvgScore,
+      enemyAvgScore,
+      teamKillRatio,
+      win: Boolean(m.win ?? m.isWin),
+    });
+  }
+
+  const existing = m.teamFate || m.teamQuality;
+  if (existing?.calibrationVer === 2) return existing;
+  return classifyTeamFate({
+    teammateAvgScore: num(existing?.teammateAvgScore, 0),
+    enemyAvgScore: existing?.enemyAvgScore ?? null,
+    win: Boolean(m.win ?? m.isWin),
+  });
+}
+
 export function computeTeamFateSummary(matches = []) {
-  const valid = (matches || []).filter(m =>
-    !isExcludedCustomOrPracticeMatch(m) && m.queueKey !== 'arena'
-  );
+  const valid = (matches || []).filter(m => !isExcludedCustomOrPracticeMatch(m));
   const counts = { sun: 0, partly_sunny: 0, cloudy: 0, rain: 0, storm: 0 };
   if (!valid.length) {
-    const base = classifyTeamFate({ teammateAvgScore: 50 });
+    const base = buildTeamFatePayload('cloudy', { fateScore: 50, teammateAvgScore: 50, enemyAvgScore: null });
     return {
+      calibrationVer: 2,
       games: 0,
       myAvgScore: 0,
       teammateAvgScore: 50,
+      enemyAvgScore: null,
+      deltaVsEnemy: null,
       deltaVsTeam: 0,
       unluckyAceLosses: 0,
       counts,
@@ -577,44 +655,94 @@ export function computeTeamFateSummary(matches = []) {
 
   let mySum = 0;
   let mateSum = 0;
+  let enemySum = 0;
+  let enemyGames = 0;
+  let fateSum = 0;
+  let wFateSum = 0;
+  let wTot = 0;
   let unluckyAceLosses = 0;
 
-  for (const m of valid) {
+  valid.forEach((m, idx) => {
     const myS = num(m.carryScore, 50);
-    const fate = m.teamFate || m.teamQuality || classifyTeamFate({ teammateAvgScore: 50, win: m.win });
-    const mateS = num(fate.teammateAvgScore, m.win ? 58 : 40);
+    const fate = computeMatchTeamFate(m);
+    if (m.teamFate?.calibrationVer !== 2) {
+      m.teamFate = fate;
+      m.teamQuality = fate;
+    }
+    const mateS = num(fate.teammateAvgScore, m.win ? 66 : 52);
+    const fateScore = num(fate.fateScore, 50);
     const k = counts[fate.key] !== undefined ? fate.key : 'cloudy';
     counts[k] += 1;
     mySum += myS;
     mateSum += mateS;
-    if (!(m.win ?? m.isWin) && (m.rankBadge === 'ACE' || myS >= 68) && mateS < 45) {
+    if (fate.enemyAvgScore != null) {
+      enemySum += fate.enemyAvgScore;
+      enemyGames += 1;
+    }
+    const recencyW = idx < 10 ? 1.45 : idx < 25 ? 1.15 : 0.85;
+    fateSum += fateScore;
+    wFateSum += fateScore * recencyW;
+    wTot += recencyW;
+
+    if (!(m.win ?? m.isWin) && (m.rankBadge === 'ACE' || myS >= 68) && fateScore < 46) {
       unluckyAceLosses += 1;
     }
-  }
+  });
 
   const games = valid.length;
   const myAvgScore = Math.round(mySum / games);
   const teammateAvgScore = Math.round(mateSum / games);
+  const enemyAvgScore = enemyGames > 0 ? Math.round(enemySum / enemyGames) : null;
+  const deltaVsEnemy = enemyAvgScore != null ? teammateAvgScore - enemyAvgScore : null;
   const deltaVsTeam = myAvgScore - teammateAvgScore;
-  const overallFate = classifyTeamFate({ teammateAvgScore });
+
+  const avgFateScore = fateSum / games;
+  const effFateScore = games <= 5 ? avgFateScore : (avgFateScore * 0.65 + (wFateSum / Math.max(1, wTot)) * 0.35);
+  const spreadScale = games <= 1 ? 1.0 : clamp(1.75 / Math.sqrt(games), 0.32, 1.0);
+  let overallKey = fateKeyFromScore(effFateScore, {
+    sun: 50 + 13 * spreadScale,
+    good: 50 + 4 * spreadScale,
+    rain: 50 - 4 * spreadScale,
+    storm: 50 - 13 * spreadScale,
+  });
+
+  // Align extreme modal tails (e.g. >= 42% Fate Radiante/Tormenta with aligned net edge)
+  if (counts.sun / games >= 0.42 && counts.sun > (counts.rain + counts.storm) && effFateScore >= 54.5) {
+    overallKey = 'sun';
+  } else if (counts.storm / games >= 0.42 && counts.storm > (counts.sun + counts.partly_sunny) && effFateScore <= 45.5) {
+    overallKey = 'storm';
+  }
+
+  const overallFate = buildTeamFatePayload(overallKey, {
+    fateScore: effFateScore,
+    teammateAvgScore,
+    enemyAvgScore,
+  });
+
+  const enemyCompareTxt = enemyAvgScore != null
+    ? `Aliados ${teammateAvgScore} vs Rivales ${enemyAvgScore} (${deltaVsEnemy >= 0 ? `+${deltaVsEnemy}` : deltaVsEnemy})`
+    : `Aliados ${teammateAvgScore} de media`;
 
   let summaryText = '';
   if (overallFate.key === 'storm' || overallFate.key === 'rain') {
-    summaryText = deltaVsTeam >= 8
-      ? `Mala racha de equipos (${overallFate.weatherLabel}): rindes +${deltaVsTeam} pts por encima de tus compañeros.`
-      : `Equipos por debajo de la media (${overallFate.weatherLabel}); mantén consistencia para revertir la varianza.`;
+    summaryText = deltaVsTeam >= 6
+      ? `Mala racha de equipos (${overallFate.weatherLabel}): ${enemyCompareTxt} · rindes +${deltaVsTeam} pts sobre tus aliados.`
+      : `Equipos por debajo del rival (${overallFate.weatherLabel}): ${enemyCompareTxt}.`;
   } else if (overallFate.key === 'cloudy') {
     summaryText = deltaVsTeam >= 6
-      ? `Equipos equilibrados (${overallFate.weatherLabel}): marcas la diferencia con +${deltaVsTeam} pts sobre tu equipo.`
-      : `Emparejamientos equilibrados (${overallFate.weatherLabel}) en tus últimas ${games} partidas.`;
+      ? `Emparejamientos parejos (${overallFate.weatherLabel}): ${enemyCompareTxt} · +${deltaVsTeam} pts sobre tu equipo.`
+      : `Emparejamientos equilibrados (${overallFate.weatherLabel}): ${enemyCompareTxt} en ${games} partidas.`;
   } else {
-    summaryText = `Buena sinergia de equipos (${overallFate.weatherLabel}): compañeros con ${teammateAvgScore} de media.`;
+    summaryText = `Buena suerte de equipos (${overallFate.weatherLabel}): ${enemyCompareTxt} en ${games} partidas.`;
   }
 
   return {
+    calibrationVer: 2,
     games,
     myAvgScore,
     teammateAvgScore,
+    enemyAvgScore,
+    deltaVsEnemy,
     deltaVsTeam,
     unluckyAceLosses,
     counts,

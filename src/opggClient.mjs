@@ -20,6 +20,7 @@ import {
   classifyTeamQuality,
   computeAiRankPrediction,
   computeCarryScore0To100,
+  computeMatchTeamFate,
   computeTeamFateSummary,
   isExcludedCustomOrPracticeMatch,
   normalizeRoleCode,
@@ -899,9 +900,8 @@ function buildHighEloDiagnostics(summoner, matches, catalog, mayhemItemsById = {
       const rank = st.op_score_rank || (isWin ? 3 : 6);
       const rankBadge = rank === 1 ? (isWin ? 'MVP' : 'ACE') : ordinalRank(rank);
       const teamKillRatio = myTeamKills / Math.max(1, myTeamKills + enemyTeamKills);
-      const teamQuality = classifyTeamQuality({
+      const teamQuality = classifyTeamFate({
         teamKillRatio,
-        teammateAvgScore: teamKillRatio >= 0.54 ? 64 : teamKillRatio >= 0.45 ? 49 : 36,
         win: isWin,
       });
 
@@ -953,6 +953,7 @@ function buildHighEloDiagnostics(summoner, matches, catalog, mayhemItemsById = {
         scoreBreakdown: cScore.scoreBreakdown,
         rank,
         rankBadge,
+        teamFate: teamQuality,
         teamQuality,
         directOpponent: null,
         timeline: (st.op_score_timeline || []).map(pt => ({
@@ -1893,13 +1894,17 @@ function normalizeOpggWebFullGame(g, targetRiotId, targetPuuid, catalog, mayhemI
   const teammates = orderedParticipants.filter(p => p.teamKey === me.teamKey && p !== me);
   const teammateAvgScore = teammates.length
     ? teammates.reduce((acc, t) => acc + (t.carryScore || 50), 0) / teammates.length
-    : (me.win ? 58 : 40);
+    : 0;
+  const enemyAvgScore = enemies.length
+    ? enemies.reduce((acc, e) => acc + (e.carryScore || 50), 0) / enemies.length
+    : null;
   const myTeamStat = rawTeams.find(t => t.key === me.teamKey)?.game_stat || {};
   const enemyTeamStat = rawTeams.find(t => t.key !== me.teamKey)?.game_stat || {};
   const myTeamKills = Math.max(1, myTeamStat.champion_kill || 1);
   const enemyTeamKills = Math.max(1, enemyTeamStat.champion_kill || 1);
   const teamFate = classifyTeamFate({
     teammateAvgScore,
+    enemyAvgScore,
     teamKillRatio: myTeamKills / Math.max(1, myTeamKills + enemyTeamKills),
     win: me.win,
   });
@@ -2023,7 +2028,18 @@ function applyDetailToMatch(m, detail, gameName, tagLine) {
   const teammates = detail.participants.filter(p => p.teamKey === me.teamKey && p !== me);
   if (teammates.length) {
     const avgMate = teammates.reduce((s, t) => s + (t.carryScore || 50), 0) / teammates.length;
-    const fate = classifyTeamFate({ teammateAvgScore: avgMate, win: m.win });
+    const avgEnemy = enemies.length
+      ? enemies.reduce((s, e) => s + (e.carryScore || 50), 0) / enemies.length
+      : null;
+    const myK = detail.participants.filter(p => p.teamKey === me.teamKey).reduce((s, p) => s + (p.kills || 0), 0);
+    const enK = enemies.reduce((s, p) => s + (p.kills || 0), 0);
+    const kr = (myK + enK) > 0 ? myK / (myK + enK) : 0.5;
+    const fate = classifyTeamFate({
+      teammateAvgScore: avgMate,
+      enemyAvgScore: avgEnemy,
+      teamKillRatio: kr,
+      win: m.win,
+    });
     m.teamFate = fate;
     m.teamQuality = fate;
   }
@@ -2236,11 +2252,19 @@ export async function getSummonerBundle(gameName = 'MAVA', tagLine = 'NKP', regi
   const cacheKey = `summoner:v6:${reg}:${gameName.toLowerCase()}#${tagLine.toLowerCase()}`;
   if (!forceRefresh) {
     const memHit = getCached(cacheKey, BUNDLE_TTL_MS);
-    if (memHit && memHit.aiRankPrediction?.predictionVersion === 5 && memHit.summoner?.soloTimelineVersion === 4 && memHit.summoner?.creatorVersion === 3 && memHit.summoner?.tierCutoffs) return memHit;
+    if (
+      memHit &&
+      memHit.aiRankPrediction?.predictionVersion === 5 &&
+      memHit.summoner?.soloTimelineVersion === 4 &&
+      memHit.summoner?.creatorVersion === 3 &&
+      memHit.summoner?.tierCutoffs &&
+      Number(memHit.teamFateSummary?.calibrationVer || 0) >= 2
+    ) return memHit;
     const diskHit = memHit || readBundleFromDisk(reg, gameName, tagLine, BUNDLE_TTL_MS);
     if (diskHit) {
       const needsTimelineUpgrade = (diskHit.summoner?.summonerId && Number(diskHit.summoner?.soloTimelineVersion || 0) < 4) || !diskHit.summoner?.tierCutoffs;
       const needsCreatorUpgrade = Number(diskHit.summoner?.creatorVersion || 0) < 3;
+      const needsFateUpgrade = Number(diskHit.teamFateSummary?.calibrationVer || 0) < 2;
       const tierCutoffs = (needsTimelineUpgrade || Number(diskHit.aiRankPrediction?.predictionVersion || 0) < 5)
         ? await getRegionTierCutoffs(reg)
         : (diskHit.summoner?.tierCutoffs || null);
@@ -2277,20 +2301,25 @@ export async function getSummonerBundle(gameName = 'MAVA', tagLine = 'NKP', regi
           }
         } catch { /* fallback cleanly */ }
       }
-      if (diskHit.summoner?.soloQueue && (needsTimelineUpgrade || Number(diskHit.aiRankPrediction?.predictionVersion || 0) < 5)) {
+      if (needsFateUpgrade || needsTimelineUpgrade || Number(diskHit.aiRankPrediction?.predictionVersion || 0) < 5) {
         diskHit.teamFateSummary = computeTeamFateSummary(diskHit.recentMatches);
-        diskHit.aiRankPrediction = buildAiPredictionForBundle(
-          diskHit.summoner.soloQueue,
-          diskHit.summoner.soloPeak,
-          diskHit.summoner.estimatedMmr,
-          diskHit.recentMatches,
-          diskHit.teamFateSummary,
-          diskHit.summoner.lpHistory || diskHit.summoner.lpSeries || [],
-          tierCutoffs
-        );
+        if (diskHit.summoner?.soloQueue) {
+          diskHit.aiRankPrediction = buildAiPredictionForBundle(
+            diskHit.summoner.soloQueue,
+            diskHit.summoner.soloPeak,
+            diskHit.summoner.estimatedMmr,
+            diskHit.recentMatches,
+            diskHit.teamFateSummary,
+            diskHit.summoner.lpHistory || diskHit.summoner.lpSeries || [],
+            tierCutoffs
+          );
+        }
       }
       if (needsCreatorUpgrade) {
         await enrichBundleCreatorsAndVods(diskHit, reg).catch(() => {});
+      }
+      if (needsFateUpgrade || needsTimelineUpgrade || needsCreatorUpgrade) {
+        writeBundleToDisk(reg, diskHit.summoner?.gameName || gameName, diskHit.summoner?.tagLine || tagLine, diskHit);
       }
       return setCached(cacheKey, diskHit);
     }

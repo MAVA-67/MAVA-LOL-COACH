@@ -1349,14 +1349,19 @@ function normalizeLcuGameRecord(game, targetPuuid, catalog, mayhemItemsById = {}
     }
   }
 
-  // Teammates average carryScore for Team Quality pill
+  // Teammates vs enemies average carryScore for Team Fate pill
   const teammates = scoredParticipants.filter((p) => p.teamId === myTeamId && !p.isTarget);
+  const enemiesForFate = scoredParticipants.filter((p) => p.teamId !== myTeamId);
   const teammateAvgScore = teammates.length
     ? teammates.reduce((acc, t) => acc + t.carryScore, 0) / teammates.length
-    : (win ? 62 : 41);
-  const teamQuality = classifyTeamQuality({
+    : 0;
+  const enemyAvgScore = enemiesForFate.length
+    ? enemiesForFate.reduce((acc, e) => acc + e.carryScore, 0) / enemiesForFate.length
+    : null;
+  const teamQuality = classifyTeamFate({
     teamKillRatio: teamTotalKills / Math.max(1, teamTotalKills + enemyTeamKills),
     teammateAvgScore,
+    enemyAvgScore,
     win,
   });
 
@@ -1412,6 +1417,7 @@ function normalizeLcuGameRecord(game, targetPuuid, catalog, mayhemItemsById = {}
     scoreBreakdown: targetScored.scoreBreakdown,
     rank: targetScored.rank || (win ? 2 : 5),
     rankBadge: parts.length > 1 ? targetScored.rankBadge : (targetScored.carryScore >= 85 ? (win ? 'MVP' : 'ACE') : ordinalRank(win ? 3 : 6)),
+    teamFate: teamQuality,
     teamQuality,
     directOpponent,
     items: targetScored.items,
