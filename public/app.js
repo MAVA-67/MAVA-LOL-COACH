@@ -690,7 +690,7 @@ function renderCreatorHubView(root) {
 
         <div class="creator-hub-stats-box mono">
           <div class="creator-hub-stat-cell">
-            <div style="font-size:0.6rem; color:var(--text-dim);">CUENTAS</div>
+            <div style="font-size:0.6rem; color:var(--text-dim);">CUENTAS ACTIVAS</div>
             <div style="font-size:1.05rem; font-weight:900; color:#fff; margin-top:2px;">${accounts.length}</div>
             <div style="font-size:0.6rem; color:var(--text-muted);">${esc(serversList)}</div>
           </div>
@@ -728,7 +728,7 @@ function renderCreatorHubView(root) {
       ` : ''}
 
       <div class="mono" style="font-size:0.72rem; font-weight:800; color:var(--text-muted); margin-bottom:10px; letter-spacing:0.06em;">
-        CUENTAS VINCULADAS EN SOLOQ (${accounts.length}) · CLIC PARA ABRIR PERFIL Y VODS
+        CUENTAS PRINCIPALES EN USO (${accounts.length})${c.archivedAccountsCount ? ` · <span style="color:var(--text-dim); font-weight:600;">${c.archivedAccountsCount} antiguas/inactivas ocultas</span>` : ''} · CLIC PARA ABRIR PERFIL Y VODS
       </div>
 
       <div class="creator-acc-grid">
@@ -742,7 +742,7 @@ function renderCreatorHubView(root) {
                     <strong class="${nameCls}" style="font-size:0.86rem;">${esc(acc.gameName)}</strong>
                     <span class="mono" style="font-size:0.72rem; color:var(--text-muted);">#${esc(acc.tagLine)}</span>
                   </div>
-                  <div style="font-size:0.65rem; color:var(--text-dim);">${acc.lastActiveAt ? `Última act. ${formatRelTimeEs(acc.lastActiveAt)}` : 'Cuenta verificada'}</div>
+                  <div style="font-size:0.65rem; color:var(--text-dim);">${acc.live ? '<span style="color:#34d399; font-weight:800;">● EN PARTIDA AHORA</span>' : (acc.lastPlayedAt ? `Jugó ${formatRelTimeEs(acc.lastPlayedAt)}` : ((acc.wins + acc.losses) > 0 ? 'SoloQ activa' : 'Cuenta verificada'))}</div>
                 </div>
               </div>
               <span class="dpm-ac-reg-pill mono">${esc(acc.server || 'EUW')}</span>
@@ -3393,7 +3393,7 @@ function bindGlobalEvents() {
                 <span class="dpm-ac-gamename ${creatorTextCls(st)}">${esc(st.name)}</span>
                 <span class="creator-pill ${creatorPillCls(st)}" style="font-size:0.6rem;">${st.isPro ? '🏆' : '📺'} ${esc(st.roleBadge)}</span>
               </div>
-              <span class="dpm-ac-tag mono">${esc(teamMeta)} · ${st.accountsCount || 1} cuentas${st.twitch ? ` · twitch.tv/${esc(st.twitch)}` : ''}</span>
+              <span class="dpm-ac-tag mono">${esc(teamMeta)} · ${st.accountsCount ? (st.accountsCount === 1 ? '1 cuenta activa' : `${st.accountsCount} cuentas activas`) : 'Ver cuentas activas'}${st.twitch ? ` · twitch.tv/${esc(st.twitch)}` : ''}</span>
             </div>
           </div>
           <div class="dpm-ac-right mono" style="color:${st.isPro ? '#fbbf24' : '#c084fc'};">
