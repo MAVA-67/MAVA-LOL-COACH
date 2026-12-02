@@ -4,14 +4,35 @@ import path from 'node:path';
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache');
 const INDEX_CACHE_FILE = path.join(CACHE_DIR, 'pro-streamer-index-v2.json');
-const INDEX_SCHEMA_VER = 3;
+const INDEX_SCHEMA_VER = 4;
 const MAX_ACTIVE_ACCOUNTS = 6;
-const ACTIVE_RECENCY_DAYS = 30;
+const ACTIVE_RECENCY_DAYS = 35;
 const TEAM_HIST_CACHE_FILE = path.join(CACHE_DIR, 'pro-team-history.json');
+const TTP_PLAYERS_CACHE_FILE = path.join(CACHE_DIR, 'ttp-players-v1.json');
 const TWITCH_GQL_URL = 'https://gql.twitch.tv/gql';
 const TWITCH_PUBLIC_CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
 const DEEPLOL_API = 'https://b2c-api-cdn.deeplol.gg';
 const LIQUIPEDIA_API = 'https://liquipedia.net/leagueoflegends/api.php';
+const TTP_BASE_URL = 'https://www.trackingthepros.com';
+
+const OPGG_REGION_MAP = {
+  euw: 'euw', euw1: 'euw',
+  eune: 'eune', eun1: 'eune',
+  na: 'na', na1: 'na',
+  kr: 'kr',
+  br: 'br', br1: 'br',
+  lan: 'lan', la1: 'lan',
+  las: 'las', la2: 'las',
+  jp: 'jp', jp1: 'jp',
+  oce: 'oce', oc1: 'oce',
+  tr: 'tr', tr1: 'tr',
+  ru: 'ru',
+  tw: 'tw', tw2: 'tw',
+  vn: 'vn', vn2: 'vn',
+  sg: 'sg', sg2: 'sg',
+  ph: 'ph', ph2: 'ph',
+  th: 'th', th2: 'th'
+};
 
 const PLATFORM_BY_REGION = {
   euw: 'EUW1', euw1: 'EUW1',
@@ -339,43 +360,84 @@ function accountRecencyMs(acc) {
 }
 
 function selectActivePrincipalAccounts(accounts = [], { maxActive = MAX_ACTIVE_ACCOUNTS } = {}) {
-  const clean = (accounts || []).filter(a => a?.riotId && !isUuidDummyAccount(a));
+  const clean = (accounts || []).filter(a => a?.riotId && !isUuidDummyAccount(a) && !a.deleted);
   if (!clean.length) return { activeAccounts: [], archivedCount: 0 };
 
   const nowMs = Date.now();
   const activeWindowMs = ACTIVE_RECENCY_DAYS * 86_400_000;
-  const staleCutoffMs = 35 * 86_400_000;
+  const homeMainWindowMs = 100 * 86_400_000;
 
   const ranked = clean.filter(a => a.tier && a.tier !== 'UNRANKED');
   let pool = ranked.length ? ranked : clean;
 
-  // If we have any verified active DeepLoL / live accounts played within 30 days, prune stale & decayed alts
-  const recentConfirmed = pool.filter(a => a.live || (a.inDeepLol && accountRecencyMs(a) > 0 && (nowMs - accountRecencyMs(a)) <= activeWindowMs));
+  const isRecentActive = a => {
+    if (a.live) return true;
+    const rMs = accountRecencyMs(a);
+    return rMs > 0 && (nowMs - rMs) <= activeWindowMs;
+  };
+
+  // Drop explicitly inactive TrackingThePros entries unless OPGG/DeepLoL saw a match within 35d
+  const ttpPruned = pool.filter(a => !a.ttpInactive || isRecentActive(a));
+  if (ttpPruned.length) pool = ttpPruned;
+
+  // Keep ALL currently active accounts across ANY server (EUW, NA, KR, EUNE, etc.)
+  const recentConfirmed = pool.filter(isRecentActive);
   const hasStrongMain = pool.some(a => ((a.wins || 0) + (a.losses || 0)) >= 120 && (a.score || 0) >= 3900);
 
   if (recentConfirmed.length > 0) {
-    pool = pool.filter(a => {
-      if (a.live) return true;
+    const activeRegions = new Set(recentConfirmed.map(a => String(a.server || a.regionCode || 'EUW').toUpperCase()));
+    const kept = [...recentConfirmed];
+    const keptKeys = new Set(kept.map(a => `${compactRiotIdKey(a.riotId)}:${String(a.server || a.regionCode || 'EUW').toUpperCase()}`));
+
+    // When grinding away (e.g. NA/KR bootcamp), retain 1 primary high-volume account per absent home server (if <= 100d or high-LP Apex main)
+    const absentCandidates = new Map();
+    for (const a of pool) {
+      const srv = String(a.server || a.regionCode || 'EUW').toUpperCase();
+      if (activeRegions.has(srv)) continue;
+      const k = `${compactRiotIdKey(a.riotId)}:${srv}`;
+      if (keptKeys.has(k)) continue;
+      const games = (a.wins || 0) + (a.losses || 0);
       const rMs = accountRecencyMs(a);
-      if (a.inDeepLol) {
-        if (rMs > 0 && (nowMs - rMs) > staleCutoffMs) return false;
-        return rMs > 0;
+      const isDecayed75 = a.tier === 'DIAMOND' && Number(a.lp) === 75;
+      const validHomeMain = (games >= 200 && (rMs === 0 || (nowMs - rMs) <= homeMainWindowMs))
+        || (a.inDeepLol && rMs > 0 && (nowMs - rMs) <= homeMainWindowMs && !a.ttpInactive && games >= 50)
+        || ((a.score || 0) >= 4200 && games >= 150 && !isDecayed75);
+      if (!validHomeMain) continue;
+      const prevBest = absentCandidates.get(srv);
+      const weight = games + (a.score || 0) * 0.5 + (rMs > 0 ? 1000 : 0);
+      if (!prevBest || weight > prevBest.weight) {
+        absentCandidates.set(srv, { acc: a, weight });
       }
-      // Keep non-DeepLoL accounts ONLY if high-volume Apex main and not a decayed Diamond 75 LP alt
+    }
+    for (const { acc } of absentCandidates.values()) {
+      const srv = String(acc.server || acc.regionCode || 'EUW').toUpperCase();
+      kept.push(acc);
+      keptKeys.add(`${compactRiotIdKey(acc.riotId)}:${srv}`);
+    }
+
+    // Also include high-volume non-decayed Apex mains if under limit & played within 100d
+    for (const a of pool) {
+      if (kept.length >= maxActive) break;
+      const srv = String(a.server || a.regionCode || 'EUW').toUpperCase();
+      const k = `${compactRiotIdKey(a.riotId)}:${srv}`;
+      if (keptKeys.has(k)) continue;
       const games = (a.wins || 0) + (a.losses || 0);
       const isDecayed75 = a.tier === 'DIAMOND' && Number(a.lp) === 75;
-      if (isDecayed75) return false;
-      return (a.score || 0) >= 4200 && games >= 200;
-    });
-    if (!pool.length) pool = recentConfirmed;
+      const rMs = accountRecencyMs(a);
+      if (!isDecayed75 && (a.score || 0) >= 4200 && games >= 200 && (rMs === 0 || (nowMs - rMs) <= homeMainWindowMs)) {
+        kept.push(a);
+        keptKeys.add(k);
+      }
+    }
+    pool = kept;
   } else if (hasStrongMain) {
-    // Offseason / LOLPROS-only: prune decayed Diamond 75 LP alts & zero-game alts when active Master+ mains exist
+    // Offseason / older activity: prune decayed Diamond 75 LP alts & zero-game alts when active Master+ mains exist
     const nonDecayed = pool.filter(a => !(a.tier === 'DIAMOND' && Number(a.lp) === 75 && (!a.inDeepLol || (!accountRecencyMs(a) && ((a.wins || 0) + (a.losses || 0)) < 400))));
     if (nonDecayed.length) pool = nonDecayed;
     const withGames = pool.filter(a => (a.wins || 0) + (a.losses || 0) >= 20 || a.live || accountRecencyMs(a) > 0);
     if (withGames.length) pool = withGames;
   } else {
-    // If DeepLoL returned real match dates (even older, e.g. Faker / Agurin), drop undated stale accounts if dated ranked ones exist
+    // Fallback: keep dated ranked accounts within 45d of newest match + strong cross-server accounts
     const dated = pool.filter(a => accountRecencyMs(a) > 0);
     if (dated.length) {
       const newestMs = Math.max(...dated.map(accountRecencyMs));
@@ -384,19 +446,25 @@ function selectActivePrincipalAccounts(accounts = [], { maxActive = MAX_ACTIVE_A
     }
   }
 
-  // Score by: Live > Recent real match activity > Active games volume > Apex rank/LP
+  // Sort strictly by: Live > Active within 35d (most recent match first) > High LP / Games volume
   const scored = [...pool].sort((a, b) => {
     if (Boolean(b.live) !== Boolean(a.live)) return b.live ? 1 : -1;
+    const actA = isRecentActive(a) ? 1 : 0;
+    const actB = isRecentActive(b) ? 1 : 0;
+    if (actB !== actA) return actB - actA;
     const rA = accountRecencyMs(a);
     const rB = accountRecencyMs(b);
-    const recentA = rA > 0 && (nowMs - rA) <= 14 * 86_400_000 ? 1 : 0;
-    const recentB = rB > 0 && (nowMs - rB) <= 14 * 86_400_000 ? 1 : 0;
-    if (recentB !== recentA) return recentB - recentA;
+    if (actA && actB && rA !== rB) {
+      // Within 48h difference, let recent timestamp win directly so "Jugó hoy" is always #1
+      if ((nowMs - Math.max(rA, rB)) <= 14 * 86_400_000 || Math.abs(rB - rA) > 3 * 86_400_000) {
+        return rB - rA;
+      }
+    }
     if (rA !== rB && Math.abs(rB - rA) > 7 * 86_400_000) return rB - rA;
     const gA = (a.wins || 0) + (a.losses || 0);
     const gB = (b.wins || 0) + (b.losses || 0);
-    const pA = (a.score || 0) * 0.65 + Math.min(2500, gA * 3) + (a.inDeepLol ? 600 : 0);
-    const pB = (b.score || 0) * 0.65 + Math.min(2500, gB * 3) + (b.inDeepLol ? 600 : 0);
+    const pA = (a.score || 0) * 0.65 + Math.min(2500, gA * 3) + (a.inOpgg ? 400 : 0) + (a.inDeepLol ? 300 : 0);
+    const pB = (b.score || 0) * 0.65 + Math.min(2500, gB * 3) + (b.inOpgg ? 400 : 0) + (b.inDeepLol ? 300 : 0);
     return (pB - pA) || (rB - rA);
   });
 
@@ -406,6 +474,7 @@ function selectActivePrincipalAccounts(accounts = [], { maxActive = MAX_ACTIVE_A
 }
 
 function mergeAccountLists(baseAccs = [], extraAccs = []) {
+  const dispPriority = x => (x.inOpgg ? 3 : 0) + (x.inLolpros ? 3 : 0) + (x.inTtp ? 2 : 0) + (/\s/.test(x.riotId) ? 1 : 0);
   const byKey = new Map();
   for (const a of [...baseAccs, ...extraAccs]) {
     if (!a?.riotId) continue;
@@ -417,14 +486,14 @@ function mergeAccountLists(baseAccs = [], extraAccs = []) {
     } else {
       const prevGames = (prev.wins || 0) + (prev.losses || 0);
       const curGames = (a.wins || 0) + (a.losses || 0);
-      const bestDisplayRiotId = a.inLolpros && !prev.inLolpros ? a.riotId
-        : (prev.inLolpros && !a.inLolpros ? prev.riotId
-          : (/\s/.test(a.riotId) && !/\s/.test(prev.riotId) ? a.riotId : prev.riotId));
+      const bestDisplayRiotId = dispPriority(a) > dispPriority(prev) ? a.riotId : prev.riotId;
       const bestParts = bestDisplayRiotId.split('#');
       const prevPlayed = accountRecencyMs(prev);
       const curPlayed = accountRecencyMs(a);
       const bestPlayedAt = curPlayed > prevPlayed ? a.lastPlayedAt : (prev.lastPlayedAt || a.lastPlayedAt || null);
-      const preferRank = (a.score || 0) >= (prev.score || 0) ? a : prev;
+      // Prefer live OP.GG rank strictly when available; otherwise prefer higher non-unranked score
+      const preferRank = a.inOpgg ? a : (prev.inOpgg ? prev : ((a.score || 0) >= (prev.score || 0) ? a : prev));
+      const useCurGames = a.inOpgg ? true : (prev.inOpgg ? false : (curGames >= prevGames));
       byKey.set(k, {
         ...prev,
         ...a,
@@ -439,14 +508,19 @@ function mergeAccountLists(baseAccs = [], extraAccs = []) {
         shortRankLabel: preferRank.shortRankLabel || a.shortRankLabel || prev.shortRankLabel,
         tierImage: preferRank.tierImage || a.tierImage || prev.tierImage,
         tierColor: preferRank.tierColor || a.tierColor || prev.tierColor,
-        score: Math.max(a.score || 0, prev.score || 0),
-        wins: curGames >= prevGames ? (a.wins || 0) : (prev.wins || 0),
-        losses: curGames >= prevGames ? (a.losses || 0) : (prev.losses || 0),
-        winRate: curGames >= prevGames ? (a.winRate || 0) : (prev.winRate || 0),
+        score: a.inOpgg ? (a.score || 0) : (prev.inOpgg ? (prev.score || 0) : Math.max(a.score || 0, prev.score || 0)),
+        wins: useCurGames ? (a.wins || 0) : (prev.wins || 0),
+        losses: useCurGames ? (a.losses || 0) : (prev.losses || 0),
+        winRate: useCurGames ? (a.winRate || 0) : (prev.winRate || 0),
         profileIcon: a.profileIcon || prev.profileIcon || '',
         live: Boolean(a.live || prev.live),
         inDeepLol: Boolean(a.inDeepLol || prev.inDeepLol),
         inLolpros: Boolean(a.inLolpros || prev.inLolpros),
+        inTtp: Boolean(a.inTtp || prev.inTtp),
+        inOpgg: Boolean(a.inOpgg || prev.inOpgg),
+        ttpInactive: (a.inDeepLol || prev.inDeepLol || a.inLolpros || prev.inLolpros) ? false : Boolean(a.ttpInactive && prev.ttpInactive),
+        deleted: Boolean(a.deleted || prev.deleted),
+        topChamps: (a.topChamps?.length ? a.topChamps : prev.topChamps) || undefined,
         lastPlayedAt: bestPlayedAt,
         lastActiveAt: bestPlayedAt || a.lastActiveAt || prev.lastActiveAt || null
       });
@@ -693,7 +767,299 @@ export async function fetchPlayerProTeamHistory(playerName) {
   return job;
 }
 
-/** Discovers high-elo cross-region smurf accounts (e.g., NattyNatt#Lion NA Challenger, NattyNatt#twtv KR) */
+let ttpPlayersMem = null;
+let ttpInFlight = null;
+
+function normalizeOpggRegion(srv = 'euw') {
+  const s = String(srv || 'euw').trim().toLowerCase();
+  return OPGG_REGION_MAP[s] || s;
+}
+
+function parseTtpRankLabel(rankTxt = '') {
+  const raw = String(rankTxt || '').replace(/,/g, '').trim();
+  if (!raw || /unranked/i.test(raw)) {
+    return parseDeepLolTier('UNRANKED');
+  }
+  const chMatch = raw.match(/^(?:Ch|Challenger)\s*(\d+)/i);
+  if (chMatch) return parseDeepLolTier('CHALLENGER', Number(chMatch[1]));
+  const gmMatch = raw.match(/^(?:GM|Grandmaster)\s*(\d+)/i);
+  if (gmMatch) return parseDeepLolTier('GRANDMASTER', Number(gmMatch[1]));
+  const mMatch = raw.match(/^Master\s*(\d+)/i);
+  if (mMatch) return parseDeepLolTier('MASTER', Number(mMatch[1]));
+  const divMatch = raw.match(/^(Diamond|Emerald|Platinum|Gold|Silver|Bronze|Iron)\s+(IV|III|II|I|\d+)(?:\s+(\d+))?/i);
+  if (divMatch) {
+    return parseDeepLolTier(`${divMatch[1].toUpperCase()} ${divMatch[2].toUpperCase()}`, divMatch[3] ? Number(divMatch[3]) : null);
+  }
+  return parseDeepLolTier(raw.toUpperCase());
+}
+
+/** Returns TrackingThePros index instantly from RAM/disk cache; kicks off background refresh if cold */
+function loadTtpPlayersIndexSync() {
+  const TTL_MS = 12 * 3600_000;
+  if (ttpPlayersMem && (Date.now() - ttpPlayersMem.ts) < TTL_MS) {
+    return ttpPlayersMem.items;
+  }
+  try {
+    if (fs.existsSync(TTP_PLAYERS_CACHE_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(TTP_PLAYERS_CACHE_FILE, 'utf8'));
+      if (parsed?.ts && Array.isArray(parsed.items) && (Date.now() - parsed.ts) < TTL_MS) {
+        ttpPlayersMem = parsed;
+        return parsed.items;
+      }
+    }
+  } catch { /* ignore */ }
+  loadTtpPlayersIndex().catch(() => []);
+  return ttpPlayersMem?.items || [];
+}
+
+/** Loads TrackingThePros 2,300+ Pro/Streamer registry (cached 12h on disk) */
+async function loadTtpPlayersIndex() {
+  const TTL_MS = 12 * 3600_000;
+  if (ttpPlayersMem && (Date.now() - ttpPlayersMem.ts) < TTL_MS) {
+    return ttpPlayersMem.items;
+  }
+  try {
+    if (fs.existsSync(TTP_PLAYERS_CACHE_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(TTP_PLAYERS_CACHE_FILE, 'utf8'));
+      if (parsed?.ts && Array.isArray(parsed.items) && (Date.now() - parsed.ts) < TTL_MS) {
+        ttpPlayersMem = parsed;
+        return parsed.items;
+      }
+    }
+  } catch { /* ignore */ }
+  if (ttpInFlight) return ttpInFlight;
+
+  ttpInFlight = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+      const res = await fetch(`${TTP_BASE_URL}/d/list_players`, {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: controller.signal
+      });
+      if (!res.ok) return ttpPlayersMem?.items || [];
+      const json = await res.json();
+      const rawList = Array.isArray(json?.data) ? json.data : [];
+      const items = rawList
+        .filter(p => p?.name && Number(p.player_accounts || 0) > 0)
+        .map(p => ({
+          id: p.id,
+          name: String(p.name || '').trim(),
+          slug: slugifyName(p.name_plug || p.name),
+          plug: String(p.name_plug || p.name || '').trim(),
+          team: cleanSocialLink(p.team_name) || '',
+          region: String(p.current_region || p.home_region || '').trim(),
+          role: POS_MAP[String(p.position || '').toLowerCase()] || 'FLEX',
+          twitch: p.twitch_name ? String(p.twitch_name).trim().toLowerCase() : null,
+          twitter: p.twitter_name ? String(p.twitter_name).trim() : null,
+          avatarUrl: cleanSocialLink(p.img_url) || ''
+        }));
+      ttpPlayersMem = { ts: Date.now(), items };
+      try {
+        fs.mkdirSync(CACHE_DIR, { recursive: true });
+        fs.writeFileSync(TTP_PLAYERS_CACHE_FILE, JSON.stringify(ttpPlayersMem), 'utf8');
+      } catch { /* ignore */ }
+      return items;
+    } catch {
+      return ttpPlayersMem?.items || [];
+    } finally {
+      clearTimeout(timer);
+      ttpInFlight = null;
+    }
+  })();
+  return ttpInFlight;
+}
+
+function findTtpPlayerMatch(prof, ttpItems = []) {
+  if (!prof || !ttpItems.length) return null;
+  const slug = slugifyName(prof.slug || prof.name);
+  const dlSlug = prof.deepLolName ? slugifyName(prof.deepLolName) : '';
+  const tw = prof.twitch ? String(prof.twitch).trim().toLowerCase() : '';
+  return ttpItems.find(p => p.slug === slug)
+    || (tw ? ttpItems.find(p => p.twitch && p.twitch === tw) : null)
+    || (dlSlug ? ttpItems.find(p => p.slug === dlSlug) : null)
+    || null;
+}
+
+function ttpEntryToProfile(ttp) {
+  if (!ttp?.name) return null;
+  const prof = {
+    name: ttp.name,
+    slug: slugifyName(ttp.plug || ttp.name),
+    country: '',
+    role: ttp.role || 'FLEX',
+    team: ttp.team || '',
+    currentTeam: ttp.team || '',
+    hadProHistory: Boolean(ttp.team),
+    isStreamer: Boolean(ttp.twitch),
+    twitch: ttp.twitch || null,
+    twitchUrl: ttp.twitch ? `https://www.twitch.tv/${encodeURIComponent(ttp.twitch)}` : null,
+    twitter: ttp.twitter || null,
+    twitterUrl: ttp.twitter ? `https://x.com/${encodeURIComponent(ttp.twitter)}` : null,
+    avatarUrl: ttp.avatarUrl || '',
+    accounts: [],
+    ttpPlug: ttp.plug,
+    updatedAt: Date.now()
+  };
+  return applyClassification(prof);
+}
+
+/** Fetches all tracked cross-region accounts from TrackingThePros for a given player */
+async function fetchTtpPlayerAccounts(ttpPlug) {
+  if (!ttpPlug) return [];
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2400);
+  try {
+    const res = await fetch(`${TTP_BASE_URL}/player/${encodeURIComponent(ttpPlug)}/`, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: controller.signal
+    });
+    if (!res.ok) return [];
+    const html = await res.text();
+    const accIdx = html.indexOf('Accounts');
+    if (accIdx < 0) return [];
+    const slice = html.slice(accIdx, accIdx + 6000);
+    const tbodyMatch = slice.match(/<tbody[^>]*>([\s\S]*?)<\/tbody>/i);
+    if (!tbodyMatch) return [];
+
+    const accounts = [];
+    const rowRe = /<tr([^>]*)>\s*<td[^>]*>\s*<b>\s*\[([A-Za-z0-9]+)\]\s*<\/b>\s*([^<]+?)\s*<\/td>\s*<td[^>]*>\s*([^<]*?)\s*<\/td>/gi;
+    let m;
+    while ((m = rowRe.exec(tbodyMatch[1])) !== null) {
+      const rowAttrs = m[1] || '';
+      const server = String(m[2] || 'EUW').toUpperCase();
+      const riotIdRaw = decodeHtmlEntities(m[3]).trim();
+      const rankTxt = decodeHtmlEntities(m[4]).trim();
+      if (!riotIdRaw.includes('#')) continue;
+      const hashIdx = riotIdRaw.lastIndexOf('#');
+      const gameName = riotIdRaw.slice(0, hashIdx).trim();
+      const tagLine = riotIdRaw.slice(hashIdx + 1).trim();
+      if (!gameName || !tagLine) continue;
+      const regionCode = normalizeOpggRegion(server);
+      const tInfo = parseTtpRankLabel(rankTxt);
+      accounts.push({
+        riotId: `${gameName}#${tagLine}`,
+        gameName,
+        tagLine,
+        server,
+        regionCode,
+        profileIcon: '',
+        ...tInfo,
+        wins: 0,
+        losses: 0,
+        winRate: 0,
+        inTtp: true,
+        ttpInactive: /inactive_account/i.test(rowAttrs),
+        lastPlayedAt: null
+      });
+    }
+    return accounts;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function getOpggToolCaller() {
+  const mod = await import('./opggClient.mjs');
+  return mod.callOpggTool;
+}
+
+/** Verifies real-time rank, LP, W/L, top champions, and latest match date across ANY server via OP.GG MCP */
+async function probeAccountViaOpgg(acc, callOpgg) {
+  const gn = String(acc?.gameName || acc?.riotId?.split('#')[0] || '').trim();
+  const tl = String(acc?.tagLine || acc?.riotId?.split('#')[1] || '').trim();
+  const region = normalizeOpggRegion(acc?.regionCode || acc?.server || 'euw');
+  if (!gn || !tl || !callOpgg) return null;
+
+  const raceTimeout = (p, ms = 2200) => Promise.race([
+    p,
+    new Promise(resolve => setTimeout(() => resolve(null), ms))
+  ]);
+
+  try {
+    const [pRes, mRes] = await Promise.all([
+      raceTimeout(callOpgg('lol_get_summoner_profile', {
+        game_name: gn,
+        tag_line: tl,
+        region,
+        desired_output_fields: [
+          'data.summoner.{game_name,tagline,profile_image_url}',
+          'data.summoner.league_stats[].{game_type,lose,win,tier_info.{division,lp,tier}}',
+          'data.summoner.most_champions.champion_stats[].{champion_name,play}'
+        ]
+      }).catch(() => null), 2200),
+      raceTimeout(callOpgg('lol_list_summoner_matches', {
+        game_name: gn,
+        tag_line: tl,
+        region,
+        limit: 1,
+        desired_output_fields: [
+          'data.game_history[0].{created_at,game_type}'
+        ]
+      }).catch(() => null), 2200)
+    ]);
+
+    if (!pRes && !mRes) return null; // Timed out - don't treat as not found
+    const sum = pRes?.data?.summoner;
+    if (pRes && !sum?.game_name) {
+      return { found: false };
+    }
+    const g0 = (mRes?.data?.game_history || [])[0];
+    const lastPlayedAt = g0?.created_at ? (new Date(g0.created_at).toISOString()) : null;
+    const server = String(acc?.server || region.toUpperCase()).toUpperCase();
+    const regionCode = normalizeOpggRegion(acc?.regionCode || region);
+    if (!sum?.game_name) {
+      return lastPlayedAt ? { found: true, riotId: `${gn}#${tl}`, gameName: gn, tagLine: tl, server, regionCode, lastPlayedAt } : null;
+    }
+
+    const sq = (sum.league_stats || []).find(s => s.game_type === 'SOLORANKED');
+    const ti = sq?.tier_info;
+    const tStr = ti?.tier ? `${String(ti.tier).toUpperCase()}${ti.division ? ` ${divToRoman(ti.division)}` : ''}` : 'UNRANKED';
+    const tInfo = parseDeepLolTier(tStr, ti?.lp ?? null, ti?.division ?? null);
+    const wins = Number(sq?.win || 0);
+    const losses = Number(sq?.lose || 0);
+    const games = wins + losses;
+    const topChamps = (sum.most_champions?.champion_stats || [])
+      .slice(0, 12)
+      .map(c => String(c.champion_name || '').trim())
+      .filter(Boolean);
+
+    return {
+      found: true,
+      riotId: sum.game_name && sum.tagline ? `${sum.game_name}#${sum.tagline}` : `${gn}#${tl}`,
+      gameName: sum.game_name || gn,
+      tagLine: sum.tagline || tl,
+      server,
+      regionCode,
+      ...tInfo,
+      wins,
+      losses,
+      winRate: games > 0 ? Math.round((wins / games) * 100) : 0,
+      profileIcon: sum.profile_image_url || '',
+      topChamps,
+      lastPlayedAt,
+      inOpgg: true
+    };
+  } catch (err) {
+    if (/not found/i.test(String(err?.message || ''))) return { found: false };
+    return null;
+  }
+}
+
+function passesCrossRegionChampionCheck(candTopChamps = [], mainTopChamps = []) {
+  if (!mainTopChamps.length) return true;
+  if (!candTopChamps.length) return false;
+  const norm = c => String(c || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const main12 = new Set(mainTopChamps.slice(0, 12).map(norm));
+  const main6 = new Set(mainTopChamps.slice(0, 6).map(norm));
+  const candTop2InMain6 = candTopChamps.slice(0, 2).filter(c => main6.has(norm(c))).length;
+  const candTop5InMain12 = candTopChamps.slice(0, 5).filter(c => main12.has(norm(c))).length;
+  return candTop2InMain6 >= 1 || candTop5InMain12 >= 2;
+}
+
+/** Discovers high-elo cross-region smurf accounts (e.g., NattyNatt#Lion NA Challenger, Drututt#USA NA) */
 async function discoverCrossRegionAccounts(prof) {
   if (!prof?.name) return [];
   const exactNameLow = prof.name.trim().toLowerCase();
@@ -717,10 +1083,9 @@ async function discoverCrossRegionAccounts(prof) {
             const rt = String(s.riot_id_tag_line || '').trim();
             const tUpper = String(s.tier || '').toUpperCase();
             if (!rn || !rt) continue;
-            // Strict guard: exact streamer/pro IGN & Master+/Diamond+ (or Apex tier) so fans aren't added
             if (rn.toLowerCase() !== exactNameLow) continue;
             if (!['DIAMOND', 'MASTER', 'GRANDMASTER', 'CHALLENGER'].includes(tUpper)) continue;
-            const rMap = REGION_FROM_PLATFORM[plat] || { server: plat, regionCode: plat.toLowerCase() };
+            const rMap = REGION_FROM_PLATFORM[plat] || { server: plat, regionCode: normalizeOpggRegion(plat) };
             const tInfo = parseDeepLolTier(tUpper, null, s.division);
             discovered.push({
               riotId: `${rn}#${rt}`,
@@ -733,6 +1098,7 @@ async function discoverCrossRegionAccounts(prof) {
               wins: 0,
               losses: 0,
               winRate: 0,
+              fromCrossAuto: true
             });
           }
         } catch { /* ignore */ } finally {
@@ -933,32 +1299,53 @@ async function searchLolprosCreators(query) {
   }
 }
 
-export async function searchProStreamers(query = '', { fast = false } = {}) {
+export async function searchProStreamers(query = '', { fast = false, rawMode = false } = {}) {
   const q = String(query || '').trim();
   if (q.length < 2) return [];
   const cacheKey = `${fast ? 'f' : 'd'}:${q.toLowerCase()}`;
-  const mem = searchMemCache.get(cacheKey);
+  const mem = rawMode ? null : searchMemCache.get(cacheKey);
   if (mem && (Date.now() - mem.ts) < 10 * 60 * 1000) {
     return mem.items;
   }
 
-  // Merge DeepLoL (global fast JSON) + cached index; only hit LOLPROS when needed or non-fast
+  // Merge DeepLoL + LOLPROS + TrackingThePros registry without stalling cold boot
   const deepPromise = searchDeepLolCreators(q, { fast });
   const lpPromise = fast ? Promise.resolve([]) : searchLolprosCreators(q);
+  const ttpItems = loadTtpPlayersIndexSync();
   const [deepList, lpList] = await Promise.all([deepPromise, lpPromise]);
 
+  const qLow = q.toLowerCase();
+  const ttpHits = (ttpItems || [])
+    .filter(p => p.name.toLowerCase().includes(qLow) || (p.twitch && p.twitch.includes(qLow)))
+    .sort((a, b) => (a.name.toLowerCase() === qLow ? -1 : b.name.toLowerCase() === qLow ? 1 : 0))
+    .slice(0, 3)
+    .map(ttpEntryToProfile)
+    .filter(Boolean);
+
   const bySlug = new Map();
-  for (const item of [...lpList, ...deepList]) {
+  for (const item of [...ttpHits, ...lpList, ...deepList]) {
     if (!item?.slug) continue;
     const prev = bySlug.get(item.slug);
     if (!prev) {
       bySlug.set(item.slug, { ...item, accounts: mergeAccountLists([], item.accounts || []) });
     } else {
-      bySlug.set(item.slug, { ...prev, ...item, accounts: mergeAccountLists(prev.accounts, item.accounts) });
+      bySlug.set(item.slug, {
+        ...prev,
+        ...item,
+        twitch: item.twitch || prev.twitch || null,
+        twitchUrl: item.twitchUrl || prev.twitchUrl || null,
+        currentTeam: item.currentTeam || prev.currentTeam || '',
+        avatarUrl: item.avatarUrl || prev.avatarUrl || '',
+        ttpPlug: item.ttpPlug || prev.ttpPlug || null,
+        accounts: mergeAccountLists(prev.accounts, item.accounts)
+      });
     }
   }
 
-  const profiles = Array.from(bySlug.values()).map(item => indexNormalizedProfile(item));
+  const rawProfiles = Array.from(bySlug.values());
+  if (rawMode) return rawProfiles;
+
+  const profiles = rawProfiles.map(item => indexNormalizedProfile(item));
 
   // Enrich avatars cleanly: fast mode checks lightweight user profileImageURL without fetching 25 VODs
   if (fast) {
@@ -1031,10 +1418,10 @@ export async function resolveProStreamerProfileBySlug(slugOrName) {
   if (!slug) return null;
   let prof = getProStreamerBySlug(slug);
 
-  // Fresh full fetch unless resolved very recently (< 10 min) with full LOLPROS+DeepLoL pass
+  // Fresh full fetch unless resolved very recently (< 10 min) with schemaVer 4 (cross-server + OPGG live)
   const freshEnough = prof && prof.schemaVer === INDEX_SCHEMA_VER && prof.fullResolvedAt && prof.accounts?.length && (Date.now() - Number(prof.fullResolvedAt || 0)) < 10 * 60_000;
   if (!freshEnough) {
-    const full = await searchProStreamers(String(slugOrName || '').replace(/-/g, ' '), { fast: false });
+    const full = await searchProStreamers(String(slugOrName || '').replace(/-/g, ' '), { fast: false, rawMode: true });
     const match = full.find(r => r.slug === slug) || full[0] || prof || null;
     prof = match ? { ...match } : null;
   } else {
@@ -1042,13 +1429,17 @@ export async function resolveProStreamerProfileBySlug(slugOrName) {
   }
   if (!prof) return null;
 
+  const ttpItems = loadTtpPlayersIndexSync();
+  const ttpMatch = findTtpPlayerMatch(prof, ttpItems);
+  const ttpPlug = prof.ttpPlug || ttpMatch?.plug || prof.deepLolName || prof.name || null;
+
   const tasks = [];
   if (prof.deepLolName || prof.name) {
     tasks.push(fetchDeepLolDetail(prof.deepLolName || prof.name, prof.deepLolStatus || (prof.isPro ? 'pro' : 'streamer')));
   } else {
     tasks.push(Promise.resolve(null));
   }
-  if (prof.hadProHistory || prof.isPro || prof.isExPro || prof.hasLeaguepedia) {
+  if (prof.hadProHistory || prof.isPro || prof.isExPro || prof.hasLeaguepedia || ttpMatch) {
     tasks.push(fetchPlayerProTeamHistory(prof.name));
   } else {
     tasks.push(Promise.resolve(null));
@@ -1056,10 +1447,15 @@ export async function resolveProStreamerProfileBySlug(slugOrName) {
   tasks.push(prof.twitch ? fetchTwitchVodsForChannel(prof.twitch) : Promise.resolve(null));
   const needsLolpros = !(prof.accounts || []).some(a => a.inLolpros);
   tasks.push(needsLolpros ? searchLolprosCreators(prof.name) : Promise.resolve([]));
+  tasks.push(ttpPlug ? fetchTtpPlayerAccounts(ttpPlug) : Promise.resolve([]));
 
-  let [dlDet, teamHist, twData, extraLpList] = await Promise.all(tasks);
+  let [dlDet, teamHist, twData, extraLpList, ttpAccounts] = await Promise.all(tasks);
 
-  // Merge extra LOLPROS match when initial profile came only from DeepLoL (or fast autocomplete)
+  // If initial DeepLoL alias differed from TTP slug (or vice versa, e.g. Thebausffs vs Baus), retry TTP with deepLolName
+  if (!ttpAccounts?.length && prof.deepLolName && prof.deepLolName !== ttpPlug) {
+    ttpAccounts = await fetchTtpPlayerAccounts(prof.deepLolName).catch(() => []);
+  }
+
   let baseAccs = prof.accounts || [];
   if (Array.isArray(extraLpList) && extraLpList.length) {
     const profKeys = new Set(baseAccs.map(a => compactRiotIdKey(a.riotId)).filter(Boolean));
@@ -1074,10 +1470,10 @@ export async function resolveProStreamerProfileBySlug(slugOrName) {
     }
   }
 
-  // If DeepLoL lookup by display name didn't match (e.g. Thebausffs -> Baus), discover true DeepLoL alias from top ranked account!
-  const currentRanked = baseAccs.filter(a => a.tier && a.tier !== 'UNRANKED');
-  if (!dlDet?.accounts?.length && currentRanked.length) {
-    const probe = await probeDeepLolAccountMeta(currentRanked[0].riotId, currentRanked[0].regionCode || 'euw');
+  // If DeepLoL lookup by display name didn't match (e.g. Thebausffs -> Baus), discover true DeepLoL alias from top ranked account
+  const probeSeed = [...baseAccs, ...(ttpAccounts || [])].filter(a => a.tier && a.tier !== 'UNRANKED');
+  if (!dlDet?.accounts?.length && probeSeed.length) {
+    const probe = await probeDeepLolAccountMeta(probeSeed[0].riotId, probeSeed[0].regionCode || 'euw');
     if (probe?.deepLolUrlName) {
       prof.deepLolName = probe.deepLolUrlName;
       prof.deepLolStatus = probe.deepLolStatus || prof.deepLolStatus;
@@ -1085,7 +1481,7 @@ export async function resolveProStreamerProfileBySlug(slugOrName) {
     }
   }
 
-  let workingAccs = mergeAccountLists(baseAccs, dlDet?.accounts || []);
+  let workingAccs = mergeAccountLists(mergeAccountLists(baseAccs, ttpAccounts || []), dlDet?.accounts || []);
 
   // If DeepLoL name differs from LOLPROS display name (e.g. Baus -> Thebausffs), match LOLPROS via top DeepLoL IGN
   if (!workingAccs.some(a => a.inLolpros) && workingAccs[0]?.gameName && workingAccs[0].gameName.toLowerCase() !== String(prof.name || '').toLowerCase()) {
@@ -1099,38 +1495,103 @@ export async function resolveProStreamerProfileBySlug(slugOrName) {
     }
   }
 
-  // Only query cross-region autocomplete as fallback when zero ranked accounts exist (avoids random same-IGN fan smurfs!)
-  if (!workingAccs.some(a => a.tier && a.tier !== 'UNRANKED')) {
+  // Cross-region discovery (NA, KR, EUW, EUNE) when player owns literal IGN accounts (NattyNatt, Drututt, etc.) OR has zero ranked accounts
+  const compactPlayer = String(prof.name || '').toLowerCase().replace(/\s+/g, '');
+  const ownsLiteralIgn = workingAccs.some(a => String(a.gameName || '').toLowerCase().replace(/\s+/g, '') === compactPlayer);
+  if (ownsLiteralIgn || !workingAccs.some(a => a.tier && a.tier !== 'UNRANKED')) {
     const crossAccs = await discoverCrossRegionAccounts(prof);
     if (crossAccs.length) {
-      workingAccs = mergeAccountLists(workingAccs, crossAccs);
+      // Only add cross-region candidates not already curated so `fromCrossAuto` stays tagged cleanly
+      const existingKeys = new Set(workingAccs.map(a => `${compactRiotIdKey(a.riotId)}:${normalizeOpggRegion(a.regionCode || a.server)}`));
+      const novelCross = crossAccs.filter(a => !existingKeys.has(`${compactRiotIdKey(a.riotId)}:${normalizeOpggRegion(a.regionCode || a.server)}`));
+      if (novelCross.length) workingAccs = mergeAccountLists(workingAccs, novelCross);
     }
   }
 
-  // Drop LOLPROS-only accounts that no longer exist on Riot servers (renamed/deleted, e.g. found === false)
-  const unconfirmedTop = workingAccs
-    .filter(a => !a.inDeepLol && a.tier && a.tier !== 'UNRANKED')
+  // Live Multi-Server Verification via OP.GG MCP (actual latest game date, live rank/LP/W-L, & champion identity)
+  const curatedActive = workingAccs.filter(a => !a.fromCrossAuto && !a.ttpInactive && !isUuidDummyAccount(a));
+  const homeSrv = curatedActive.find(a => a.inDeepLol || a.inLolpros)?.regionCode || curatedActive[0]?.regionCode || 'euw';
+  const crossServerCurated = curatedActive.filter(a => normalizeOpggRegion(a.regionCode || a.server) !== normalizeOpggRegion(homeSrv));
+  const homeMains = curatedActive
+    .filter(a => a.tier && a.tier !== 'UNRANKED')
+    .sort((a, b) => ((b.wins || 0) + (b.losses || 0) + (b.score || 0) * 0.2) - ((a.wins || 0) + (a.losses || 0) + (a.score || 0) * 0.2))
+    .slice(0, 2);
+  const crossAutoCands = workingAccs
+    .filter(a => a.fromCrossAuto && (['CHALLENGER', 'GRANDMASTER', 'MASTER'].includes(a.tier) || (a.tier === 'DIAMOND' && ['I', 'II'].includes(a.division))))
+    .sort((a, b) => (b.score || 0) - (a.score || 0))
     .slice(0, 4);
-  if (unconfirmedTop.length) {
-    const checkSet = new Map();
-    await Promise.allSettled(
-      unconfirmedTop.map(async a => {
-        const meta = await probeDeepLolAccountMeta(a.riotId, a.regionCode || 'euw');
-        checkSet.set(`${compactRiotIdKey(a.riotId)}:${String(a.regionCode || 'euw').toLowerCase()}`, meta);
-      })
-    );
-    workingAccs = workingAccs.filter(a => {
-      const m = checkSet.get(`${compactRiotIdKey(a.riotId)}:${String(a.regionCode || 'euw').toLowerCase()}`);
-      if (m && m.found === false) return false;
-      if (m && m.profileIcon && !a.profileIcon) a.profileIcon = m.profileIcon;
-      return true;
-    });
+
+  const probeMap = new Map();
+  const toProbeSeen = new Set();
+  const toProbe = [];
+  for (const a of [...homeMains, ...crossServerCurated, ...curatedActive.filter(x => !x.lastPlayedAt && x.tier !== 'UNRANKED'), ...crossAutoCands]) {
+    if (toProbe.length >= 10) break;
+    const pk = `${compactRiotIdKey(a.riotId)}:${normalizeOpggRegion(a.regionCode || a.server)}`;
+    if (toProbeSeen.has(pk)) continue;
+    toProbeSeen.add(pk);
+    toProbe.push({ acc: a, pk });
   }
 
-  const prevArchived = Number(prof.archivedAccountsCount || 0);
+  if (toProbe.length) {
+    const callOpgg = await getOpggToolCaller().catch(() => null);
+    if (callOpgg) {
+      await Promise.allSettled(
+        toProbe.map(async ({ acc, pk }) => {
+          const res = await probeAccountViaOpgg(acc, callOpgg);
+          if (res) probeMap.set(pk, res);
+        })
+      );
+    }
+  }
+
+  // Collect main account top champions from curated verified accounts (for guarding cross-region IGN fan lookalikes)
+  const mainChampPool = [];
+  for (const a of curatedActive) {
+    const pk = `${compactRiotIdKey(a.riotId)}:${normalizeOpggRegion(a.regionCode || a.server)}`;
+    const m = probeMap.get(pk);
+    if (m?.topChamps?.length) {
+      for (const ch of m.topChamps) {
+        if (!mainChampPool.includes(ch)) mainChampPool.push(ch);
+      }
+    }
+  }
+
+  const nowMs = Date.now();
+  const opggEnriched = [];
+  for (const a of workingAccs) {
+    const pk = `${compactRiotIdKey(a.riotId)}:${normalizeOpggRegion(a.regionCode || a.server)}`;
+    const m = probeMap.get(pk);
+    if (a.fromCrossAuto && !a.inDeepLol && !a.inLolpros && !a.inTtp) {
+      if (!m || m.found !== true || m.tier === 'UNRANKED') continue;
+      const rMs = m.lastPlayedAt ? Date.parse(m.lastPlayedAt) : 0;
+      if (!rMs || (nowMs - rMs) > ACTIVE_RECENCY_DAYS * 86_400_000) continue;
+      if (!passesCrossRegionChampionCheck(m.topChamps || [], mainChampPool)) continue;
+    }
+    if (m?.found === false) {
+      opggEnriched.push({ ...a, deleted: true });
+    } else if (m?.found) {
+      opggEnriched.push(m);
+    }
+  }
+  if (opggEnriched.length) {
+    workingAccs = mergeAccountLists(workingAccs, opggEnriched);
+  }
+  workingAccs = workingAccs.filter(a => !a.deleted && !(a.fromCrossAuto && !a.inOpgg));
+
+  const cleanTotal = workingAccs.filter(a => a?.riotId && !isUuidDummyAccount(a)).length;
   const { activeAccounts, archivedCount } = selectActivePrincipalAccounts(workingAccs);
   prof.accounts = activeAccounts;
-  prof.archivedAccountsCount = Math.max(prevArchived, archivedCount);
+  prof.archivedAccountsCount = Math.max(Number(prof.archivedAccountsCount || 0), archivedCount, Math.max(0, cleanTotal - activeAccounts.length));
+
+  if (ttpMatch) {
+    if (!prof.twitch && ttpMatch.twitch) {
+      prof.twitch = ttpMatch.twitch;
+      prof.twitchUrl = `https://www.twitch.tv/${encodeURIComponent(ttpMatch.twitch)}`;
+      prof.isStreamer = true;
+    }
+    if (!prof.avatarUrl && ttpMatch.avatarUrl) prof.avatarUrl = ttpMatch.avatarUrl;
+    if (!prof.currentTeam && ttpMatch.team) prof.currentTeam = ttpMatch.team;
+  }
 
   if (teamHist?.found) {
     prof.currentTeam = teamHist.currentTeam || '';
