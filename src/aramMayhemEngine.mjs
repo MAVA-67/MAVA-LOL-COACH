@@ -137,23 +137,23 @@ export async function getMayhemStaticCatalog() {
 
   const augmentsById = new Map();
   const augmentsList = [];
-  for (const a of Array.isArray(augEsRaw) ? augEsRaw : []) {
-    const id = Number(a?.id || 0);
-    if (!id) continue;
-    const en = enById.get(id);
-    const nameEs = String(a.nameTRA || en?.nameTRA || a.augmentNameId || `Aumento ${id}`).trim();
-    const nameEn = String(en?.nameTRA || a.nameTRA || a.augmentNameId || `Augment ${id}`).trim();
-    const { rarity, rarityEs } = mapRarity(a.rarity || en?.rarity);
+  const seenIds = new Set();
+  const pushAugEntry = (id, esObj, enObj) => {
+    if (!id || seenIds.has(id)) return;
+    seenIds.add(id);
+    const nameEs = String(esObj?.nameTRA || enObj?.nameTRA || esObj?.augmentNameId || enObj?.augmentNameId || `Aumento ${id}`).trim();
+    const nameEn = String(enObj?.nameTRA || esObj?.nameTRA || enObj?.augmentNameId || esObj?.augmentNameId || `Augment ${id}`).trim();
+    const { rarity, rarityEs } = mapRarity(esObj?.rarity || enObj?.rarity);
     const nEs = normalizeText(nameEs);
     const nEn = normalizeText(nameEn);
     const entry = {
       id,
-      apiName: a.augmentNameId || '',
+      apiName: esObj?.augmentNameId || enObj?.augmentNameId || '',
       nameEs,
       nameEn,
       rarity,
       rarityEs,
-      icon: cdragonAssetUrl(a.augmentLargeIconPath || a.augmentSmallIconPath || en?.augmentLargeIconPath),
+      icon: cdragonAssetUrl(esObj?.augmentLargeIconPath || enObj?.augmentLargeIconPath || esObj?.augmentSmallIconPath || enObj?.augmentSmallIconPath),
       normSpacedEs: nEs.spaced,
       normCompactEs: nEs.compact,
       normSpacedEn: nEn.spaced,
@@ -161,6 +161,15 @@ export async function getMayhemStaticCatalog() {
     };
     augmentsById.set(id, entry);
     augmentsList.push(entry);
+  };
+
+  for (const a of Array.isArray(augEsRaw) ? augEsRaw : []) {
+    const id = Number(a?.id || 0);
+    if (id) pushAugEntry(id, a, enById.get(id));
+  }
+  for (const en of Array.isArray(augEnRaw) ? augEnRaw : []) {
+    const id = Number(en?.id || 0);
+    if (id && !seenIds.has(id)) pushAugEntry(id, null, en);
   }
 
   const itemsById = new Map();
@@ -677,6 +686,7 @@ export async function getMayhemChampionGuide(champInput, ddragonCatalog) {
         name: champ.name,
         ddKey: champ.ddKey,
         icon: champ.icon,
+        tags: champ.tags || [],
         tier: String(rawDetails?.champion?.tier || row?.tier || 'A'),
         rank: Number(rawDetails?.champion?.rank || row?.rank || 0),
         winRate: champWinRate,
@@ -727,27 +737,65 @@ function similarity(a, b) {
   return 1 - levenshtein(a, b) / maxLen;
 }
 
-function scoreAugmentMatch(compactQuery, augEntry) {
-  if (!compactQuery || compactQuery.length < 3) return 0;
-  const es = augEntry.normCompactEs || normalizeText(augEntry.nameEs).compact;
-  const en = augEntry.normCompactEn || normalizeText(augEntry.nameEn).compact;
-  if (compactQuery === es || compactQuery === en) return 1.0;
+function ocrConfusionCompact(str = '') {
+  return String(str || '')
+    .replace(/0/g, 'o')
+    .replace(/1/g, 'l')
+    .replace(/5/g, 's');
+}
 
-  let best = Math.max(
-    similarity(compactQuery, es),
-    similarity(compactQuery, en)
-  );
+function scoreAugmentPair(compactQuery, compactTarget) {
+  if (!compactQuery || !compactTarget) return 0;
+  if (compactQuery === compactTarget) return 1.0;
+  let best = similarity(compactQuery, compactTarget);
+  const qOcr = ocrConfusionCompact(compactQuery);
+  const tOcr = ocrConfusionCompact(compactTarget);
+  if (qOcr === tOcr) best = Math.max(best, 0.96);
+  else best = Math.max(best, similarity(qOcr, tOcr) * 0.98);
   if (compactQuery.length >= 6) {
-    if (es && (es.includes(compactQuery) || compactQuery.includes(es))) {
-      const ratio = Math.min(compactQuery.length, es.length) / Math.max(compactQuery.length, es.length);
-      best = Math.max(best, 0.72 + ratio * 0.25);
-    }
-    if (en && (en.includes(compactQuery) || compactQuery.includes(en))) {
-      const ratio = Math.min(compactQuery.length, en.length) / Math.max(compactQuery.length, en.length);
+    if (compactTarget.includes(compactQuery) || compactQuery.includes(compactTarget)) {
+      const ratio = Math.min(compactQuery.length, compactTarget.length) / Math.max(compactQuery.length, compactTarget.length);
       best = Math.max(best, 0.72 + ratio * 0.25);
     }
   }
   return best;
+}
+
+function scoreAugmentMatch(compactQuery, augEntry) {
+  if (!compactQuery || compactQuery.length < 3) return { score: 0, matchedLang: 'es' };
+  const es = augEntry.normCompactEs || normalizeText(augEntry.nameEs).compact;
+  const en = augEntry.normCompactEn || normalizeText(augEntry.nameEn).compact;
+  const sEs = scoreAugmentPair(compactQuery, es);
+  const sEn = scoreAugmentPair(compactQuery, en);
+  if (sEn >= sEs) return { score: sEn, matchedLang: 'en' };
+  return { score: sEs, matchedLang: 'es' };
+}
+
+function gradeFallbackStaticAugment(staticAug, champTags = []) {
+  const tags = Array.isArray(champTags) ? champTags : [];
+  const txt = `${staticAug.nameEn} ${staticAug.nameEs}`.toLowerCase();
+  const isMage = tags.includes('Mage') || tags.includes('Support');
+  const isAdc = tags.includes('Marksman');
+  const isTank = tags.includes('Tank');
+  let bonus = 0;
+  if (isMage && /ap|witch|spell|magic|ability|eureka|phenom|burn|haste/.test(txt)) bonus += 8;
+  if (isAdc && /crit|attack|hit|scoped|symphony|dual|typhoon|tap|lightning/.test(txt)) bonus += 8;
+  if (isTank && /tank|health|armor|heart|goliath|colossus|radiant|immortal|resist/.test(txt)) bonus += 8;
+  if (/gauntlet|executioner|goliath|eureka|omnivamp|raidboss|madscientist|earthwake/.test(txt.replace(/\s+/g, ''))) bonus += 6;
+  const rarBase = staticAug.rarity === 'Prismatic' ? 76 : (staticAug.rarity === 'Gold' ? 68 : 58);
+  const score = Math.max(30, Math.min(92, rarBase + bonus));
+  const tier = score >= 82 ? 'S' : score >= 68 ? 'A' : score >= 54 ? 'B' : 'C';
+  return {
+    ...staticAug,
+    tier,
+    tierOrder: TIER_ORDER[tier] ?? 2,
+    rank: null,
+    score,
+    winRate: 0.515 + bonus * 0.004,
+    winRatePct: Number((51.5 + bonus * 0.4).toFixed(1)),
+    pickRatePct: 0,
+    games: 0
+  };
 }
 
 function cardSlotOf(fx) {
@@ -763,9 +811,11 @@ function recommendationTagFor(card, isBest) {
   return '🎲 REROLL / EVITAR';
 }
 
-/** Fuzzy-match OCR phrases to 1-3 offered augment cards and enrich with champion tiers. */
-export function matchMayhemAugmentCards(phrases = [], guide) {
-  if (!Array.isArray(phrases) || !phrases.length || !guide?.augments?.length) return [];
+/** Fuzzy-match OCR phrases to 1-3 offered augment cards and enrich with champion tiers (Guide + 600-augment CDragon EN/ES catalog). */
+export function matchMayhemAugmentCards(phrases = [], guide, staticCatalog = null) {
+  const guideAugs = Array.isArray(guide?.augments) ? guide.augments : [];
+  const staticAugs = Array.isArray(staticCatalog?.augmentsList) ? staticCatalog.augmentsList : [];
+  if (!Array.isArray(phrases) || !phrases.length || (!guideAugs.length && !staticAugs.length)) return [];
 
   const cleanPhrases = phrases
     .map(p => {
@@ -800,17 +850,35 @@ export function matchMayhemAugmentCards(phrases = [], guide) {
     }
   }
 
+  const guideById = new Map(guideAugs.map(a => [a.id, a]));
+  const extraStaticAugs = staticAugs.filter(a => !guideById.has(a.id));
+  const champTags = guide?.champion?.tags || [];
+
   const slotBest = new Map();
   for (const cand of candidates) {
-    const minConf = cand.compact.length === 3 ? 1.0 : cand.compact.length === 4 ? 0.85 : 0.78;
+    const minConf = cand.compact.length === 3 ? 1.0 : cand.compact.length === 4 ? 0.85 : 0.77;
     let bestAug = null;
     let bestConf = 0;
+    let bestLang = 'es';
 
-    for (const aug of guide.augments) {
-      const s = scoreAugmentMatch(cand.compact, aug);
-      if (s >= minConf && s > bestConf) {
-        bestConf = s;
+    for (const aug of guideAugs) {
+      const m = scoreAugmentMatch(cand.compact, aug);
+      if (m.score >= minConf && m.score > bestConf) {
+        bestConf = m.score;
         bestAug = aug;
+        bestLang = m.matchedLang;
+      }
+    }
+
+    // Check remaining CDragon EN/ES catalog (covers all ~600 Cherry/Mayhem augments even if absent from champion subset)
+    if (bestConf < 0.94 && extraStaticAugs.length) {
+      for (const sAug of extraStaticAugs) {
+        const m = scoreAugmentMatch(cand.compact, sAug);
+        if (m.score >= Math.max(minConf, 0.82) && m.score > bestConf) {
+          bestConf = m.score;
+          bestAug = gradeFallbackStaticAugment(sAug, champTags);
+          bestLang = m.matchedLang;
+        }
       }
     }
     if (!bestAug) continue;
@@ -821,6 +889,7 @@ export function matchMayhemAugmentCards(phrases = [], guide) {
     if (!prev || weightedConf > prev.weightedConf) {
       slotBest.set(slot, {
         ...bestAug,
+        matchedLang: bestLang,
         fx: cand.fx,
         fy: cand.fy,
         slot,
@@ -855,6 +924,8 @@ export function matchMayhemAugmentCards(phrases = [], guide) {
       id: c.id,
       nameEs: c.nameEs,
       nameEn: c.nameEn,
+      displayName: c.matchedLang === 'en' ? c.nameEn : c.nameEs,
+      matchedLang: c.matchedLang || 'es',
       rarity: c.rarity,
       rarityEs: c.rarityEs,
       icon: c.icon,

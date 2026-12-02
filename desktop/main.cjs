@@ -481,6 +481,16 @@ public static class MayhemWinProbe {
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  public static void ThresholdBgrBuffer(byte[] buf, int len) {
+    for (int i = 0; i < len - 2; i += 3) {
+      int b = buf[i], g = buf[i + 1], r = buf[i + 2];
+      if ((r >= 142 && g >= 130 && b >= 92) || ((r + g + b) >= 415)) {
+        buf[i] = 0; buf[i + 1] = 0; buf[i + 2] = 0;
+      } else {
+        buf[i] = 255; buf[i + 1] = 255; buf[i + 2] = 255;
+      }
+    }
+  }
 }
 "@
 [MayhemWinProbe]::SetProcessDPIAware() | Out-Null
@@ -494,15 +504,24 @@ function Await-WinRT($op, [Type]$resType) {
   return $t.Result
 }
 
-$eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+$eng = $null
+foreach ($avail in [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages) {
+  if ($avail.LanguageTag -like 'en*') {
+    $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($avail)
+    if ($eng) { break }
+  }
+}
+if (-not $eng) { $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }
 if (-not $eng) {
-  $lang = [Windows.Globalization.Language]::new('en-US')
-  $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+  foreach ($avail in [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages) {
+    $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($avail)
+    if ($eng) { break }
+  }
 }
 if (-not $eng) { exit 0 }
 
 function Get-BandSig([System.Drawing.Bitmap]$bmp) {
-  $cols = 48; $rows = 10
+  $cols = 48; $rows = 12
   $sb = New-Object System.Text.StringBuilder
   for ($r = 0; $r -lt $rows; $r++) {
     $py = [int](($r + 0.5) * $bmp.Height / $rows)
@@ -516,12 +535,80 @@ function Get-BandSig([System.Drawing.Bitmap]$bmp) {
   return $sb.ToString()
 }
 
+function Invoke-OcrPass([System.Drawing.Bitmap]$img) {
+  $ms = New-Object System.IO.MemoryStream
+  $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Bmp)
+  $bytes = $ms.ToArray()
+  $ms.Dispose()
+  $ras = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+  $outStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForWrite($ras)
+  $outStream.Write($bytes, 0, $bytes.Length)
+  $outStream.Flush()
+  $ras.Seek(0)
+  $dec = Await-WinRT ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)) ([Windows.Graphics.Imaging.BitmapDecoder])
+  $sbmp = Await-WinRT ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+  $res = Await-WinRT ($eng.RecognizeAsync($sbmp)) ([Windows.Media.Ocr.OcrResult])
+  $ras.Dispose()
+  return $res
+}
+
+function Extract-LinePhrases($ocrRes, [double]$scale, [int]$cw, [int]$ch, [int]$nw) {
+  $phrases = New-Object System.Collections.ArrayList
+  if (-not $ocrRes -or -not $ocrRes.Lines) { return $phrases }
+  foreach ($line in $ocrRes.Lines) {
+    $lWords = @($line.Words)
+    if ($lWords.Count -eq 0) { continue }
+    $avgH = ($lWords | ForEach-Object { [double]$_.BoundingRect.Height } | Measure-Object -Average).Average
+    if (-not $avgH -or $avgH -lt 8) { $avgH = 18.0 }
+    $gapLimit = [Math]::Max($avgH * 2.1, $nw * 0.042)
+    $sortedWords = $lWords | Sort-Object @{Expression={ [double]$_.BoundingRect.X }}
+
+    $curText = ""
+    $curX0 = 0.0; $curX1 = 0.0; $curCySum = 0.0; $curCount = 0; $prevRight = -999.0
+    foreach ($wd in $sortedWords) {
+      $r = $wd.BoundingRect
+      $wx = [double]$r.X
+      $wright = [double]($r.X + $r.Width)
+      $wcy = [double]($r.Y + $r.Height * 0.5)
+      if ($curCount -gt 0 -and ($wx - $prevRight) -le $gapLimit) {
+        $curText += " " + $wd.Text
+        if ($wright -gt $curX1) { $curX1 = $wright }
+        $curCySum += $wcy
+        $curCount++
+      } else {
+        if ($curCount -gt 0) {
+          $cx = ($curX0 + $curX1) * 0.5
+          $cy = $curCySum / $curCount
+          $fx = [Math]::Round((0.08 * $cw + ($cx / $scale)) / $cw, 4)
+          $fy = [Math]::Round((0.20 * $ch + ($cy / $scale)) / $ch, 4)
+          $null = $phrases.Add([PSCustomObject]@{ text = $curText.Trim(); fx = $fx; fy = $fy })
+        }
+        $curText = $wd.Text
+        $curX0 = $wx; $curX1 = $wright; $curCySum = $wcy; $curCount = 1
+      }
+      $prevRight = $wright
+    }
+    if ($curCount -gt 0) {
+      $cx = ($curX0 + $curX1) * 0.5
+      $cy = $curCySum / $curCount
+      $fx = [Math]::Round((0.08 * $cw + ($cx / $scale)) / $cw, 4)
+      $fy = [Math]::Round((0.20 * $ch + ($cy / $scale)) / $ch, 4)
+      $null = $phrases.Add([PSCustomObject]@{ text = $curText.Trim(); fx = $fx; fy = $fy })
+    }
+  }
+  return $phrases
+}
+
 $prevSig = ""
 $reuseCount = 0
 
 while ($true) {
-  Start-Sleep -Milliseconds 450
+  Start-Sleep -Milliseconds 420
   $hwnd = [MayhemWinProbe]::FindWindow($null, "League of Legends (TM) Client")
+  if ($hwnd -eq [IntPtr]::Zero) {
+    $proc = Get-Process -Name "League of Legends" -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
+    if ($proc) { $hwnd = $proc.MainWindowHandle }
+  }
   if ($hwnd -eq [IntPtr]::Zero -or [MayhemWinProbe]::IsIconic($hwnd)) { continue }
   $rc = New-Object MayhemWinProbe+RECT
   $pt = New-Object MayhemWinProbe+POINT
@@ -532,9 +619,9 @@ while ($true) {
   if ($cw -lt 400 -or $ch -lt 300) { continue }
 
   $cropX = [int]($pt.X + $cw * 0.08)
-  $cropY = [int]($pt.Y + $ch * 0.28)
+  $cropY = [int]($pt.Y + $ch * 0.20)
   $cropW = [int]($cw * 0.84)
-  $cropH = [int]($ch * 0.30)
+  $cropH = [int]($ch * 0.48)
 
   $bmp = New-Object System.Drawing.Bitmap($cropW, $cropH)
   try {
@@ -550,89 +637,33 @@ while ($true) {
     $prevSig = $sig
     $reuseCount = 0
 
-    $scale = 1.0
-    $ocrBmp = $bmp
-    if ($cropH -lt 240) {
-      $scale = 1.4
-      $nw = [int]($cropW * $scale)
-      $nh = [int]($cropH * $scale)
-      $ocrBmp = New-Object System.Drawing.Bitmap($nw, $nh)
-      $sg = [System.Drawing.Graphics]::FromImage($ocrBmp)
-      $sg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-      $sg.DrawImage($bmp, 0, 0, $nw, $nh)
-      $sg.Dispose()
-    }
+    $scale = [Math]::Max(1.4, [Math]::Min(2.0, 560.0 / [Math]::Max(1, $cropH)))
+    $nw = [int]($cropW * $scale)
+    $nh = [int]($cropH * $scale)
+    $ocrBmp = New-Object System.Drawing.Bitmap($nw, $nh, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+    $sg = [System.Drawing.Graphics]::FromImage($ocrBmp)
+    $sg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $sg.DrawImage($bmp, 0, 0, $nw, $nh)
+    $sg.Dispose()
 
+    $hcBmp = New-Object System.Drawing.Bitmap($ocrBmp)
     try {
-      $ms = New-Object System.IO.MemoryStream
-      $ocrBmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Bmp)
-      $bytes = $ms.ToArray()
-      $ms.Dispose()
+      $rect = New-Object System.Drawing.Rectangle(0, 0, $nw, $nh)
+      $bd = $hcBmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadWrite, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+      $len = [Math]::Abs($bd.Stride) * $nh
+      $buf = New-Object byte[] $len
+      [System.Runtime.InteropServices.Marshal]::Copy($bd.Scan0, $buf, 0, $len)
+      [MayhemWinProbe]::ThresholdBgrBuffer($buf, $len)
+      [System.Runtime.InteropServices.Marshal]::Copy($buf, 0, $bd.Scan0, $len)
+      $hcBmp.UnlockBits($bd)
 
-      $ras = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
-      $outStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForWrite($ras)
-      $outStream.Write($bytes, 0, $bytes.Length)
-      $outStream.Flush()
-      $ras.Seek(0)
-
-      $dec = Await-WinRT ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)) ([Windows.Graphics.Imaging.BitmapDecoder])
-      $sbmp = Await-WinRT ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-      $res = Await-WinRT ($eng.RecognizeAsync($sbmp)) ([Windows.Media.Ocr.OcrResult])
-      $ras.Dispose()
-
-      $words = New-Object System.Collections.ArrayList
-      foreach ($line in $res.Lines) {
-        foreach ($w in $line.Words) {
-          $r = $w.BoundingRect
-          $null = $words.Add([PSCustomObject]@{
-            Text = $w.Text
-            X = [double]$r.X
-            Y = [double]$r.Y
-            W = [double]$r.Width
-            H = [double]$r.Height
-            Right = [double]($r.X + $r.Width)
-            Cy = [double]($r.Y + $r.Height * 0.5)
-          })
-        }
-      }
-
-      $phrases = New-Object System.Collections.ArrayList
-      if ($words.Count -gt 0) {
-        $avgH = ($words | Measure-Object -Property H -Average).Average
-        if (-not $avgH -or $avgH -lt 8) { $avgH = 16.0 }
-        $sorted = $words | Sort-Object @{Expression={ [Math]::Round($_.Cy / ($avgH * 0.75)) }}, X
-        $gapLimit = [Math]::Max($avgH * 1.8, $ocrBmp.Width * 0.042)
-
-        $curText = ""
-        $curX0 = 0.0; $curX1 = 0.0; $curCySum = 0.0; $curCount = 0; $prevCy = -999.0; $prevRight = -999.0
-        foreach ($wd in $sorted) {
-          $sameRow = ($curCount -gt 0) -and ([Math]::Abs($wd.Cy - $prevCy) -le ($avgH * 0.85))
-          $nearX = ($curCount -gt 0) -and (($wd.X - $prevRight) -le $gapLimit)
-          if ($sameRow -and $nearX) {
-            $curText += " " + $wd.Text
-            if ($wd.Right -gt $curX1) { $curX1 = $wd.Right }
-            $curCySum += $wd.Cy
-            $curCount++
-          } else {
-            if ($curCount -gt 0) {
-              $cx = ($curX0 + $curX1) * 0.5
-              $cy = $curCySum / $curCount
-              $fx = [Math]::Round((0.08 * $cw + ($cx / $scale)) / $cw, 4)
-              $fy = [Math]::Round((0.28 * $ch + ($cy / $scale)) / $ch, 4)
-              $null = $phrases.Add([PSCustomObject]@{ text = $curText.Trim(); fx = $fx; fy = $fy })
-            }
-            $curText = $wd.Text
-            $curX0 = $wd.X; $curX1 = $wd.Right; $curCySum = $wd.Cy; $curCount = 1
-          }
-          $prevCy = $wd.Cy
-          $prevRight = $wd.Right
-        }
-        if ($curCount -gt 0) {
-          $cx = ($curX0 + $curX1) * 0.5
-          $cy = $curCySum / $curCount
-          $fx = [Math]::Round((0.08 * $cw + ($cx / $scale)) / $cw, 4)
-          $fy = [Math]::Round((0.28 * $ch + ($cy / $scale)) / $ch, 4)
-          $null = $phrases.Add([PSCustomObject]@{ text = $curText.Trim(); fx = $fx; fy = $fy })
+      $ocrRes = Invoke-OcrPass $hcBmp
+      $phrases = Extract-LinePhrases $ocrRes $scale $cw $ch $nw
+      if ($phrases.Count -lt 2) {
+        $rawRes = Invoke-OcrPass $ocrBmp
+        $rawPhrases = Extract-LinePhrases $rawRes $scale $cw $ch $nw
+        if ($rawPhrases.Count -gt $phrases.Count) {
+          foreach ($rp in $rawPhrases) { $null = $phrases.Add($rp) }
         }
       }
 
@@ -640,7 +671,8 @@ while ($true) {
       [Console]::Out.WriteLine($payload)
       [Console]::Out.Flush()
     } finally {
-      if ($ocrBmp -ne $bmp) { $ocrBmp.Dispose() }
+      $hcBmp.Dispose()
+      $ocrBmp.Dispose()
     }
   } finally {
     $bmp.Dispose()
@@ -651,7 +683,11 @@ while ($true) {
     const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
     mayhemOcrProc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'ignore']
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    mayhemOcrProc.stderr.on('data', d => {
+      const msg = String(d || '').trim();
+      if (msg) console.warn('[mayhem-ocr stderr]', msg.slice(0, 300));
     });
     let buf = '';
     mayhemOcrProc.stdout.on('data', async chunk => {
@@ -750,7 +786,7 @@ function startOverlayPollLoop() {
         overlayConfig.showMayhemAugments !== false &&
         st.inGame &&
         !st.isLoadingScreen &&
-        (st.mayhem?.activeMode || st.isAram || st.gameMode === 'ARAM' || overlayConfig.forceMayhemMode)
+        (st.mayhem?.activeMode || st.isAram || ['ARAM', 'KIWI', 'CHERRY'].includes(String(st.gameMode || '').toUpperCase()) || overlayConfig.forceMayhemMode)
       );
       if (wantsMayhemOcr) startMayhemOcrWatcher();
       else stopMayhemOcrWatcher();

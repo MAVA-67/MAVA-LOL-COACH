@@ -12,6 +12,7 @@ import { getChampionRoleRates } from './src/rolePredictor.mjs';
 import { evaluateLiveDraft } from './src/liveDraftEngine.mjs';
 import { computeDiamondCsBenchmark, computeSkillLevelUpPlan, computeTabGoldDiff, computeJungleWardAdvisor, computeAdaptiveInGameBuild, computeLiveCooldownBoard, buildSimulatedInGamePreviewData } from './src/overlayEngine.mjs';
 import {
+  getMayhemStaticCatalog,
   getMayhemChampionGuide,
   getMayhemRankingSummary,
   matchMayhemAugmentCards,
@@ -43,7 +44,8 @@ const overlayStateTracker = {
   },
   mayhemOcr: {
     phrases: [],
-    updatedAt: 0
+    updatedAt: 0,
+    emptyStreak: 0
   },
   mayhemAutoDetectedByOcr: false,
   preview: {
@@ -566,12 +568,16 @@ const server = http.createServer(async (req, res) => {
         const freshOcr = (Date.now() - overlayStateTracker.mayhemOcr.updatedAt) < 7500;
         const champLookup = String(me.rawChampionName || '').split('_').pop() || me.championName || 'Yasuo';
         let preGuide = null;
+        let preStaticCat = null;
         let preMatchedCards = [];
         if (ctx.isMayhem || gameMode === 'KIWI' || gameMode === 'CHERRY' || forceMayhemParam || isAramMap) {
           if (freshOcr && overlayStateTracker.mayhemOcr.phrases.length) {
-            preGuide = await getMayhemChampionGuide(champLookup, catalog);
-            preMatchedCards = matchMayhemAugmentCards(overlayStateTracker.mayhemOcr.phrases, preGuide);
-            if (preMatchedCards.length >= 2) {
+            [preGuide, preStaticCat] = await Promise.all([
+              getMayhemChampionGuide(champLookup, catalog),
+              getMayhemStaticCatalog().catch(() => null)
+            ]);
+            preMatchedCards = matchMayhemAugmentCards(overlayStateTracker.mayhemOcr.phrases, preGuide, preStaticCat);
+            if (preMatchedCards.length >= 2 || (preMatchedCards.length === 1 && preMatchedCards[0].confidence >= 0.88)) {
               overlayStateTracker.mayhemAutoDetectedByOcr = true;
             }
           }
@@ -662,10 +668,11 @@ const server = http.createServer(async (req, res) => {
         let mayhem = null;
         if (isMayhemMode) {
           const guide = preGuide || await getMayhemChampionGuide(champLookup, catalog);
+          const staticCat = preStaticCat || await getMayhemStaticCatalog().catch(() => null);
           const matchedCards = freshOcr
-            ? (preMatchedCards.length ? preMatchedCards : matchMayhemAugmentCards(overlayStateTracker.mayhemOcr.phrases, guide))
+            ? (preMatchedCards.length ? preMatchedCards : matchMayhemAugmentCards(overlayStateTracker.mayhemOcr.phrases, guide, staticCat))
             : [];
-          const offeredCards = (matchedCards.length >= 2 || (matchedCards.length === 1 && (isDead || gameTimeSec < 180)))
+          const offeredCards = (matchedCards.length >= 2 || (matchedCards.length === 1 && (matchedCards[0].confidence >= 0.88 || isDead || gameTimeSec < 210)))
             ? matchedCards
             : [];
           mayhem = {
@@ -927,12 +934,27 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/mayhem/ocr') {
       const body = await readJsonBody(req);
-      const phrases = body?.clear ? [] : (Array.isArray(body?.phrases) ? body.phrases : []);
-      overlayStateTracker.mayhemOcr = {
-        phrases,
-        updatedAt: Date.now()
-      };
-      return sendJson(res, 200, { ok: true, count: phrases.length });
+      if (body?.clear) {
+        overlayStateTracker.mayhemOcr = { phrases: [], updatedAt: Date.now(), emptyStreak: 0 };
+        return sendJson(res, 200, { ok: true, count: 0 });
+      }
+      const phrases = Array.isArray(body?.phrases) ? body.phrases : [];
+      if (phrases.length > 0) {
+        overlayStateTracker.mayhemOcr = {
+          phrases,
+          updatedAt: Date.now(),
+          emptyStreak: 0
+        };
+      } else {
+        const cur = overlayStateTracker.mayhemOcr;
+        const streak = Number(cur.emptyStreak || 0) + 1;
+        if (streak >= 2 || (Date.now() - Number(cur.updatedAt || 0)) > 1600) {
+          overlayStateTracker.mayhemOcr = { phrases: [], updatedAt: Date.now(), emptyStreak: streak };
+        } else {
+          cur.emptyStreak = streak;
+        }
+      }
+      return sendJson(res, 200, { ok: true, count: overlayStateTracker.mayhemOcr.phrases.length });
     }
 
     if (req.method === 'POST' && pathname === '/api/overlays/preview') {

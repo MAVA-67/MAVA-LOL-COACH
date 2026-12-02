@@ -494,16 +494,19 @@ function renderOverlay(payload) {
 
   if (config.showMayhemAugments !== false && cardsToRender.length) {
     cardsToRender.forEach((card, idx) => {
-      const cardX = Math.round(Number(card.fx ?? 0.5) * winW) + Number(config.mayhemOffsetX ?? 0);
-      const badgeTop = Math.round((Number(card.fy ?? 0.415) + 0.325) * winH) + Math.round(Number(config.mayhemCardOffsetY ?? 0) * resScale);
+      const cardX = Math.max(130, Math.min(winW - 130, Math.round(Number(card.fx ?? 0.5) * winW) + Number(config.mayhemOffsetX ?? 0)));
+      const rawRatio = Number(card.fy ?? 0.415) + (state.inGame ? 0.275 : 0.325);
+      const clampedRatio = state.inGame ? Math.max(0.62, Math.min(0.84, rawRatio)) : rawRatio;
+      const badgeTop = Math.max(8, Math.min(winH - 96, Math.round(clampedRatio * winH) + Math.round(Number(config.mayhemCardOffsetY ?? 0) * resScale)));
       const tCls = tierCssClass(card.tier);
+      const cardTitle = card.displayName || (card.matchedLang === 'en' ? card.nameEn : card.nameEs) || card.nameEs || card.nameEn;
 
       if (!state.inGame && (state.isPreview || editMode)) {
         const ghostBottomY = badgeTop - 10;
         parts.push(`
           <div class="ov-mayhem-ghost-card" style="left: ${cardX}px; top: ${ghostBottomY}px;">
-            ${card.icon ? `<img src="${esc(card.icon)}" alt="${esc(card.nameEs)}" />` : ''}
-            <div class="ov-mayhem-ghost-title">${esc(card.nameEs)}</div>
+            ${card.icon ? `<img src="${esc(card.icon)}" alt="${esc(cardTitle)}" />` : ''}
+            <div class="ov-mayhem-ghost-title">${esc(cardTitle)}</div>
             <div class="ov-mayhem-ghost-sub">${esc(card.rarityEs || 'Aumento')} · Carta simulada</div>
           </div>
         `);
@@ -515,9 +518,9 @@ function renderOverlay(payload) {
           <div class="mayhem-badge-main">
             <div class="mayhem-tier-box num">${esc(card.tier)}</div>
             <div class="mayhem-badge-info">
-              <div class="mayhem-badge-name">${esc(card.nameEs)}</div>
+              <div class="mayhem-badge-name">${esc(cardTitle)}</div>
               <div class="mayhem-badge-meta num">
-                <span>#${card.rank || '-'} ${esc(champLabel)}</span>
+                <span>${card.rank ? `#${card.rank} ` : ''}${esc(champLabel)}</span>
                 <span>·</span>
                 <span>${card.winRatePct ?? '-'}% WR</span>
               </div>
@@ -529,10 +532,9 @@ function renderOverlay(payload) {
     });
   }
 
-  // 6. ARAM Mayhem Top 3 Builds Mini-HUD (Best #1 -> Worst #3)
+  // 6. ARAM Mayhem Top 3 Builds Mini-HUD (Best #1 -> Worst #3) — SOLO visible al mantener TAB (o editar posición)
   const mayhemBuilds = Array.isArray(mayhem?.builds) ? mayhem.builds : [];
-  const mayhemAlwaysWindow = Boolean(mayhem?.isDead || Number(state.gameTimeSec || 0) < 95);
-  if (config.showMayhemBuildsHud !== false && mayhemBuilds.length && (mayhemCards.length || isTabActive || mayhemAlwaysWindow || state.isPreview || editMode)) {
+  if (config.showMayhemBuildsHud !== false && mayhemBuilds.length && (isTabActive || editMode)) {
     const ySc = autoSync ? resScale : 1;
     const bx = Math.max(8, Math.min(Math.max(8, winW - 290), Math.round(Number(config.mayhemBuildsX ?? 18) * xScale)));
     const by = Math.max(6, Math.min(Math.max(6, winH - 220), Math.round(Number(config.mayhemBuildsY ?? 140) * ySc)));
