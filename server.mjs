@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getSummonerBundle, getMatchDetail, getChampionMeta, getDDragonCatalog, getChampionUltCdsCatalog, warmChampionRunesMeta, getCachedChampionRunesMetaMap, loadMoreSummonerMatches, searchSummonersAutocomplete } from './src/opggClient.mjs';
+import { resolveProStreamerProfileBySlug, lookupStreamerByRiotId, toCompactBadge } from './src/streamerProEngine.mjs';
 import { ITEMS_DB, CHAMPIONS_MATH, TACTICAL_PLAYBOOK, ENEMY_ARCHETYPES } from './src/lolMathData.mjs';
 import { getCoachConfig, setCoachConfig, askGeminiCoach } from './src/geminiCoach.mjs';
 import { getLiveClientSnapshot, getOverlayLiveContext, readLolHudConfig, importBuildToLolClient, importRunesToLolClient, applySummonerSpellsInChampSelect, performChampSelectActionInLolClient } from './src/lcuBridge.mjs';
@@ -250,15 +251,35 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, bundle);
     }
 
-    // API: Live OP.GG Summoner Autocomplete (for search bar dropdown)
+    // API: Live OP.GG Summoner + Pro/Streamer Autocomplete (for search bar dropdown)
     if (req.method === 'GET' && pathname === '/api/summoner-search') {
       const q = (url.searchParams.get('q') || '').trim();
       const region = url.searchParams.get('region') || 'euw';
       if (q.length < 1) {
-        return sendJson(res, 200, { results: [] });
+        return sendJson(res, 200, { results: [], streamers: [] });
       }
-      const results = await searchSummonersAutocomplete(q, region);
-      return sendJson(res, 200, { results });
+      const out = await searchSummonersAutocomplete(q, region);
+      return sendJson(res, 200, {
+        results: Array.isArray(out) ? out : (out?.players || []),
+        streamers: Array.isArray(out) ? [] : (out?.streamers || [])
+      });
+    }
+
+    // API: Streamer / Pro Player Multi-Account Hub
+    if (req.method === 'GET' && pathname === '/api/streamer-profile') {
+      const slug = (url.searchParams.get('slug') || '').trim();
+      const riotId = (url.searchParams.get('riotId') || '').trim();
+      const region = (url.searchParams.get('region') || 'euw').trim().toLowerCase();
+      let profile = null;
+      if (slug) {
+        profile = await resolveProStreamerProfileBySlug(slug);
+      } else if (riotId) {
+        profile = await lookupStreamerByRiotId(riotId, region);
+      }
+      if (!profile) {
+        return sendJson(res, 404, { error: 'Streamer o Pro Player no encontrado' });
+      }
+      return sendJson(res, 200, { profile: toCompactBadge(profile) });
     }
 
     // API: Paginate 20 older matches for a summoner

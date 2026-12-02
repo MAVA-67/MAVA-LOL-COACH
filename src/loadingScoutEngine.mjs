@@ -4,6 +4,7 @@
 // - Champion Proficiency classifier (OTP / Main / High Mastery / Low Games / First-Time / Bad WR)
 // - Playstyle summary + App Usage + Green Strengths & Red Weaknesses for all 10 lobby players
 import { callOpggTool, resolveChampImages } from './opggClient.mjs';
+import { resolveStreamersForRiotIds, getCachedStreamerByRiotId, normalizeRiotIdKey } from './streamerProEngine.mjs';
 
 const PLAYER_CACHE_TTL_MS = 10 * 60 * 1000;
 const OPGG_TIMEOUT_MS = 7500;
@@ -483,6 +484,7 @@ function makeInitialPlayerCard(raw, isAlly, region, ddragonCatalog, fallbackTeam
     teamParticipantId: raw?.teamParticipantId || null,
     masteryPoints: Number(raw?.masteryPoints || 0),
     masteryLevel: Number(raw?.masteryLevel || 0),
+    creator: (gameName && tagLine) ? getCachedStreamerByRiotId(`${gameName}#${tagLine}`) : null,
     scoutingStatus: (gameName && tagLine) ? 'loading' : 'unavailable',
     rankText: (gameName && tagLine) ? 'Cargando OP.GG...' : 'Sin Riot ID',
     soloWinRate: null,
@@ -532,6 +534,15 @@ function serializeLobby(entry) {
 
 async function runLobbyScoutingAsync(entry, ddragonCatalog) {
   const allPlayers = [...entry.allies, ...entry.enemies];
+  resolveStreamersForRiotIds(allPlayers.map(p => p.riotId), { maxNetwork: 10 })
+    .then(map => {
+      for (const p of allPlayers) {
+        const hit = map?.[normalizeRiotIdKey(p.riotId)];
+        if (hit) p.creator = hit;
+      }
+      entry.updatedAt = Date.now();
+    })
+    .catch(() => {});
   let cursor = 0;
 
   async function worker() {

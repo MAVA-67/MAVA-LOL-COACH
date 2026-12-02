@@ -4,6 +4,17 @@ import path from 'node:path';
 import { fetchLcuMatchHistoryForSummoner } from './lcuBridge.mjs';
 import { getMayhemStaticCatalog } from './aramMayhemEngine.mjs';
 import {
+  searchProStreamers,
+  lookupStreamerByRiotId,
+  resolveStreamersForRiotIds,
+  getCachedStreamerByRiotId,
+  fetchTwitchVodsForChannel,
+  matchGameToTwitchVod,
+  toCompactBadge,
+  toPlatformId,
+  normalizeRiotIdKey
+} from './streamerProEngine.mjs';
+import {
   classifyMatchQueue,
   classifyTeamFate,
   classifyTeamQuality,
@@ -95,16 +106,82 @@ function tierToTotalLp(tier, division, lp = 0) {
   return tIdx * 400 + divToIdx(division) * 100 + Math.max(0, Math.min(99, Number(lp || 0)));
 }
 
-function totalLpToTierObj(totalLp) {
+const DEFAULT_CUTOFFS = {
+  EUW: { gmCutoffLp: 1850, challCutoffLp: 2450, challenger1st: 4400 },
+  KR: { gmCutoffLp: 1380, challCutoffLp: 1880, challenger1st: 3900 },
+  NA: { gmCutoffLp: 1380, challCutoffLp: 2000, challenger1st: 4200 },
+  EUNE: { gmCutoffLp: 950, challCutoffLp: 1500, challenger1st: 3200 },
+  BR: { gmCutoffLp: 950, challCutoffLp: 1500, challenger1st: 3200 },
+};
+const TIER_CUTOFFS_FILE = path.resolve(process.cwd(), '.cache', 'tier-cutoffs.json');
+let tierCutoffsMem = null;
+
+function loadTierCutoffsDisk() {
+  if (tierCutoffsMem) return tierCutoffsMem;
+  try {
+    if (fs.existsSync(TIER_CUTOFFS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(TIER_CUTOFFS_FILE, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        tierCutoffsMem = parsed;
+        return tierCutoffsMem;
+      }
+    }
+  } catch { /* ignore */ }
+  tierCutoffsMem = {};
+  return tierCutoffsMem;
+}
+
+export async function getRegionTierCutoffs(region = 'euw') {
+  const regUpper = String(region || 'euw').toUpperCase();
+  const cache = loadTierCutoffsDisk();
+  const hit = cache[regUpper];
+  if (hit && (Date.now() - Number(hit.ts || 0)) < 60 * 60 * 1000) {
+    return hit;
+  }
+
+  const fb = DEFAULT_CUTOFFS[regUpper] || { gmCutoffLp: 1100, challCutoffLp: 1650, challenger1st: 3200 };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2800);
+  try {
+    const plat = toPlatformId(region);
+    const res = await fetch(`https://b2c-api-cdn.deeplol.gg/summoner/tier_cut_off?platform_id=${encodeURIComponent(plat)}`, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: controller.signal
+    });
+    if (res.ok) {
+      const json = await res.json();
+      const gm = Number(json?.grandmaster_cut_off || fb.gmCutoffLp);
+      const ch = Number(json?.challenger_cut_off || fb.challCutoffLp);
+      const c1 = Number(json?.challenger_1st || fb.challenger1st);
+      if (gm > 0 && ch >= gm) {
+        const entry = { region: regUpper, gmCutoffLp: gm, challCutoffLp: ch, challenger1st: c1, ts: Date.now() };
+        cache[regUpper] = entry;
+        try {
+          fs.mkdirSync(path.dirname(TIER_CUTOFFS_FILE), { recursive: true });
+          fs.writeFileSync(TIER_CUTOFFS_FILE, JSON.stringify(cache), 'utf8');
+        } catch { /* ignore */ }
+        return entry;
+      }
+    }
+  } catch { /* fallback below */ } finally {
+    clearTimeout(timer);
+  }
+  return hit || { region: regUpper, ...fb, ts: Date.now() };
+}
+
+function totalLpToTierObj(totalLp, tierCutoffs = null) {
   const clamped = Math.max(0, Math.round(Number(totalLp || 0)));
   if (clamped >= 2800) {
     const lp = clamped - 2800;
-    const tier = lp >= 550 ? 'CHALLENGER' : lp >= 250 ? 'GRANDMASTER' : 'MASTER';
+    const gmCut = Number(tierCutoffs?.gmCutoffLp || 1400);
+    const chCut = Number(tierCutoffs?.challCutoffLp || 1900);
+    const tier = lp >= chCut ? 'CHALLENGER' : lp >= gmCut ? 'GRANDMASTER' : 'MASTER';
     return {
       tier,
       tierEs: TIER_ES[tier],
       division: '',
       lp,
+      divisionLabelEs: `${TIER_ES[tier]} (${lp} LP)`,
       label: `${tier} · ${lp} LP`,
       shortLabel: `${lp} LP`,
       tierImage: medalUrl(tier),
@@ -124,6 +201,7 @@ function totalLpToTierObj(totalLp) {
     tierEs: TIER_ES[tier],
     division,
     lp,
+    divisionLabelEs: `${TIER_ES[tier] || tier} ${division}`,
     label: `${tier} ${division} - ${lp} LP`,
     shortLabel: `${division} - ${lp} LP`,
     tierImage: medalUrl(tier),
@@ -1139,7 +1217,115 @@ function parseLobbyAverageTotalLp(avgTierStr) {
   return tierToTotalLp(parts[0], parts[1] || 'IV', 50);
 }
 
-function buildRankedAnalytics(s, soloRank, flexRank, matches) {
+function soloTimelineDiskPath(region, gameName, tagLine) {
+  const safeKey = `${region.toLowerCase()}_${gameName.toLowerCase()}_${tagLine.toLowerCase()}_solo_timeline`.replace(/[^a-z0-9_#-]/g, '_');
+  return path.join(SUMMONER_HISTORY_DIR, `${safeKey}.json`);
+}
+
+async function fetchOpggSoloLpHistories(region, summonerInternalId) {
+  if (!summonerInternalId) return [];
+  const reg = String(region || 'euw').toLowerCase();
+  const url = `https://lol-api-summoner.op.gg/api/${encodeURIComponent(reg)}/summoners/${encodeURIComponent(summonerInternalId)}/lp-histories?game_type=SOLORANKED`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3200);
+  try {
+    const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: controller.signal });
+    if (!res.ok) return [];
+    const json = await res.json();
+    return Array.isArray(json?.data) ? json.data : [];
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchSeasonSoloTimeline(region, summonerId, gameName, tagLine, targetRiotId, targetPuuid, forceRefresh = false, maxPages = 5) {
+  if (!summonerId) return { soloMatches: [], lpSnapshots: [] };
+  const file = soloTimelineDiskPath(region, gameName, tagLine);
+  let cached = null;
+  try {
+    if (fs.existsSync(file)) {
+      cached = JSON.parse(fs.readFileSync(file, 'utf8'));
+    }
+  } catch { cached = null; }
+
+  const TTL = 2 * 60 * 60 * 1000;
+  if (!forceRefresh && cached?.fetchedAt && (Date.now() - cached.fetchedAt) < TTL && Array.isArray(cached.soloMatches) && cached.soloMatches.length) {
+    return cached;
+  }
+
+  const existingById = new Map((cached?.soloMatches || []).map(m => [String(m.id), m]));
+  const [gn, tl] = String(targetRiotId || `${gameName}#${tagLine}`).split('#');
+
+  const extractSlim = (g) => {
+    const rawParts = Array.isArray(g?.participants) ? g.participants : [];
+    const me = rawParts.find(p =>
+      (p.summoner?.summoner_id && p.summoner.summoner_id === summonerId)
+      || (targetPuuid && p.summoner?.puuid === targetPuuid)
+      || (gn && tl && String(p.summoner?.game_name || '').toLowerCase() === gn.toLowerCase() && String(p.summoner?.tagline || '').toLowerCase() === tl.toLowerCase())
+    );
+    if (!me || g.is_remake) return null;
+    const preGameLp = (me.tier_info?.tier && me.tier_info?.lp != null)
+      ? tierToTotalLp(me.tier_info.tier, me.tier_info.division, me.tier_info.lp)
+      : null;
+    const k = me.stats?.kill || 0;
+    const d = me.stats?.death || 0;
+    const a = me.stats?.assist || 0;
+    return {
+      id: String(g.id),
+      ts: Date.parse(g.created_at || '') || 0,
+      date: g.created_at,
+      isWin: me.stats?.result === 'WIN',
+      championName: pChampName(me),
+      kda: `${k}/${d}/${a}`,
+      preGameLp,
+    };
+  };
+  function pChampName(me) {
+    return me?.champion_name || '';
+  }
+
+  const lpHistPromise = fetchOpggSoloLpHistories(region, summonerId).catch(() => []);
+  let cursor = null;
+  let reachedCached = false;
+  for (let page = 0; page < maxPages; page++) {
+    const resp = await fetchOpggWebGamesPage(region, summonerId, { limit: 20, gameType: 'SOLORANKED', endedAt: cursor });
+    const rows = resp?.data || [];
+    if (!rows.length) break;
+    for (const g of rows) {
+      const slim = extractSlim(g);
+      if (!slim || !slim.ts) continue;
+      if (existingById.has(slim.id) && existingById.get(slim.id)?.preGameLp != null && !forceRefresh) {
+        reachedCached = true;
+      }
+      existingById.set(slim.id, slim);
+    }
+    if (reachedCached && page >= 0) break;
+    cursor = resp?.meta?.last_game_created_at || rows[rows.length - 1]?.created_at;
+    if (rows.length < 20 || !cursor) break;
+  }
+
+  const lpSnapshotsRaw = await lpHistPromise;
+
+  const soloMatches = Array.from(existingById.values()).sort((a, b) => a.ts - b.ts);
+  const lpSnapshots = lpSnapshotsRaw
+    .map(h => ({
+      ts: Date.parse(h.created_at || '') || 0,
+      date: h.created_at,
+      totalLp: tierToTotalLp(h.tier_info?.tier, h.tier_info?.division, h.tier_info?.lp) ?? h.elo_point ?? null,
+    }))
+    .filter(p => p.ts > 0 && p.totalLp != null);
+
+  const payload = { fetchedAt: Date.now(), soloMatches, lpSnapshots };
+  try {
+    fs.mkdirSync(SUMMONER_HISTORY_DIR, { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(payload), 'utf8');
+  } catch { /* ignore */ }
+  return payload;
+}
+
+function buildRankedAnalytics(s, soloRank, flexRank, matches, seasonSoloData = null, tierCutoffs = null) {
   const soloTotalLp = soloRank ? (tierToTotalLp(soloRank.tier_info?.tier, soloRank.tier_info?.division, soloRank.tier_info?.lp) ?? 2000) : null;
   const ladder = s.ladder_rank?.rank ? {
     rank: s.ladder_rank.rank,
@@ -1156,70 +1342,190 @@ function buildRankedAnalytics(s, soloRank, flexRank, matches) {
   const formatPeak = (raw, currentQueue) => {
     const rawLp = raw?.tier ? tierToTotalLp(raw.tier, raw.division, raw.lp) : null;
     const curLp = currentQueue?.tier_info?.tier ? tierToTotalLp(currentQueue.tier_info.tier, currentQueue.tier_info.division, currentQueue.tier_info.lp) : null;
-    if (rawLp != null && (curLp == null || rawLp >= curLp)) {
-      return totalLpToTierObj(rawLp);
+    const chosenLp = (rawLp != null && (curLp == null || rawLp >= curLp)) ? rawLp : curLp;
+    const chosenTierRaw = (rawLp != null && (curLp == null || rawLp >= curLp)) ? raw?.tier : currentQueue?.tier_info?.tier;
+    if (chosenLp == null) return null;
+    const baseObj = totalLpToTierObj(chosenLp, tierCutoffs);
+    const officialUpper = chosenTierRaw ? String(chosenTierRaw).toUpperCase() : '';
+    if (officialUpper && TIER_ORDER.includes(officialUpper) && officialUpper !== baseObj.tier) {
+      const lpNum = chosenLp >= 2800 ? chosenLp - 2800 : baseObj.lp;
+      return {
+        ...baseObj,
+        tier: officialUpper,
+        tierEs: TIER_ES[officialUpper] || officialUpper,
+        divisionLabelEs: chosenLp >= 2800 ? `${TIER_ES[officialUpper]} (${lpNum} LP)` : baseObj.divisionLabelEs,
+        label: chosenLp >= 2800 ? `${officialUpper} · ${lpNum} LP` : baseObj.label,
+        tierImage: medalUrl(officialUpper),
+        color: TIER_COLORS[officialUpper] || baseObj.color,
+      };
     }
-    if (curLp != null) return totalLpToTierObj(curLp);
-    return null;
+    return baseObj;
   };
 
   const soloPeak = formatPeak(soloPeakRaw, soloRank);
   const flexPeak = formatPeak(flexPeakRaw, flexRank);
 
-  // Estimate MMR from recent SOLORANKED lobbies blended with current LP & WR
+  // Estimate MMR from recent SOLORANKED lobbies (recency-weighted) blended with current LP & WR
   let estimatedMmr = null;
   if (soloTotalLp != null) {
     const soloMatches = matches.filter(m => m.queueKey === 'solo');
-    const lobbyVals = soloMatches.map(m => parseLobbyAverageTotalLp(m.averageTier)).filter(v => v != null);
-    const avgLobby = lobbyVals.length ? lobbyVals.reduce((a, b) => a + b, 0) / lobbyVals.length : soloTotalLp;
+    let lSum = 0;
+    let lWeight = 0;
+    soloMatches.forEach((m, idx) => {
+      const val = parseLobbyAverageTotalLp(m.averageTier);
+      if (val != null) {
+        const w = idx < 10 ? 2.2 : 1.0;
+        lSum += val * w;
+        lWeight += w;
+      }
+    });
+    const avgLobby = lWeight > 0 ? lSum / lWeight : soloTotalLp;
     const wr = soloRank ? ((soloRank.win || 0) / Math.max(1, (soloRank.win || 0) + (soloRank.lose || 0))) * 100 : 50;
-    const mmrLp = Math.round(avgLobby * 0.65 + soloTotalLp * 0.35 + (wr - 50) * 1.8);
-    estimatedMmr = totalLpToTierObj(mmrLp);
+    const mmrLp = Math.round(avgLobby * 0.55 + soloTotalLp * 0.45 + (wr - 50) * 2.0);
+    estimatedMmr = totalLpToTierObj(mmrLp, tierCutoffs);
   }
 
-  // Build chronological LP series from lp_histories + dated SOLORANKED matches + current rank
+  // Build full-season chronological LP series combining seasonSoloData + bundle matches + lp_histories
   const series = [];
   if (soloTotalLp != null) {
     const nowTs = Date.now();
-    const lpSnapshots = (s.lp_histories || [])
-      .map(h => ({
+    const lpSnapshots = [
+      ...(s.lp_histories || []).map(h => ({
         ts: Date.parse(h.created_at || '') || 0,
         date: h.created_at,
-        totalLp: tierToTotalLp(h.tier_info?.tier, h.tier_info?.division, h.tier_info?.lp) ?? h.elo_point ?? soloTotalLp,
-      }))
-      .filter(p => p.ts > 0)
-      .sort((a, b) => a.ts - b.ts);
+        totalLp: tierToTotalLp(h.tier_info?.tier, h.tier_info?.division, h.tier_info?.lp) ?? h.elo_point ?? null,
+      })),
+      ...(seasonSoloData?.lpSnapshots || [])
+    ].filter(p => p.ts > 0 && p.totalLp != null).sort((a, b) => a.ts - b.ts);
 
-    const soloGames = matches
-      .filter(m => m.queueKey === 'solo' && Date.parse(m.createdAt || '') > 0)
-      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-
-    // Step backward from current SoloQ LP across recent Solo/Duo games to trace true recent curve
-    const walked = [];
-    let cursorLp = soloTotalLp;
-    walked.push({ ts: nowTs, date: new Date(nowTs).toISOString(), totalLp: cursorLp });
-    for (const g of soloGames.slice(0, 20)) {
-      const ts = Date.parse(g.createdAt);
-      const snap = lpSnapshots.find(sp => Math.abs(sp.ts - ts) < 12 * 3600 * 1000);
-      cursorLp = snap ? snap.totalLp : Math.max(0, cursorLp + (g.isWin ? -20 : 19));
-      walked.push({ ts, date: g.createdAt, totalLp: cursorLp });
+    const byId = new Map();
+    for (const m of matches.filter(x => x.queueKey === 'solo')) {
+      const ts = Date.parse(m.createdAt || '') || 0;
+      if (!ts) continue;
+      byId.set(String(m.id), {
+        id: String(m.id),
+        ts,
+        date: m.createdAt,
+        isWin: Boolean(m.isWin ?? m.win),
+        championName: m.champion?.name || '',
+        kda: m.kda || '',
+        preGameLp: m.myPreGameLp ?? null,
+      });
     }
-    for (const sp of lpSnapshots) {
-      if (!walked.some(w => Math.abs(w.ts - sp.ts) < 6 * 3600 * 1000)) {
-        walked.push(sp);
+    for (const sm of (seasonSoloData?.soloMatches || [])) {
+      if (!sm?.ts) continue;
+      const prev = byId.get(String(sm.id));
+      byId.set(String(sm.id), {
+        ...(prev || {}),
+        ...sm,
+        championName: prev?.championName || sm.championName || '',
+        kda: prev?.kda || sm.kda || '',
+        preGameLp: sm.preGameLp ?? prev?.preGameLp ?? null,
+      });
+    }
+
+    const chronoGames = Array.from(byId.values()).sort((a, b) => a.ts - b.ts);
+    const walked = [];
+
+    if (chronoGames.length) {
+      // Estimate post-game LP for every game using exact preGameLp + W/L oscillation when preGameLp froze on same day
+      const rawAnchors = new Array(chronoGames.length).fill(null);
+      for (let i = 0; i < chronoGames.length; i++) {
+        if (chronoGames[i].preGameLp != null) {
+          // postGame LP is roughly next game's preGameLp if close, or preGameLp +/- 20
+          rawAnchors[i] = chronoGames[i].preGameLp + (chronoGames[i].isWin ? 20 : -19);
+        }
+      }
+      // Backward fill any leading nulls from first known anchor
+      let nextKnown = soloTotalLp;
+      for (let i = chronoGames.length - 1; i >= 0; i--) {
+        if (rawAnchors[i] == null) {
+          rawAnchors[i] = Math.max(0, nextKnown);
+          nextKnown = Math.max(0, nextKnown + (chronoGames[i].isWin ? -20 : 19));
+        } else {
+          nextKnown = rawAnchors[i];
+        }
+      }
+
+      // Smooth duplicate consecutive raw preGameLp plateaus so W/L waves remain authentic
+      let prevPreLp = null;
+      let cursor = rawAnchors[0];
+      const usedSnapIdx = new Set();
+      for (let i = 0; i < chronoGames.length; i++) {
+        const g = chronoGames[i];
+        const nextG = chronoGames[i + 1];
+        const snapIdx = lpSnapshots.findIndex((sp, idx) => !usedSnapIdx.has(idx) && Math.abs(sp.ts - g.ts) < 20 * 60 * 1000);
+        if (snapIdx >= 0) {
+          usedSnapIdx.add(snapIdx);
+          cursor = lpSnapshots[snapIdx].totalLp;
+        } else if (nextG && nextG.preGameLp != null && nextG.preGameLp !== g.preGameLp) {
+          // Exact post-game LP directly observed as the next game's preGameLp!
+          cursor = nextG.preGameLp;
+        } else if (g.preGameLp != null && g.preGameLp !== prevPreLp) {
+          cursor = Math.max(0, g.preGameLp + (g.isWin ? 20 : -19));
+        } else {
+          cursor = Math.max(0, cursor + (g.isWin ? 20 : -19));
+        }
+        prevPreLp = g.preGameLp;
+        walked.push({
+          ts: g.ts,
+          date: g.date,
+          totalLp: cursor,
+          isWin: g.isWin,
+          championName: g.championName,
+          kda: g.kda,
+        });
+      }
+      // Re-anchor final point cleanly to actual live soloTotalLp
+      if (walked.length) {
+        walked[walked.length - 1].totalLp = soloTotalLp;
       }
     }
+
+    for (const sp of lpSnapshots) {
+      if (!walked.some(w => Math.abs(w.ts - sp.ts) < 4 * 3600 * 1000)) {
+        walked.push({ ts: sp.ts, date: sp.date, totalLp: sp.totalLp });
+      }
+    }
+    if (!walked.length) {
+      walked.push({ ts: nowTs, date: new Date(nowTs).toISOString(), totalLp: soloTotalLp });
+    }
     walked.sort((a, b) => a.ts - b.ts);
-    for (const pt of walked) {
-      const tObj = totalLpToTierObj(pt.totalLp);
+
+    const officialSoloTier = soloRank?.tier_info?.tier ? String(soloRank.tier_info.tier).toUpperCase() : '';
+    walked.forEach((pt, idx) => {
+      let tObj = totalLpToTierObj(pt.totalLp, tierCutoffs);
+      if (idx === walked.length - 1 && officialSoloTier && TIER_ORDER.includes(officialSoloTier)) {
+        const offIdx = TIER_ORDER.indexOf(officialSoloTier);
+        const lpNum = Math.round(Number(soloRank?.tier_info?.lp ?? tObj.lp ?? 0));
+        const divRom = offIdx >= 7 ? '' : (divToRoman(soloRank?.tier_info?.division) || tObj.division);
+        tObj = {
+          ...tObj,
+          tier: officialSoloTier,
+          tierEs: TIER_ES[officialSoloTier] || officialSoloTier,
+          division: divRom,
+          lp: lpNum,
+          divisionLabelEs: offIdx >= 7 ? `${TIER_ES[officialSoloTier]} (${lpNum} LP)` : `${TIER_ES[officialSoloTier] || officialSoloTier} ${divRom}`.trim(),
+          label: offIdx >= 7 ? `${officialSoloTier} · ${lpNum} LP` : `${officialSoloTier} ${divRom} - ${lpNum} LP`.trim(),
+          shortLabel: offIdx >= 7 ? `${lpNum} LP` : `${divRom} · ${lpNum} LP`,
+          tierImage: medalUrl(officialSoloTier),
+          color: TIER_COLORS[officialSoloTier] || tObj.color,
+        };
+      }
       series.push({
         date: pt.date,
         ts: pt.ts,
         totalLp: pt.totalLp,
         label: tObj.label,
+        divisionLabelEs: tObj.divisionLabelEs,
         tier: tObj.tier,
+        color: tObj.color,
+        tierImage: tObj.tierImage,
+        isWin: pt.isWin ?? null,
+        championName: pt.championName || '',
+        kda: pt.kda || '',
       });
-    }
+    });
   }
 
   const nowMs = Date.now();
@@ -1466,6 +1772,9 @@ function normalizeOpggWebFullGame(g, targetRiotId, targetPuuid, catalog, mayhemI
     const tUpper = ti?.tier ? String(ti.tier).toUpperCase() : 'UNRANKED';
     const divRom = divToRoman(ti?.division);
     const tierLabel = tUpper !== 'UNRANKED' ? `${TIER_ES[tUpper] || tUpper}${divRom ? ' ' + divRom : ''}` : 'UNRANKED';
+    const selfTierLp = (p.tier_info?.tier && p.tier_info?.lp != null)
+      ? tierToTotalLp(p.tier_info.tier, p.tier_info.division, p.tier_info.lp)
+      : null;
 
     const itemObjs = (p.items || [])
       .map((id, idx) => resolveItemWithMayhem(id, p.items_names?.[idx], catalog, mayhemItemsById))
@@ -1520,6 +1829,7 @@ function normalizeOpggWebFullGame(g, targetRiotId, targetPuuid, catalog, mayhemI
       subStyle: catalog.runeById?.[p.rune?.secondary_page_id] || null,
       items: itemObjs.slice(0, 6),
       trinket,
+      selfTierLp,
     };
   });
 
@@ -1617,6 +1927,7 @@ function normalizeOpggWebFullGame(g, targetRiotId, targetPuuid, catalog, mayhemI
     durationSeconds: durSec,
     durationFormatted: `${Math.floor(durMin)}m ${String(durSec % 60).padStart(2, '0')}s`,
     averageTier: fbTier ? `${fbTier} ${fbDiv}`.trim() : qInfo.queueLabel,
+    myPreGameLp: me.selfTierLp ?? null,
     result: me.win ? 'WIN' : 'LOSE',
     isWin: me.win,
     win: me.win,
@@ -1741,7 +2052,7 @@ function applyCachedMatchDetailsSync(matches, gameName, tagLine) {
   return uncached;
 }
 
-function buildAiPredictionForBundle(soloQueueObj, soloPeak, estimatedMmr, recentMatches = [], teamFateSummary = null) {
+function buildAiPredictionForBundle(soloQueueObj, soloPeak, estimatedMmr, recentMatches = [], teamFateSummary = null, lpHistory = [], tierCutoffs = null) {
   if (!soloQueueObj) return null;
   const currentTotalLp = tierToTotalLp(soloQueueObj.tier, soloQueueObj.division, soloQueueObj.lp);
   if (currentTotalLp == null) return null;
@@ -1752,11 +2063,18 @@ function buildAiPredictionForBundle(soloQueueObj, soloPeak, estimatedMmr, recent
     currentTotalLp,
     recentMatches,
     teamFateSummary,
+    lpHistory,
+    tierCutoffs,
   });
   return predBase ? {
     ...predBase,
-    predictedRank: totalLpToTierObj(predBase.predictedTotalLp),
-    currentRank: totalLpToTierObj(currentTotalLp),
+    predictedRank: totalLpToTierObj(predBase.predictedTotalLp, tierCutoffs),
+    horizonRank: totalLpToTierObj(predBase.horizonTotalLp, tierCutoffs),
+    ceilingRank: totalLpToTierObj(predBase.ceilingTotalLp, tierCutoffs),
+    floorRank: totalLpToTierObj(predBase.floorTotalLp, tierCutoffs),
+    currentRank: totalLpToTierObj(currentTotalLp, tierCutoffs),
+    nextUpRank: totalLpToTierObj(predBase.nextUpTotalLp, tierCutoffs),
+    nextDownRank: totalLpToTierObj(predBase.nextDownTotalLp, tierCutoffs),
   } : null;
 }
 
@@ -1782,7 +2100,8 @@ async function warmUncachedMatchDetailsBackground(bundle, uncachedMatches, regio
           bundle.summoner.soloPeak,
           bundle.summoner.estimatedMmr,
           bundle.recentMatches,
-          bundle.teamFateSummary
+          bundle.teamFateSummary,
+          bundle.summoner.lpHistory || bundle.summoner.lpSeries || []
         );
       }
       setCached(cacheKey, bundle);
@@ -1791,23 +2110,187 @@ async function warmUncachedMatchDetailsBackground(bundle, uncachedMatches, regio
   } catch { /* non-fatal background warm */ }
 }
 
+async function enrichBundleCreatorsAndVods(bundle, region = 'euw', preResolvedTargetProf = undefined) {
+  if (!bundle?.summoner?.gameName) return bundle;
+  const reg = String(region || bundle.summoner.region || 'euw').toLowerCase();
+  const targetRiotId = `${bundle.summoner.gameName}#${bundle.summoner.tagLine}`;
+  const matches = Array.isArray(bundle.recentMatches) ? bundle.recentMatches : [];
+
+  // 1. Check if target summoner is a Pro Player, Ex-Pro or Streamer (DeepLoL + Liquipedia + Twitch)
+  const targetProf = preResolvedTargetProf !== undefined
+    ? preResolvedTargetProf
+    : await lookupStreamerByRiotId(targetRiotId, reg).catch(() => null);
+  bundle.summoner.creatorProfile = targetProf ? toCompactBadge(targetProf) : null;
+
+  // 2. Scan participants (cached hits immediately + top 3 high-elo matches queued for batch resolve)
+  const highEloToProbe = [];
+  const seenProbe = new Set();
+  const tierRank = String(bundle.summoner?.soloQueue?.tier || '').toUpperCase();
+  const isHighElo = ['DIAMOND', 'MASTER', 'GRANDMASTER', 'CHALLENGER'].includes(tierRank);
+
+  matches.forEach((m, mIdx) => {
+    const roster = m.participants?.length ? m.participants : (m.compactRoster || []);
+    for (const p of roster) {
+      const rid = p?.riotId;
+      if (!rid || !String(rid).includes('#')) continue;
+      const hit = getCachedStreamerByRiotId(rid);
+      if (hit) {
+        p.creator = hit;
+      } else if (mIdx < 3 && (isHighElo || ['MASTER', 'GRANDMASTER', 'CHALLENGER'].includes(String(p.tier || '').toUpperCase()))) {
+        const k = normalizeRiotIdKey(rid);
+        if (!seenProbe.has(k)) {
+          seenProbe.add(k);
+          highEloToProbe.push(rid);
+        }
+      }
+    }
+  });
+
+  // Run owner Twitch VOD lookup AND participant creator probes in parallel
+  const [targetTwitchData, resolvedMap] = await Promise.all([
+    targetProf?.twitch ? fetchTwitchVodsForChannel(targetProf.twitch).catch(() => null) : Promise.resolve(null),
+    highEloToProbe.length
+      ? resolveStreamersForRiotIds(highEloToProbe, { maxNetwork: 6, region: reg }).catch(() => ({}))
+      : Promise.resolve({})
+  ]);
+
+  if (targetTwitchData?.avatarUrl && bundle.summoner.creatorProfile) {
+    bundle.summoner.creatorProfile.avatarUrl = targetTwitchData.avatarUrl;
+  }
+
+  if (resolvedMap && Object.keys(resolvedMap).length) {
+    for (const m of matches) {
+      for (const p of [...(m.participants || []), ...(m.compactRoster || [])]) {
+        const k = normalizeRiotIdKey(p?.riotId || '');
+        if (k && resolvedMap[k]) p.creator = resolvedMap[k];
+      }
+    }
+  }
+
+  // 3. Build per-match famousPlayers list and attach owner VODs first
+  const missingVodLogins = [];
+  const seenMissingLogin = new Set();
+  for (let i = 0; i < matches.length; i++) {
+    const m = matches[i];
+    if (targetTwitchData?.vods?.length) {
+      const vod = matchGameToTwitchVod(m, targetTwitchData, targetProf.twitch, targetProf.name, targetProf.isPro);
+      if (vod) m.vod = vod;
+    }
+
+    const matchStreamers = [];
+    const seenSlugs = new Set();
+    for (const p of [...(m.participants || []), ...(m.compactRoster || [])]) {
+      if (!p.creator) p.creator = getCachedStreamerByRiotId(p.riotId);
+      if (p.creator && !seenSlugs.has(p.creator.slug)) {
+        seenSlugs.add(p.creator.slug);
+        matchStreamers.push({
+          riotId: p.riotId,
+          gameName: p.gameName || p.creator.name,
+          championName: p.champion?.name || p.champName || '',
+          ...p.creator
+        });
+      }
+    }
+    m.famousPlayers = matchStreamers;
+
+    if (!m.vod && i < 12) {
+      for (const fsPlayer of matchStreamers) {
+        if (fsPlayer.twitch && !seenMissingLogin.has(fsPlayer.twitch)) {
+          seenMissingLogin.add(fsPlayer.twitch);
+          missingVodLogins.push(fsPlayer.twitch);
+        }
+      }
+    }
+  }
+
+  // 4. Prefetch distinct participant Twitch channels in parallel instead of sequentially
+  const participantTwitchCache = new Map();
+  if (missingVodLogins.length) {
+    await Promise.allSettled(
+      missingVodLogins.slice(0, 5).map(async login => {
+        const tw = await fetchTwitchVodsForChannel(login).catch(() => null);
+        participantTwitchCache.set(login, tw);
+      })
+    );
+    for (let i = 0; i < Math.min(12, matches.length); i++) {
+      const m = matches[i];
+      if (m.vod || !m.famousPlayers?.length) continue;
+      for (const fsPlayer of m.famousPlayers) {
+        const tw = fsPlayer.twitch ? participantTwitchCache.get(fsPlayer.twitch) : null;
+        if (!tw) continue;
+        const vod = matchGameToTwitchVod(m, tw, fsPlayer.twitch, fsPlayer.name, fsPlayer.isPro);
+        if (vod) {
+          m.vod = vod;
+          break;
+        }
+      }
+    }
+  }
+
+  bundle.summoner.creatorVersion = 3;
+  return bundle;
+}
+
 export async function getSummonerBundle(gameName = 'MAVA', tagLine = 'NKP', region = 'euw', forceRefresh = false) {
   const reg = region.toLowerCase();
   const cacheKey = `summoner:v6:${reg}:${gameName.toLowerCase()}#${tagLine.toLowerCase()}`;
   if (!forceRefresh) {
     const memHit = getCached(cacheKey, BUNDLE_TTL_MS);
-    if (memHit) return memHit;
-    const diskHit = readBundleFromDisk(reg, gameName, tagLine, BUNDLE_TTL_MS);
+    if (memHit && memHit.aiRankPrediction?.predictionVersion === 5 && memHit.summoner?.soloTimelineVersion === 4 && memHit.summoner?.creatorVersion === 3 && memHit.summoner?.tierCutoffs) return memHit;
+    const diskHit = memHit || readBundleFromDisk(reg, gameName, tagLine, BUNDLE_TTL_MS);
     if (diskHit) {
-      if (diskHit.summoner?.soloQueue && !diskHit.aiRankPrediction?.trendStatus) {
+      const needsTimelineUpgrade = (diskHit.summoner?.summonerId && Number(diskHit.summoner?.soloTimelineVersion || 0) < 4) || !diskHit.summoner?.tierCutoffs;
+      const needsCreatorUpgrade = Number(diskHit.summoner?.creatorVersion || 0) < 3;
+      const tierCutoffs = (needsTimelineUpgrade || Number(diskHit.aiRankPrediction?.predictionVersion || 0) < 5)
+        ? await getRegionTierCutoffs(reg)
+        : (diskHit.summoner?.tierCutoffs || null);
+      if (needsTimelineUpgrade) {
+        try {
+          const soloData = await fetchSeasonSoloTimeline(
+            reg,
+            diskHit.summoner.summonerId,
+            diskHit.summoner.gameName,
+            diskHit.summoner.tagLine,
+            `${diskHit.summoner.gameName}#${diskHit.summoner.tagLine}`,
+            diskHit.summoner.puuid,
+            false
+          );
+          const sq = diskHit.summoner.soloQueue;
+          const sqRaw = sq ? { tier_info: { tier: sq.tier, division: sq.division, lp: sq.lp }, win: sq.wins, lose: sq.losses } : null;
+          const fl = diskHit.summoner.flexQueue;
+          const flRaw = fl ? { tier_info: { tier: fl.tier, division: fl.division, lp: fl.lp }, win: fl.wins, lose: fl.losses } : null;
+          const upAnalytics = buildRankedAnalytics(
+            { lp_histories: [], ladder_rank: diskHit.summoner.ladderRank, current_season_high_tiers: {} },
+            sqRaw,
+            flRaw,
+            diskHit.recentMatches || [],
+            soloData,
+            tierCutoffs
+          );
+          if (upAnalytics.lpSeries?.length) {
+            diskHit.summoner.lpSeries = upAnalytics.lpSeries;
+            diskHit.summoner.lpHistory = upAnalytics.lpSeries;
+            diskHit.summoner.lpDelta7d = upAnalytics.lpDelta7d;
+            diskHit.summoner.lpDelta30d = upAnalytics.lpDelta30d;
+            diskHit.summoner.tierCutoffs = tierCutoffs;
+            diskHit.summoner.soloTimelineVersion = 4;
+          }
+        } catch { /* fallback cleanly */ }
+      }
+      if (diskHit.summoner?.soloQueue && (needsTimelineUpgrade || Number(diskHit.aiRankPrediction?.predictionVersion || 0) < 5)) {
         diskHit.teamFateSummary = computeTeamFateSummary(diskHit.recentMatches);
         diskHit.aiRankPrediction = buildAiPredictionForBundle(
           diskHit.summoner.soloQueue,
           diskHit.summoner.soloPeak,
           diskHit.summoner.estimatedMmr,
           diskHit.recentMatches,
-          diskHit.teamFateSummary
+          diskHit.teamFateSummary,
+          diskHit.summoner.lpHistory || diskHit.summoner.lpSeries || [],
+          tierCutoffs
         );
+      }
+      if (needsCreatorUpgrade) {
+        await enrichBundleCreatorsAndVods(diskHit, reg).catch(() => {});
       }
       return setCached(cacheKey, diskHit);
     }
@@ -1819,7 +2302,7 @@ export async function getSummonerBundle(gameName = 'MAVA', tagLine = 'NKP', regi
   }
 
   const job = (async () => {
-    const [mayhemCat, catalog, profileRaw] = await Promise.all([
+    const [mayhemCat, catalog, profileRaw, prefetchedCutoffs, prefetchedTargetProf] = await Promise.all([
       getMayhemStaticCatalog().catch(() => ({ itemsById: {} })),
       getDDragonCatalog(),
       callOpggTool('lol_get_summoner_profile', {
@@ -1828,6 +2311,8 @@ export async function getSummonerBundle(gameName = 'MAVA', tagLine = 'NKP', regi
         region: reg,
         desired_output_fields: SLIM_PROFILE_FIELDS,
       }),
+      getRegionTierCutoffs(reg).catch(() => null),
+      lookupStreamerByRiotId(`${gameName}#${tagLine}`, reg).catch(() => null),
     ]);
 
     const mayhemItemsById = mayhemCat?.itemsById || {};
@@ -1839,6 +2324,12 @@ export async function getSummonerBundle(gameName = 'MAVA', tagLine = 'NKP', regi
     const soloRank = (s.league_stats || []).find(l => l.game_type === 'SOLORANKED');
     const flexRank = (s.league_stats || []).find(l => l.game_type === 'FLEXRANKED');
     const targetRiotId = `${s.game_name}#${s.tagline}`;
+
+    // Launch SoloQ season timeline & LCU history IMMEDIATELY in parallel with paginated games!
+    const seasonSoloPromise = s.summoner_id
+      ? fetchSeasonSoloTimeline(reg, s.summoner_id, s.game_name, s.tagline, targetRiotId, s.puuid, forceRefresh, 5).catch(() => null)
+      : Promise.resolve(null);
+    const lcuPromise = fetchLcuMatchHistoryForSummoner(catalog, mayhemItemsById, targetRiotId).catch(() => []);
 
     // Primary fast paginated fetch: Page 1 + Page 2 (~36-40 full 10-player matches)
     let webMatches = [];
@@ -1876,13 +2367,17 @@ export async function getSummonerBundle(gameName = 'MAVA', tagLine = 'NKP', regi
 
     const diagnostics = buildHighEloDiagnostics(s, fallbackRawHistory, catalog, mayhemItemsById);
     const baseOpggMatches = webMatches.length ? webMatches : diagnostics.recentMatches;
-    const fullLcu = await fetchLcuMatchHistoryForSummoner(catalog, mayhemItemsById, targetRiotId).catch(() => []);
+    const [fullLcu, seasonSoloData, tierCutoffs] = await Promise.all([
+      lcuPromise,
+      seasonSoloPromise,
+      prefetchedCutoffs ? Promise.resolve(prefetchedCutoffs) : getRegionTierCutoffs(reg).catch(() => null),
+    ]);
     const combinedMatches = mergeMultiModeMatches(baseOpggMatches, fullLcu);
     diagnostics.recentMatches = mergeAndPersistSummonerHistory(reg, s.game_name, s.tagline, combinedMatches);
 
     const uncachedForWarm = applyCachedMatchDetailsSync(diagnostics.recentMatches, s.game_name, s.tagline);
     const rolePerformance = buildRolePerformance(diagnostics.recentMatches, diagnostics.rawChampStats);
-    const rankedAnalytics = buildRankedAnalytics(s, soloRank, flexRank, diagnostics.recentMatches);
+    const rankedAnalytics = buildRankedAnalytics(s, soloRank, flexRank, diagnostics.recentMatches, seasonSoloData, tierCutoffs);
     const teamFateSummary = computeTeamFateSummary(diagnostics.recentMatches);
 
     const soloQueueObj = soloRank ? {
@@ -1902,7 +2397,9 @@ export async function getSummonerBundle(gameName = 'MAVA', tagLine = 'NKP', regi
       rankedAnalytics.soloPeak,
       rankedAnalytics.estimatedMmr,
       diagnostics.recentMatches,
-      teamFateSummary
+      teamFateSummary,
+      rankedAnalytics.lpSeries,
+      tierCutoffs
     );
 
     const bundle = {
@@ -1926,6 +2423,8 @@ export async function getSummonerBundle(gameName = 'MAVA', tagLine = 'NKP', regi
         lpSeries: rankedAnalytics.lpSeries,
         lpDelta7d: rankedAnalytics.lpDelta7d,
         lpDelta30d: rankedAnalytics.lpDelta30d,
+        tierCutoffs: tierCutoffs || null,
+        soloTimelineVersion: 4,
         soloQueue: soloQueueObj,
         flexQueue: flexRank ? {
           tier: flexRank.tier_info?.tier || 'UNRANKED',
@@ -1946,6 +2445,8 @@ export async function getSummonerBundle(gameName = 'MAVA', tagLine = 'NKP', regi
       ...diagnostics
     };
 
+    const samePrefetchId = normalizeRiotIdKey(targetRiotId) === normalizeRiotIdKey(`${gameName}#${tagLine}`);
+    await enrichBundleCreatorsAndVods(bundle, reg, samePrefetchId ? prefetchedTargetProf : undefined).catch(() => {});
     setCached(cacheKey, bundle);
     writeBundleToDisk(reg, s.game_name, s.tagline, bundle);
     if (uncachedForWarm.length) {
@@ -1994,7 +2495,8 @@ export async function loadMoreSummonerMatches({ region = 'euw', summonerId, riot
           existingBundle.summoner.soloPeak,
           existingBundle.summoner.estimatedMmr,
           fullHistory,
-          updatedFate
+          updatedFate,
+          existingBundle.summoner.lpHistory || existingBundle.summoner.lpSeries || []
         );
         existingBundle.aiRankPrediction = updatedPrediction;
       }
@@ -2243,6 +2745,25 @@ export async function getMatchDetail(gameId, createdAt, region = 'euw', gameName
     ...participants.filter(p => p.teamKey !== 'BLUE').sort((a, b) => (ROLE_SORT_INDEX[a.position] ?? 5) - (ROLE_SORT_INDEX[b.position] ?? 5)),
   ];
 
+  // Enrich Pro Players / Streamers + Twitch VODs matching this match timestamp
+  const creatorMap = await resolveStreamersForRiotIds(orderedParticipants.map(p => p.riotId), { maxNetwork: 10, region }).catch(() => ({}));
+  const participantVods = [];
+  const seenVodChannels = new Set();
+  for (const p of orderedParticipants) {
+    const cr = creatorMap[normalizeRiotIdKey(p.riotId)] || getCachedStreamerByRiotId(p.riotId);
+    if (cr) {
+      p.creator = cr;
+      if (cr.twitch && !seenVodChannels.has(cr.twitch) && (createdAt || gd?.created_at)) {
+        seenVodChannels.add(cr.twitch);
+        const tw = await fetchTwitchVodsForChannel(cr.twitch).catch(() => null);
+        const vod = tw ? matchGameToTwitchVod({ createdAt: createdAt || gd?.created_at, durationSec: gd?.game_length_second || 1800 }, tw, cr.twitch, cr.name, cr.isPro) : null;
+        if (vod) {
+          participantVods.push({ ...vod, participantRiotId: p.riotId, championName: p.champion?.name || '' });
+        }
+      }
+    }
+  }
+
   const payload = {
     schemaVer: 4,
     tiersComplete,
@@ -2251,6 +2772,8 @@ export async function getMatchDetail(gameId, createdAt, region = 'euw', gameName
     durationSec: gd?.game_length_second || 1800,
     teams,
     participants: orderedParticipants,
+    participantVods,
+    vod: participantVods[0] || null,
   };
   try {
     fs.mkdirSync(MATCH_DETAIL_CACHE_DIR, { recursive: true });
@@ -2343,15 +2866,16 @@ function parseOpggSearchPageHtml(html, reg) {
 export async function searchSummonersAutocomplete(query, region = 'euw') {
   const q = String(query || '').trim();
   const reg = String(region || 'euw').toLowerCase();
-  if (!q) return [];
+  if (!q) return { players: [], streamers: [] };
 
-  const cacheKey = `autocomplete:${reg}:${q.toLowerCase()}`;
-  const cached = getCached(cacheKey, 120_000);
+  const cacheKey = `autocomplete:v3:${reg}:${q.toLowerCase()}`;
+  const cached = getCached(cacheKey, 180_000);
   if (cached) return cached;
 
   const qLower = q.toLowerCase();
   const [qName, qTag] = q.includes('#') ? q.split('#').map(x => x.trim()) : [q, ''];
   const qNameLower = qName.toLowerCase();
+  const proSearchPromise = q.length >= 2 ? searchProStreamers(q, { fast: true }).catch(() => []) : Promise.resolve([]);
 
   // Check local cached bundles first for instant offline/visited hits
   const localHits = [];
@@ -2385,30 +2909,77 @@ export async function searchSummonersAutocomplete(query, region = 'euw') {
     }
   } catch { /* ignore */ }
 
-  // Determine regions to query in parallel (selected region + popular global regions when no tag specified)
-  const targetRegions = reg === 'all'
-    ? ['euw', 'kr', 'na', 'eune']
-    : (qTag ? [reg] : [reg, ...['euw', 'na', 'kr'].filter(r => r !== reg).slice(0, 2)]);
+  const primaryReg = reg === 'all' ? 'euw' : reg;
+  const tasks = [];
 
-  const tasks = targetRegions.map(async (rCode) => {
+  // 1. Primary-region OP.GG HTML search (strict 1250ms timeout so UI never stalls)
+  tasks.push((async () => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2400);
+    const timer = setTimeout(() => controller.abort(), 1250);
     try {
-      const url = `https://op.gg/summoners/search?q=${encodeURIComponent(qName)}&region=${encodeURIComponent(rCode)}`;
+      const url = `https://op.gg/summoners/search?q=${encodeURIComponent(qName)}&region=${encodeURIComponent(primaryReg)}`;
       const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: controller.signal });
       if (!res.ok) return [];
       const html = await res.text();
-      return parseOpggSearchPageHtml(html, rCode);
+      return parseOpggSearchPageHtml(html, primaryReg);
     } catch {
       return [];
     } finally {
       clearTimeout(timer);
     }
-  });
+  })());
 
-  // If user typed Name#TAG, also resolve exact Riot ID via MCP in parallel
+  // 2. Ultra-fast DeepLoL JSON summoner autocomplete across key regions (~80-150ms JSON)
+  const platToUi = { EUW1: 'EUW', NA1: 'NA', KR: 'KR', EUN1: 'EUNE', LA1: 'LAN', LA2: 'LAS', BR1: 'BR', TR1: 'TR', RU: 'RU', JP1: 'JP', OC1: 'OCE' };
+  const deepRegions = reg === 'all'
+    ? ['euw', 'kr', 'na', 'eune']
+    : (qTag ? [primaryReg] : [primaryReg, ...['euw', 'na', 'kr'].filter(r => r !== primaryReg).slice(0, 2)]);
+
+  if (qName.length >= 3) {
+    for (const rCode of deepRegions) {
+      tasks.push((async () => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 1100);
+        try {
+          const plat = toPlatformId(rCode);
+          const url = `https://b2c-api-cdn.deeplol.gg/summoner/summoner-search-auto-complete?riot_id_name=${encodeURIComponent(qName)}&platform_id=${encodeURIComponent(plat)}`;
+          const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: controller.signal });
+          if (!res.ok) return [];
+          const json = await res.json();
+          const list = Array.isArray(json?.summoner_info_list) ? json.summoner_info_list : [];
+          return list.map(item => {
+            const gn = item.riot_id_name || '';
+            const tl = item.riot_id_tag_line || '';
+            if (!gn || !tl) return null;
+            const tUpper = item.tier ? String(item.tier).toUpperCase() : '';
+            const divRom = divToRoman(item.division);
+            const uiReg = platToUi[String(item.platform_id || plat).toUpperCase()] || rCode.toUpperCase();
+            return {
+              gameName: gn,
+              tagLine: tl,
+              riotId: `${gn}#${tl}`,
+              region: uiReg,
+              profileIcon: item.profile_id ? `https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/img/profileicon/${item.profile_id}.png` : '',
+              level: item.level || 30,
+              tier: tUpper || null,
+              tierLabel: tUpper ? `${TIER_ES[tUpper] || tUpper}${divRom ? ' ' + divRom : ''}` : null,
+              tierImage: tUpper ? medalUrl(tUpper) : null,
+              tierColor: TIER_COLORS[tUpper] || '#94a3b8',
+              lp: null,
+            };
+          }).filter(Boolean);
+        } catch {
+          return [];
+        } finally {
+          clearTimeout(timer);
+        }
+      })());
+    }
+  }
+
+  // 3. If user typed Name#TAG, also resolve exact Riot ID via MCP in parallel
   if (qName && qTag) {
-    const checkReg = reg === 'all' ? 'euw' : reg;
+    const checkReg = primaryReg;
     tasks.push((async () => {
       try {
         const res = await Promise.race([
@@ -2421,7 +2992,7 @@ export async function searchSummonersAutocomplete(query, region = 'euw') {
               'data.summoner.league_stats[].{game_type,tier_info.{division,lp,tier}}'
             ]
           }),
-          new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 2200))
+          new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 1700))
         ]);
         const s = res?.data?.summoner;
         if (!s?.game_name) return [];
@@ -2447,14 +3018,17 @@ export async function searchSummonersAutocomplete(query, region = 'euw') {
     })());
   }
 
-  const batches = await Promise.all(tasks);
+  const [batches, proStreamers] = await Promise.all([
+    Promise.all(tasks),
+    proSearchPromise
+  ]);
   const mergedMap = new Map();
   for (const item of [...localHits, ...batches.flat()]) {
     if (!item?.gameName) continue;
     if (qTag && !String(item.tagLine || '').toLowerCase().startsWith(qTag.toLowerCase())) continue;
     const key = `${item.riotId}:${item.region}`.toLowerCase();
     const prev = mergedMap.get(key);
-    if (!prev || (!prev.tier && item.tier) || item.isCachedLocal) {
+    if (!prev || (!prev.tier && item.tier) || (prev.lp == null && item.lp != null) || item.isCachedLocal) {
       mergedMap.set(key, item);
     }
   }
@@ -2468,14 +3042,37 @@ export async function searchSummonersAutocomplete(query, region = 'euw') {
     else if (gnLow.startsWith(qNameLower)) score += 22;
     if (reg !== 'all' && item.region.toLowerCase() === reg) score += 28;
     if (item.tier) score += 20;
+    if (item.lp != null) score += 6;
     if (item.isCachedLocal) score += 8;
     score += Math.min(10, (item.level || 0) / 100);
-    return { ...item, _score: score };
+    const creator = getCachedStreamerByRiotId(item.riotId);
+    return { ...item, creator: creator || null, _score: score };
   });
 
   ranked.sort((a, b) => b._score - a._score);
-  const finalResults = ranked.slice(0, 10).map(({ _score, isCachedLocal, ...clean }) => clean);
-  return setCached(cacheKey, finalResults);
+  const finalPlayers = ranked.slice(0, 10).map(({ _score, isCachedLocal, ...clean }) => clean);
+  const finalStreamers = (proStreamers || []).slice(0, 5).map(p => ({
+    kind: 'pro_streamer',
+    name: p.name,
+    slug: p.slug,
+    country: p.country,
+    role: p.role,
+    isPro: Boolean(p.isPro),
+    isExPro: Boolean(p.isExPro),
+    isStreamer: Boolean(p.isStreamer),
+    currentTeam: p.currentTeam || '',
+    formerTeams: (p.formerTeams || []).slice(0, 6),
+    roleBadge: p.roleBadge,
+    kindLabel: p.kindLabel,
+    twitch: p.twitch,
+    twitter: p.twitter,
+    avatarUrl: p.twitchAvatarUrl || p.avatarUrl || '',
+    mainRiotId: p.accounts?.[0]?.riotId || '',
+    mainRegion: p.accounts?.[0]?.regionCode || 'euw',
+    accountsCount: (p.accounts || []).length,
+    accounts: (p.accounts || []).slice(0, 8),
+  }));
+  return setCached(cacheKey, { players: finalPlayers, streamers: finalStreamers });
 }
 
 // ============================================================================

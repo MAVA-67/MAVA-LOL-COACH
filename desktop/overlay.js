@@ -106,7 +106,7 @@ function renderLoadingPlayerCard(p, colIdx, colStep, isEnemy) {
       <div class="lc-head">
         ${p.championIcon ? `<img class="lc-champ-ico" src="${esc(p.championIcon)}" alt="${esc(p.championName)}" />` : ''}
         <div class="lc-id-wrap">
-          <div class="lc-riotid">${esc(p.riotId || p.championName)}</div>
+          <div class="lc-riotid ${p.creator ? (p.creator.isPro ? 'is-pro' : 'is-streamer') : ''}">${esc(p.riotId || p.championName)}</div>
           <div class="lc-rank-row num">
             <span>${esc(p.rankText || 'OP.GG')}</span>
             ${champStatsTxt ? `<span>· ${esc(champStatsTxt)}</span>` : ''}
@@ -118,6 +118,7 @@ function renderLoadingPlayerCard(p, colIdx, colStep, isEnemy) {
       </div>
 
       <div class="lc-badges-row">
+        ${p.creator ? `<span class="lc-creator-pill ${p.creator.isPro ? 'is-pro' : 'is-streamer'}">${p.creator.isPro ? '🏆' : '📺'} ${esc(p.creator.name)} · ${esc(p.creator.roleBadge)}</span>` : ''}
         <span class="lc-pill ${profCls}">${esc(p.proficiencyBadge || '')}</span>
         ${p.groupBadge ? `<span class="lc-pill ${premadeCls}">${esc(p.groupBadge)}</span>` : ''}
         ${p.appTag ? `<span class="lc-pill app-tag">${esc(p.appTag)}</span>` : ''}

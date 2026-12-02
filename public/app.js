@@ -26,7 +26,9 @@ const state = {
   dpmSidePoolMode: 'all',
   dpmFlexExpanded: false,
   dpmExpandedMatchIds: {},
+  dpmDrawerTabs: {},
   dpmMatchDetailCache: {},
+  creatorHubProfile: null,
   kpiFilters: {
     role: 'ALL',
     champion: 'ALL',
@@ -181,6 +183,12 @@ async function init() {
   initKpiTab();
   pollLiveLolClient();
   setInterval(pollLiveLolClient, 2500);
+  setInterval(() => {
+    const phase = state.liveDraft?.lcuClient?.phase || 'Offline';
+    if (phase !== 'InProgress' && phase !== 'Reconnect' && !document.hidden) {
+      loadSummonerData(true);
+    }
+  }, 180_000);
 }
 
 function updateGeminiBadge(cfg) {
@@ -570,7 +578,6 @@ function getTierMedalImage(tierName, onReady) {
   const key = String(tierName || '').toLowerCase();
   if (_tierMedalImgCache[key]) return _tierMedalImgCache[key];
   const img = new Image();
-  img.crossOrigin = 'anonymous';
   img.src = `https://opgg-static.akamaized.net/images/medals_new/${key}.png`;
   img.onload = () => onReady?.();
   _tierMedalImgCache[key] = img;
@@ -579,12 +586,14 @@ function getTierMedalImage(tierName, onReady) {
 
 function openSummonerProfile(riotId, region, hintMeta = null) {
   if (!riotId || !String(riotId).includes('#')) return;
+  state.creatorHubProfile = null;
   const targetRegion = String(region || document.getElementById('regionSelect')?.value || 'euw').toLowerCase();
   const rInput = document.getElementById('riotIdInput');
   const regSelect = document.getElementById('regionSelect');
   if (rInput) rInput.value = riotId;
   if (regSelect) regSelect.value = targetRegion;
   state.dpmExpandedMatchIds = {};
+  state.dpmDrawerTabs = {};
   state.dpmQueueFilter = 'ALL';
   state.dpmChampFilter = 'ALL';
   state.dpmFlexExpanded = false;
@@ -601,6 +610,218 @@ function openSummonerProfile(riotId, region, hintMeta = null) {
   loadSummonerData(false, hintMeta);
 }
 
+async function openCreatorHub(slugOrRiotId, hintProfile = null) {
+  const root = document.getElementById('dpmProfileRoot');
+  switchTab('kpis');
+  const mainEl = document.querySelector('.app-main');
+  if (mainEl) mainEl.scrollTop = 0;
+
+  if (hintProfile && Array.isArray(hintProfile.accounts) && hintProfile.accounts.length) {
+    state.creatorHubProfile = hintProfile;
+    renderDpmProfileTab();
+  } else if (root) {
+    root.innerHTML = `<div class="panel-card" style="padding:22px; text-align:center;">Cargando cuentas de <strong>${esc(slugOrRiotId)}</strong>...</div>`;
+  }
+
+  try {
+    const param = String(slugOrRiotId || '').includes('#')
+      ? `riotId=${encodeURIComponent(slugOrRiotId)}`
+      : `slug=${encodeURIComponent(slugOrRiotId)}`;
+    const res = await fetch(`/api/streamer-profile?${param}`).then(r => r.json());
+    if (res?.profile) {
+      state.creatorHubProfile = res.profile;
+      renderDpmProfileTab();
+    }
+  } catch { /* keep hint if network hiccups */ }
+}
+
+function creatorTextCls(cr) {
+  if (!cr) return '';
+  return cr.isPro ? 'creator-gold-name' : 'creator-streamer-name';
+}
+
+function creatorPillCls(cr) {
+  if (!cr) return '';
+  return cr.isPro ? 'is-pro' : 'is-streamer';
+}
+
+function renderCreatorHubView(root) {
+  const c = state.creatorHubProfile;
+  if (!root || !c) return;
+  const accounts = Array.isArray(c.accounts) ? c.accounts : [];
+  const vods = Array.isArray(c.recentVods) ? c.recentVods : [];
+  const isPro = Boolean(c.isPro);
+  const isExPro = Boolean(c.isExPro);
+  const nameCls = isPro ? 'creator-gold-name' : 'creator-streamer-name';
+  const roleColor = isPro ? '#fbbf24' : '#c084fc';
+  const totalGames = accounts.reduce((acc, a) => acc + Number(a.wins || 0) + Number(a.losses || 0), 0);
+  const bestAcc = accounts[0] || null;
+  const serversList = [...new Set(accounts.map(a => a.server).filter(Boolean))].join(' · ') || 'EUW';
+  const topStatusLabel = isPro
+    ? `🏆 PRO PLAYER ACTIVO${c.currentTeam ? ` · ${c.currentTeam}` : ''}`
+    : (isExPro ? '📺 EX-PRO · STREAMER VERIFICADO' : '📺 STREAMER VERIFICADO');
+  const currentTeamName = c.currentTeam || '';
+  const historyRows = Array.isArray(c.teamHistory) && c.teamHistory.length
+    ? c.teamHistory.filter(t => t?.team && (!currentTeamName || !t.isCurrent || t.team.toLowerCase() !== currentTeamName.toLowerCase()))
+    : (Array.isArray(c.formerTeams) ? c.formerTeams.map(team => ({ team, period: '' })) : []);
+  const hasTeamSection = Boolean(currentTeamName || historyRows.length);
+
+  root.innerHTML = `
+    <div style="margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; max-width:960px; margin-left:auto; margin-right:auto;">
+      <button id="creatorHubBackBtn" class="btn btn-xs">⬅ Volver al perfil anterior</button>
+      <span class="creator-pill ${isPro ? 'is-pro' : 'is-streamer'}" style="cursor:default;">${esc(topStatusLabel)}</span>
+    </div>
+
+    <div class="creator-hub-card ${isPro ? 'is-pro' : ''}">
+      <div class="creator-hub-top">
+        <div class="creator-hub-identity">
+          <img class="creator-hub-avatar" src="${esc(c.avatarUrl || 'https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon29.jpg')}" onerror="this.onerror=null;this.src='https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon29.jpg';" alt="${esc(c.name)}" />
+          <div style="min-width:0;">
+            <div class="${nameCls}" style="font-size:1.4rem; letter-spacing:0.02em;">${esc(c.name)}</div>
+            <div class="mono" style="font-size:0.75rem; color:var(--text-muted); margin-top:2px;">@${esc(c.slug)} · <strong style="color:${roleColor};">${esc(c.roleBadge || c.kindLabel)}</strong>${c.country ? ` · ${esc(c.country)}` : ''}</div>
+            <div style="display:flex; gap:6px; margin-top:8px; flex-wrap:wrap;">
+              ${c.twitchUrl ? `<a href="${esc(c.twitchUrl)}" target="_blank" rel="noopener" class="btn btn-xs" style="border-color:rgba(169,112,255,0.65); color:#e9d5ff; background:rgba(145,70,255,0.2);">📺 Twitch ↗</a>` : ''}
+              ${c.twitterUrl ? `<a href="${esc(c.twitterUrl)}" target="_blank" rel="noopener" class="btn btn-xs" style="border-color:rgba(255,255,255,0.2);">𝕏 @${esc(c.twitter)} ↗</a>` : ''}
+              ${c.youtubeUrl ? `<a href="${esc(c.youtubeUrl)}" target="_blank" rel="noopener" class="btn btn-xs" style="border-color:rgba(239,68,68,0.45); color:#fca5a5;">▶ YouTube ↗</a>` : ''}
+              ${c.kickUrl ? `<a href="${esc(c.kickUrl)}" target="_blank" rel="noopener" class="btn btn-xs" style="border-color:rgba(74,222,128,0.45); color:#86efac;">Kick ↗</a>` : ''}
+            </div>
+          </div>
+        </div>
+
+        <div class="creator-hub-stats-box mono">
+          <div class="creator-hub-stat-cell">
+            <div style="font-size:0.6rem; color:var(--text-dim);">CUENTAS</div>
+            <div style="font-size:1.05rem; font-weight:900; color:#fff; margin-top:2px;">${accounts.length}</div>
+            <div style="font-size:0.6rem; color:var(--text-muted);">${esc(serversList)}</div>
+          </div>
+          <div class="creator-hub-stat-cell">
+            <div style="font-size:0.6rem; color:var(--text-dim);">MEJOR RANGO</div>
+            <div style="font-size:0.78rem; font-weight:900; color:${bestAcc?.tierColor || roleColor}; margin-top:3px;">${esc(bestAcc?.rankLabel || '—')}</div>
+          </div>
+          <div class="creator-hub-stat-cell">
+            <div style="font-size:0.6rem; color:var(--text-dim);">PARTIDAS</div>
+            <div style="font-size:1.05rem; font-weight:900; color:#fff; margin-top:2px;">${totalGames > 0 ? totalGames : '—'}</div>
+            <div style="font-size:0.6rem; color:var(--text-muted);">SoloQ</div>
+          </div>
+        </div>
+      </div>
+
+      ${hasTeamSection ? `
+        <div class="creator-teams-row">
+          ${currentTeamName ? `
+            <div class="creator-team-badge is-current">
+              <span class="mono" style="font-size:0.58rem; color:#fcd34d; opacity:0.85;">EQUIPO ACTUAL</span>
+              <strong>🏆 ${esc(currentTeamName)}</strong>
+            </div>
+          ` : ''}
+          ${historyRows.length ? `
+            <div class="creator-team-history-wrap">
+              <span class="mono" style="font-size:0.6rem; color:var(--text-dim); margin-right:4px;">${currentTeamName ? 'EQUIPOS ANTERIORES:' : 'EX-EQUIPOS:'}</span>
+              ${historyRows.map(h => `
+                <span class="creator-team-badge is-former" title="${esc(h.period || '')}">
+                  <strong>${esc(h.team)}</strong>${h.period ? `<span class="mono" style="font-size:0.58rem; color:var(--text-dim); margin-left:4px;">(${esc(h.period)})</span>` : ''}
+                </span>
+              `).join('')}
+            </div>
+          ` : ''}
+        </div>
+      ` : ''}
+
+      <div class="mono" style="font-size:0.72rem; font-weight:800; color:var(--text-muted); margin-bottom:10px; letter-spacing:0.06em;">
+        CUENTAS VINCULADAS EN SOLOQ (${accounts.length}) · CLIC PARA ABRIR PERFIL Y VODS
+      </div>
+
+      <div class="creator-acc-grid">
+        ${accounts.map(acc => `
+          <div class="creator-acc-card" data-hub-open="${esc(acc.riotId)}" data-hub-reg="${esc(acc.regionCode || 'euw')}" data-hub-icon="${esc(acc.profileIcon || '')}" data-hub-tier="${esc(acc.rankLabel || '')}">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+              <div style="display:flex; align-items:center; gap:9px; min-width:0;">
+                <img src="${esc(acc.profileIcon || c.avatarUrl || 'https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon29.jpg')}" onerror="this.onerror=null;this.src='https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon29.jpg';" style="width:34px; height:34px; border-radius:8px; border:1px solid ${isPro ? 'rgba(251,191,36,0.45)' : 'rgba(192,132,252,0.45)'}; flex-shrink:0;" alt="" />
+                <div style="min-width:0;">
+                  <div style="display:flex; align-items:center; gap:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                    <strong class="${nameCls}" style="font-size:0.86rem;">${esc(acc.gameName)}</strong>
+                    <span class="mono" style="font-size:0.72rem; color:var(--text-muted);">#${esc(acc.tagLine)}</span>
+                  </div>
+                  <div style="font-size:0.65rem; color:var(--text-dim);">${acc.lastActiveAt ? `Última act. ${formatRelTimeEs(acc.lastActiveAt)}` : 'Cuenta verificada'}</div>
+                </div>
+              </div>
+              <span class="dpm-ac-reg-pill mono">${esc(acc.server || 'EUW')}</span>
+            </div>
+
+            <div style="display:flex; align-items:center; justify-content:space-between; padding-top:8px; border-top:1px solid rgba(255,255,255,0.06);">
+              <div style="display:flex; align-items:center; gap:6px;">
+                ${acc.tierImage ? `<img src="${esc(acc.tierImage)}" style="width:22px; height:22px; object-fit:contain;" alt="" />` : ''}
+                <span class="mono" style="font-size:0.74rem; font-weight:800; color:${acc.tierColor || '#e2e8f0'};">${esc(acc.rankLabel || 'Unranked')}</span>
+              </div>
+              ${(acc.wins + acc.losses) > 0 ? `<span class="mono" style="font-size:0.66rem; color:var(--text-muted);">${acc.wins}W-${acc.losses}L (${acc.winRate}%)</span>` : `<span class="mono" style="font-size:0.65rem; color:${roleColor};">Abrir ›</span>`}
+            </div>
+          </div>
+        `).join('')}
+      </div>
+
+      ${vods.length ? `
+        <div style="margin-top:18px; padding-top:14px; border-top:1px solid rgba(255,255,255,0.08);">
+          <div class="mono" style="font-size:0.72rem; font-weight:800; color:#e9d5ff; letter-spacing:0.06em;">
+            📺 ÚLTIMOS DIRECTOS EN TWITCH (${vods.length})
+          </div>
+          <div class="creator-vod-grid">
+            ${vods.map(v => `
+              <a class="creator-vod-card" href="${esc(v.watchUrl || `https://www.twitch.tv/videos/${v.id}`)}" target="_blank" rel="noopener">
+                <div style="font-size:0.76rem; font-weight:800; color:#f3e8ff; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;">${esc(v.title || 'Stream VOD')}</div>
+                <div class="mono" style="display:flex; justify-content:space-between; font-size:0.64rem; color:#c4b5fd;">
+                  <span>${formatRelTimeEs(v.createdAt)}</span>
+                  <span>${Math.floor((v.lengthSec || 0) / 3600)}h ${Math.floor(((v.lengthSec || 0) % 3600) / 60)}m ↗</span>
+                </div>
+              </a>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
+    </div>
+  `;
+
+  document.getElementById('creatorHubBackBtn')?.addEventListener('click', () => {
+    state.creatorHubProfile = null;
+    if (state.summonerBundle) renderDpmProfileTab();
+    else loadSummonerData(false);
+  });
+
+  root.querySelectorAll('[data-hub-open]').forEach(row => {
+    row.addEventListener('mouseenter', () => prefetchSummonerProfile(row.dataset.hubOpen, row.dataset.hubReg));
+    row.addEventListener('click', () => {
+      openSummonerProfile(row.dataset.hubOpen, row.dataset.hubReg, {
+        icon: row.dataset.hubIcon || '',
+        tierLabel: row.dataset.hubTier || '',
+      });
+    });
+  });
+}
+
+function getActiveRankCutoffs() {
+  const c = state.summonerBundle?.summoner?.tierCutoffs || state.summonerBundle?.aiRankPrediction?.tierCutoffs || null;
+  const regUpper = String(state.summonerBundle?.summoner?.region || 'EUW').toUpperCase();
+  const fb = { EUW: [1858, 2479], KR: [1378, 1882], NA: [1378, 1999], EUNE: [950, 1500] }[regUpper] || [1400, 1950];
+  const gmLp = Number(c?.gmCutoffLp || fb[0]);
+  const chLp = Math.max(gmLp + 50, Number(c?.challCutoffLp || fb[1]));
+  return { gmLp, chLp, gmTotal: 2800 + gmLp, chTotal: 2800 + chLp };
+}
+
+function lpValToTierName(val, cutoffs = getActiveRankCutoffs()) {
+  if (val >= cutoffs.chTotal) return 'challenger';
+  if (val >= cutoffs.gmTotal) return 'grandmaster';
+  if (val >= 2800) return 'master';
+  const names = ['iron', 'bronze', 'silver', 'gold', 'platinum', 'emerald', 'diamond'];
+  return names[Math.min(6, Math.max(0, Math.floor(val / 400)))];
+}
+
+function lpValToTierColor(val, cutoffs = getActiveRankCutoffs()) {
+  if (val >= cutoffs.chTotal) return '#fde047';
+  if (val >= cutoffs.gmTotal) return '#f87171';
+  if (val >= 2800) return '#c084fc';
+  const cols = ['#71717a', '#b45309', '#94a3b8', '#f59e0b', '#22d3ee', '#34d399', '#60a5fa'];
+  return cols[Math.min(6, Math.max(0, Math.floor(val / 400)))];
+}
+
 function drawLpSparklineCanvas() {
   const canvas = document.getElementById('dpmLpSparkCanvas');
   const tooltip = document.getElementById('dpmLpTooltip');
@@ -609,7 +830,7 @@ function drawLpSparklineCanvas() {
   const ctx = canvas.getContext('2d');
   const dpr = window.devicePixelRatio || 1;
   const w = Math.max(250, canvas.getBoundingClientRect().width || 274);
-  const h = 148;
+  const h = 172;
   canvas.width = w * dpr;
   canvas.height = h * dpr;
   ctx.scale(dpr, dpr);
@@ -618,59 +839,126 @@ function drawLpSparklineCanvas() {
   if (!hist.length) {
     ctx.fillStyle = '#6b7280';
     ctx.font = '11px Inter, sans-serif';
-    ctx.fillText('Sin historial LP clasificatorio', 40, 74);
+    ctx.fillText('Sin historial LP clasificatorio', 40, 86);
     return;
   }
 
+  const cutoffs = getActiveRankCutoffs();
   const rawVals = hist.map((p) => Number(p.totalLp ?? p.eloPoint ?? 2000));
   const dataMin = Math.min(...rawVals);
   const dataMax = Math.max(...rawVals);
 
-  // Snap Y-axis bounds to 400-LP Tier thresholds for authentic Tier Medal Y-axis
-  const baseTier = Math.max(0, Math.floor((dataMin - 150) / 400) * 400);
-  const topTier = Math.max(baseTier + 800, Math.ceil((dataMax + 150) / 400) * 400);
-  const tierNames = ['iron', 'bronze', 'silver', 'gold', 'platinum', 'emerald', 'diamond', 'master'];
-  const tierSteps = [];
-  for (let val = baseTier; val <= topTier && tierSteps.length < 4; val += 400) {
-    const idx = Math.min(tierNames.length - 1, Math.round(val / 400));
-    tierSteps.push({ val, name: tierNames[idx] });
+  // Tightly zoom Y-axis to 100-LP division boundaries so season swings & climbs fill the chart naturally
+  let minY = Math.max(0, Math.floor((dataMin - 28) / 100) * 100);
+  let maxY = Math.ceil((dataMax + 34) / 100) * 100;
+  if (maxY - minY < 200) {
+    maxY = minY + 200;
   }
-  const minY = tierSteps[0].val;
-  const maxY = Math.max(minY + 400, tierSteps[tierSteps.length - 1].val);
-  const pad = { l: 28, r: 10, t: 14, b: 14 };
+
+  const pad = { l: 32, r: 16, t: 16, b: 14 };
   const plotW = w - pad.l - pad.r;
   const plotH = h - pad.t - pad.b;
 
-  // Draw dashed tier grid lines & tier medal icons
-  for (const ts of tierSteps) {
-    const y = pad.t + plotH - ((ts.val - minY) / (maxY - minY)) * plotH;
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+  // Draw division grid lines & server-accurate Rank Medal Icons (honoring exact GM & Challenger LP cutoffs)
+  const tierIconDrawn = new Set();
+  const drawnMedalYs = [];
+  const yForVal = val => pad.t + plotH - ((val - minY) / Math.max(1, maxY - minY)) * plotH;
+  const span = maxY - minY;
+  const stepSize = span > 1600 ? 400 : (span > 600 ? 200 : 100);
+
+  const drawRailMedal = (yPos, tierName, fallbackCol, allowDuplicate = false) => {
+    if (!allowDuplicate && tierIconDrawn.has(tierName)) return;
+    const cy = Math.min(h - pad.b - 6, Math.max(pad.t + 6, yPos));
+    if (drawnMedalYs.some(yy => Math.abs(yy - cy) < 17)) return;
+    tierIconDrawn.add(tierName);
+    drawnMedalYs.push(cy);
+    const medalImg = getTierMedalImage(tierName, () => drawLpSparklineCanvas());
+    if (medalImg.complete && medalImg.naturalWidth > 0) {
+      ctx.drawImage(medalImg, 4, cy - 10, 20, 20);
+    } else {
+      ctx.fillStyle = fallbackCol;
+      ctx.font = 'bold 9px monospace';
+      ctx.fillText(tierName.slice(0, 3).toUpperCase(), 4, cy + 3);
+    }
+  };
+
+  for (let val = minY; val <= maxY; val += stepSize) {
+    const y = yForVal(val);
+    const isTierBoundary = (val <= 2800 && val % 400 === 0);
+    ctx.strokeStyle = isTierBoundary ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.05)';
     ctx.setLineDash([4, 4]);
+    ctx.lineWidth = isTierBoundary ? 1.1 : 0.8;
     ctx.beginPath();
     ctx.moveTo(pad.l, y);
     ctx.lineTo(w - pad.r, y);
     ctx.stroke();
     ctx.setLineDash([]);
+  }
 
-    const medalImg = getTierMedalImage(ts.name, () => drawLpSparklineCanvas());
-    if (medalImg.complete && medalImg.naturalWidth > 0) {
-      ctx.drawImage(medalImg, 3, y - 9, 18, 18);
-    } else {
-      ctx.fillStyle = ts.name === 'diamond' ? '#60a5fa' : ts.name === 'emerald' ? '#34d399' : ts.name === 'master' ? '#c084fc' : '#22d3ee';
-      ctx.beginPath();
-      ctx.arc(12, y, 4, 0, Math.PI * 2);
-      ctx.fill();
+  // Priority 1: Exact server Challenger & Grandmaster cutoffs (only if inside chart Y range)
+  const drawCutoffLine = (totalVal, tierKey, labelText, strokeCol, textCol) => {
+    if (totalVal < minY || totalVal > maxY) return;
+    const y = yForVal(totalVal);
+    ctx.strokeStyle = strokeCol;
+    ctx.setLineDash([5, 3]);
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(pad.l, y);
+    ctx.lineTo(w - pad.r, y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = textCol;
+    ctx.font = 'bold 8.5px monospace';
+    ctx.textAlign = 'right';
+    ctx.fillText(labelText, w - pad.r - 2, Math.max(pad.t + 8, y - 3));
+    ctx.textAlign = 'left';
+    drawRailMedal(y, tierKey, textCol);
+  };
+
+  drawCutoffLine(cutoffs.chTotal, 'challenger', `Chall ${cutoffs.chLp} LP`, 'rgba(253, 224, 71, 0.45)', '#fde047');
+  drawCutoffLine(cutoffs.gmTotal, 'grandmaster', `GM ${cutoffs.gmLp} LP`, 'rgba(248, 113, 113, 0.45)', '#f87171');
+
+  // Priority 2: Standard division/tier boundaries up to Master (0..2800)
+  for (let tb = 2800; tb >= 0; tb -= 400) {
+    if (tb >= minY && tb <= maxY) {
+      drawRailMedal(yForVal(tb), lpValToTierName(tb, cutoffs), lpValToTierColor(tb, cutoffs));
+    }
+  }
+
+  // Priority 3: Fallback medal for the active band if no tier boundary crossed inside [minY, maxY]
+  for (let val = minY; val <= maxY; val += stepSize) {
+    const tName = lpValToTierName(val, cutoffs);
+    if (!tierIconDrawn.has(tName)) {
+      drawRailMedal(yForVal(val), tName, lpValToTierColor(val, cutoffs));
     }
   }
 
   const pts = hist.map((p, i) => {
     const val = Number(p.totalLp ?? p.eloPoint ?? minY);
     const x = hist.length === 1 ? pad.l + plotW * 0.5 : pad.l + (i / (hist.length - 1)) * plotW;
-    const y = pad.t + plotH - ((val - minY) / (maxY - minY)) * plotH;
-    return { x, y, label: p.label || `${p.tier || ''} ${p.lp ?? ''} LP`.trim(), date: p.date };
+    const y = yForVal(val);
+    const rawPtTier = p.tier ? String(p.tier).toLowerCase() : '';
+    const tierName = (rawPtTier && rawPtTier !== 'unranked') ? rawPtTier : lpValToTierName(val, cutoffs);
+    const lpInDiv = val >= 2800 ? `${val - 2800} LP` : `${val % 100} LP`;
+    const cleanLabel = p.divisionLabelEs
+      ? (/\bLP\b/i.test(p.divisionLabelEs) ? p.divisionLabelEs : `${p.divisionLabelEs} - ${lpInDiv}`)
+      : (p.label || `${tierName.toUpperCase()} ${lpInDiv}`.trim());
+    return {
+      x,
+      y,
+      val,
+      tier: tierName.toUpperCase(),
+      tierName,
+      color: p.color || lpValToTierColor(val, cutoffs),
+      label: cleanLabel,
+      date: p.date,
+      isWin: p.isWin,
+      championName: p.championName || '',
+      kda: p.kda || '',
+    };
   });
 
-  // Area fill + smooth line gradient (cyan -> emerald -> indigo)
+  // Area fill underneath curve + multi-color tier-aware curve segments (dpm.lol style)
   if (pts.length >= 2) {
     ctx.beginPath();
     ctx.moveTo(pts[0].x, h - pad.b);
@@ -678,36 +966,53 @@ function drawLpSparklineCanvas() {
     ctx.lineTo(pts[pts.length - 1].x, h - pad.b);
     ctx.closePath();
     const fillGrad = ctx.createLinearGradient(0, pad.t, 0, h - pad.b);
-    fillGrad.addColorStop(0, 'rgba(52, 211, 153, 0.30)');
-    fillGrad.addColorStop(1, 'rgba(52, 211, 153, 0.01)');
+    fillGrad.addColorStop(0, 'rgba(96, 165, 250, 0.25)');
+    fillGrad.addColorStop(0.6, 'rgba(52, 211, 153, 0.14)');
+    fillGrad.addColorStop(1, 'rgba(15, 23, 42, 0.01)');
     ctx.fillStyle = fillGrad;
     ctx.fill();
 
-    const lineGrad = ctx.createLinearGradient(pad.l, 0, w - pad.r, 0);
-    lineGrad.addColorStop(0, '#38bdf8');
-    lineGrad.addColorStop(0.55, '#34d399');
-    lineGrad.addColorStop(1, '#818cf8');
-    ctx.beginPath();
-    ctx.moveTo(pts[0].x, pts[0].y);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 2.35;
     for (let i = 1; i < pts.length; i++) {
-      const mx = (pts[i - 1].x + pts[i].x) / 2;
-      const my = (pts[i - 1].y + pts[i].y) / 2;
-      ctx.quadraticCurveTo(pts[i - 1].x, pts[i - 1].y, mx, my);
+      const a = pts[i - 1];
+      const b = pts[i];
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.strokeStyle = b.color || '#38bdf8';
+      ctx.stroke();
     }
-    ctx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
-    ctx.strokeStyle = lineGrad;
-    ctx.lineWidth = 2.2;
-    ctx.stroke();
+
+    // Draw mini rank medal icons whenever crossing into a new tier across the season
+    for (let i = 1; i < pts.length - 1; i++) {
+      if (pts[i].tierName !== pts[i - 1].tierName) {
+        const crossImg = getTierMedalImage(pts[i].tierName, () => drawLpSparklineCanvas());
+        if (crossImg.complete && crossImg.naturalWidth > 0) {
+          ctx.drawImage(crossImg, pts[i].x - 7, pts[i].y - 7, 14, 14);
+        }
+      }
+    }
   }
 
+  // Current Elo Endpoint: always match official current SoloQ rank medal!
   const last = pts[pts.length - 1];
-  ctx.beginPath();
-  ctx.arc(last.x, last.y, 4, 0, Math.PI * 2);
-  ctx.fillStyle = '#34d399';
-  ctx.fill();
-  ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 1.4;
-  ctx.stroke();
+  const liveSoloTier = String(state.summonerBundle?.summoner?.soloQueue?.tier || '').toLowerCase();
+  const endTierName = (liveSoloTier && liveSoloTier !== 'unranked') ? liveSoloTier : last.tierName;
+  const endColor = state.summonerBundle?.summoner?.soloQueue?.tierColor || last.color;
+  const endMedal = getTierMedalImage(endTierName, () => drawLpSparklineCanvas());
+  if (endMedal.complete && endMedal.naturalWidth > 0) {
+    ctx.save();
+    ctx.shadowColor = endColor || '#34d399';
+    ctx.shadowBlur = 8;
+    ctx.drawImage(endMedal, last.x - 11, last.y - 11, 22, 22);
+    ctx.restore();
+  } else {
+    ctx.fillStyle = endColor || '#34d399';
+    ctx.font = 'bold 9px monospace';
+    ctx.fillText(endTierName.slice(0, 2).toUpperCase(), last.x - 6, last.y + 3);
+  }
 
   if (tooltip && !canvas.dataset.boundHover) {
     canvas.dataset.boundHover = '1';
@@ -724,10 +1029,17 @@ function drawLpSparklineCanvas() {
         if (d < bestDist) { bestDist = d; nearest = p; }
       }
       const dStr = nearest.date ? new Date(nearest.date).toLocaleDateString('es-ES', { day: '2-digit', month: 'short' }) : '';
+      const medalUrl = `https://opgg-static.akamaized.net/images/medals_new/${nearest.tierName}.png`;
+      const resTag = nearest.isWin === true
+        ? `<span style="color:#34d399;"> · W</span>`
+        : nearest.isWin === false
+          ? `<span style="color:#f87171;"> · L</span>`
+          : '';
+      const gameExtra = nearest.championName ? `<br><span style="color:#cbd5e1;">${esc(nearest.championName)}${nearest.kda ? ' ' + esc(nearest.kda) : ''}</span>` : '';
       tooltip.style.display = 'block';
-      tooltip.style.left = `${Math.min(rect.width - 135, Math.max(4, nearest.x - 40))}px`;
-      tooltip.style.top = `${Math.max(4, nearest.y - 34)}px`;
-      tooltip.innerHTML = `<strong>${esc(nearest.label)}</strong>${dStr ? `<br><span style="color:#9ca3af;">${esc(dStr)}</span>` : ''}`;
+      tooltip.style.left = `${Math.min(rect.width - 155, Math.max(4, nearest.x - 50))}px`;
+      tooltip.style.top = `${Math.max(4, nearest.y - 46)}px`;
+      tooltip.innerHTML = `<div style="display:flex;align-items:center;gap:5px;"><img src="${medalUrl}" style="width:16px;height:16px;object-fit:contain;" alt="" /><strong>${esc(nearest.label)}</strong>${resTag}</div>${gameExtra}${dStr ? `<div style="color:#9ca3af;font-size:0.6rem;">${esc(dStr)}</div>` : ''}`;
     });
     canvas.addEventListener('mouseleave', () => {
       tooltip.style.display = 'none';
@@ -791,39 +1103,110 @@ function renderAiRankPredictionCardHtml(b) {
   const snapDiff = recordAndDiffPredictionSnapshot(b.summoner, p);
   const fmtSigned = (v, unit = '') => `${v >= 0 ? '+' : ''}${v}${unit}`;
 
+  const curDivEs = p.currentRank?.divisionLabelEs || p.currentRank?.label || '';
+  const targetRank = p.direction === 'FLAT' ? (p.nextUpRank || p.predictedRank) : p.predictedRank;
+  const targetDivEs = targetRank?.divisionLabelEs || targetRank?.label || '';
+  const horizonRank = p.horizonRank || targetRank;
+  const ceilingRank = p.ceilingRank || horizonRank;
+  const floorRank = p.floorRank || p.currentRank;
+  const lpGapLine = p.direction === 'UP'
+    ? `Faltan +${p.lpToUp ?? p.predictedDelta} LP`
+    : p.direction === 'DOWN'
+      ? `Margen -${p.lpToDown ?? Math.abs(p.predictedDelta)} LP`
+      : `A +${p.lpToUp || 50} LP de subir`;
+  const probStepLabel = p.direction === 'UP'
+    ? `${p.climbBeforeDropPct ?? p.confidencePct}% prob. de subir antes de bajar`
+    : p.direction === 'DOWN'
+      ? `${p.dropBeforeClimbPct ?? p.confidencePct}% riesgo de caer`
+      : `Necesitas ${p.requiredWrToClimb || 52}%+ WR para subir`;
+  const lpPerGameVal = Number(p.expectedLpPerGame || 0);
+  const lpPerGameTxt = `${lpPerGameVal >= 0 ? '+' : ''}${lpPerGameVal} LP/part.`;
+  const lossProb = p.lossProbPct ?? (100 - Number(p.projectedWr || 50)).toFixed(1);
+
   return `
     <div class="dpm-ai-predict-card">
-      <div class="dpm-side-title" style="margin-bottom:6px; flex-wrap:wrap; gap:4px;">
-        <span>🤖 PREDICCIÓN IA (${p.sampleSize || p.soloSampleCount || 0}P ${p.soloSampleCount >= 3 ? 'SOLO' : 'SR'})</span>
+      <div class="dpm-side-title" style="margin-bottom:8px; flex-wrap:wrap; gap:4px;">
+        <span>🤖 IA RANK PREDICTOR (${p.sampleSize || p.soloSampleCount || 0}P ${p.soloSampleCount >= 3 ? 'SOLO' : 'SR'})</span>
         <div style="display:flex; gap:4px; flex-wrap:wrap;">
+          ${p.canSkipDivision ? `<span class="badge mono" style="font-size:0.62rem; border-color:var(--gold); color:var(--gold);">⚡ POSIBLE SALTO</span>` : ''}
           ${p.trendStatus && p.trendStatus !== 'INSUFFICIENT' ? `
             <span class="badge mono" style="font-size:0.62rem; border-color:${p.trendColor || '#38bdf8'}; color:${p.trendColor || '#38bdf8'};">${esc(p.trendLabel)}</span>
           ` : ''}
-          <span class="badge mono" style="font-size:0.62rem; border-color:${p.verdictColor || '#38bdf8'}; color:${p.verdictColor || '#38bdf8'};">${esc(p.verdictLabel || `${p.confidencePct}% conf.`)}</span>
         </div>
       </div>
 
-      <div class="dpm-predict-row">
-        <div class="dpm-predict-tier">
-          ${p.currentRank?.tierImage ? `<img src="${esc(p.currentRank.tierImage)}" alt="" />` : ''}
-          <div>
-            <div style="font-size:0.62rem; color:var(--text-muted);">ACTUAL</div>
-            <div class="mono" style="font-size:0.75rem; font-weight:800; color:${p.currentRank?.color || '#fff'};">${esc(p.currentRank?.label || '')}</div>
+      <!-- 1. APARTADO: PREDICCIÓN -->
+      <div style="padding:8px 9px; border-radius:8px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.09); margin-bottom:7px;">
+        <div class="mono" style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:5px;">
+          <span style="font-size:0.62rem; font-weight:800; color:var(--text-dim); letter-spacing:0.05em;">1. PREDICCIÓN</span>
+          <span class="badge mono" style="font-size:0.63rem; border-color:${p.verdictColor || '#38bdf8'}; color:${p.verdictColor || '#38bdf8'};">${esc(p.verdictLabel || '')} · ${p.confidencePct}% CONF.</span>
+        </div>
+        <div class="mono" style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px; font-size:0.68rem; color:var(--text-muted);">
+          <span>Victoria/Derrota: <strong style="color:#fff;">${p.projectedWr}% / ${lossProb}%</strong></span>
+          <span>Media LP: <strong style="color:#fff;">+${p.gainPerWin || 20}/-${p.lossPerLoss || 20}</strong> (<strong style="color:${lpPerGameVal >= 0 ? 'var(--emerald)' : 'var(--neon-red)'};">${esc(lpPerGameTxt)}</strong>)</span>
+        </div>
+        ${p.improvementLabel ? `
+          <div class="mono" style="font-size:0.64rem; font-weight:800; margin-top:5px; color:${p.trendColor || '#38bdf8'};">
+            Mejoría: ${esc(p.improvementLabel)}
+          </div>
+        ` : ''}
+        ${p.teamLuckLabel ? `
+          <div class="mono" style="font-size:0.63rem; margin-top:3px; color:${p.teamLuckStatus === 'UNLUCKY' ? '#fbbf24' : p.teamLuckStatus === 'LUCKY' ? '#34d399' : '#94a3b8'};">
+            Equipos: ${esc(p.teamLuckLabel)}
+          </div>
+        ` : ''}
+      </div>
+
+      <!-- 2. APARTADO: PARTIDAS NECESARIAS (PRÓXIMA DIVISIÓN) -->
+      <div style="padding:8px 9px; border-radius:8px; background:#060609; border:1px solid ${p.verdictColor || 'rgba(56,189,248,0.35)'}; margin-bottom:7px;">
+        <div class="mono" style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:5px;">
+          <span style="font-size:0.62rem; font-weight:800; color:${p.verdictColor || '#38bdf8'}; letter-spacing:0.05em;">2. PARTIDAS NECESARIAS</span>
+          <span class="mono" style="font-size:0.63rem; color:#cbd5e1;">${esc(lpGapLine)}</span>
+        </div>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+          <div class="dpm-predict-tier">
+            ${p.currentRank?.tierImage ? `<img src="${esc(p.currentRank.tierImage)}" alt="" />` : ''}
+            <div>
+              <div class="mono" style="font-size:0.74rem; font-weight:900; color:${p.currentRank?.color || '#fff'};">${esc(curDivEs)}</div>
+              <div class="mono" style="font-size:0.63rem; color:var(--text-muted);">${Number(p.currentRank?.lp ?? 0)} LP</div>
+            </div>
+          </div>
+          <div style="text-align:center;">
+            <div style="color:${p.direction === 'DOWN' ? 'var(--crimson)' : p.direction === 'UP' ? 'var(--emerald)' : '#fbbf24'}; font-weight:900; font-size:0.95rem;">➔</div>
+            <div class="mono" style="font-size:0.86rem; font-weight:900; color:${p.verdictColor || '#fbbf24'};">${p.gamesNeeded ? `~${p.gamesNeeded} partidas` : 'Estancado'}</div>
+          </div>
+          <div class="dpm-predict-tier" style="text-align:right;">
+            <div>
+              <div class="mono" style="font-size:0.76rem; font-weight:900; color:${targetRank?.color || '#fbbf24'};">${esc(targetDivEs)}</div>
+              <div class="mono" style="font-size:0.61rem; color:var(--text-muted);">Siguiente paso</div>
+            </div>
+            ${targetRank?.tierImage ? `<img src="${esc(targetRank.tierImage)}" alt="" />` : ''}
           </div>
         </div>
-        <span style="color:${p.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--crimson)'}; font-weight:900;">➔</span>
-        <div class="dpm-predict-tier" style="text-align:right;">
-          <div>
-            <div style="font-size:0.62rem; color:${p.verdictColor || 'var(--gold)'}; font-weight:800;">EN ${p.predictedGames} GAMES (${p.confidencePct}% conf.)</div>
-            <div class="mono" style="font-size:0.78rem; font-weight:900; color:${p.predictedRank?.color || '#fbbf24'};">${esc(p.predictedRank?.label || '')}</div>
-          </div>
-          ${p.predictedRank?.tierImage ? `<img src="${esc(p.predictedRank.tierImage)}" alt="" />` : ''}
+        <div class="mono" style="font-size:0.62rem; color:var(--text-muted); margin-top:4px; text-align:center;">
+          ${esc(probStepLabel)}
         </div>
       </div>
 
-      <div class="mono" style="display:flex; justify-content:space-between; font-size:0.7rem; color:var(--text-muted); margin-bottom:6px;">
-        <span>EV 35G: <strong style="color:${p.predictedDelta >= 0 ? 'var(--emerald)' : 'var(--neon-red)'};">${p.predictedDelta >= 0 ? '+' : ''}${p.predictedDelta} LP</strong></span>
-        <span>WR Est.: <strong style="color:#fff;">${p.projectedWr}%</strong> · +${p.gainPerWin || 20}/-${p.lossPerLoss || 20}</span>
+      <!-- 3. APARTADO: ELO FUTURO -->
+      <div style="padding:8px 9px; border-radius:8px; background:rgba(16,185,129,0.08); border:1px solid rgba(52,211,153,0.32); margin-bottom:7px;">
+        <div class="mono" style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:5px;">
+          <span style="font-size:0.62rem; font-weight:800; color:#34d399; letter-spacing:0.05em;">3. ELO FUTURO (EN ${p.horizonGames || 20} PARTIDAS)</span>
+          ${p.multiDivClimbPct >= 15 ? `<span class="mono" style="font-size:0.6rem; font-weight:800; color:var(--gold);">${p.multiDivClimbPct}% prob. +2 div.</span>` : ''}
+        </div>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+          <div class="dpm-predict-tier">
+            ${horizonRank?.tierImage ? `<img src="${esc(horizonRank.tierImage)}" alt="" />` : ''}
+            <div>
+              <div style="font-size:0.59rem; color:var(--text-muted);">SI SIGUES ASÍ</div>
+              <div class="mono" style="font-size:0.84rem; font-weight:900; color:${horizonRank?.color || '#34d399'};">${esc(horizonRank?.divisionLabelEs || '')} (${horizonRank?.lp ?? 0} LP)</div>
+            </div>
+          </div>
+          <div class="mono" style="text-align:right; font-size:0.62rem; color:var(--text-dim);">
+            <div>Techo racha: <strong style="color:${ceilingRank?.color || '#fbbf24'};">${esc(ceilingRank?.divisionLabelEs || '')} ${ceilingRank?.lp ?? 0} LP</strong></div>
+            <div>Suelo derrotas: <strong style="color:#cbd5e1;">${esc(floorRank?.divisionLabelEs || '')} ${floorRank?.lp ?? 0} LP</strong></div>
+          </div>
+        </div>
       </div>
 
       ${tm ? `
@@ -843,7 +1226,7 @@ function renderAiRankPredictionCardHtml(b) {
       ${snapDiff ? `
         <div class="mono" style="font-size:0.64rem; padding:4px 7px; border-radius:6px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.22); color:var(--cyan); margin-bottom:7px;">
           Última actualización (${snapDiff.prev.sampleSize}P → ${p.sampleSize}P):
-          <strong style="color:${snapDiff.evDiff >= 0 ? 'var(--emerald)' : 'var(--crimson)'};">${fmtSigned(snapDiff.evDiff, ' LP')} EV</strong> ·
+          <strong style="color:${snapDiff.wrDiff >= 0 ? 'var(--emerald)' : 'var(--crimson)'};">${fmtSigned(snapDiff.wrDiff, '% WR')}</strong> ·
           <strong style="color:${snapDiff.aiDiff >= 0 ? 'var(--emerald)' : 'var(--crimson)'};">${fmtSigned(snapDiff.aiDiff, ' AI')}</strong>
         </div>
       ` : ''}
@@ -858,8 +1241,13 @@ function renderAiRankPredictionCardHtml(b) {
 
 function renderDpmProfileTab() {
   const root = document.getElementById('dpmProfileRoot');
+  if (!root) return;
+  if (state.creatorHubProfile) {
+    renderCreatorHubView(root);
+    return;
+  }
   const b = state.summonerBundle;
-  if (!root || !b) return;
+  if (!b) return;
   renderSidebarProfile();
 
   const s = b.summoner;
@@ -971,26 +1359,33 @@ function renderDpmProfileTab() {
   const d30 = Number(s.lpDelta30d || 0);
   const d7 = Number(s.lpDelta7d || 0);
 
+  const creator = s.creatorProfile || null;
+
   root.innerHTML = `
     <div class="dpm-hero-bar">
       <div class="dpm-hero-id">
         <div class="dpm-hero-avatar-wrap">
-          <img class="dpm-hero-avatar" src="${esc(s.profileIcon)}" alt="${esc(s.gameName)}" />
+          <img class="dpm-hero-avatar" src="${esc(creator?.avatarUrl || s.profileIcon)}" alt="${esc(s.gameName)}" style="${creator ? `border-color:${creator.isPro ? '#fbbf24' : '#c084fc'};` : ''}" />
           <span class="lvl-badge mono">${s.level}</span>
         </div>
         <div>
           <div class="dpm-hero-name-row">
-            <span class="dpm-hero-name">${esc(s.gameName)}</span>
+            <span class="dpm-hero-name ${creator ? creatorTextCls(creator) : ''}">${esc(s.gameName)}</span>
             <span class="dpm-hero-tag mono">#${esc(s.tagLine)}</span>
             <span class="dpm-region-pill">${esc(s.region)}</span>
+            ${creator ? `<button type="button" class="creator-pill ${creatorPillCls(creator)}" id="heroCreatorHubBtn" title="Ver todas las cuentas de ${esc(creator.name)}">${creator.isPro ? '🏆' : '📺'} ${esc(creator.name)} · ${esc(creator.roleBadge)} (${creator.accountsCount || 1} ctas)</button>` : ''}
             ${ladder?.rank ? `<span class="badge badge-gold mono">Top ${Number(ladder.rank).toLocaleString('es-ES')} (${ladder.topPercent}%)</span>` : ''}
           </div>
-          <div style="font-size:0.74rem; color:var(--text-muted); margin-top:3px;">
-            ${isHomeProfile ? 'Tu Perfil Base' : 'Perfil Explorado'} · Multi-Modo (Rankeds · Normales · ARAM · ARAM Mayhem · Arena)
+          <div style="font-size:0.74rem; color:var(--text-muted); margin-top:3px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span>${isHomeProfile ? 'Tu Perfil Base' : 'Perfil Explorado'} · Multi-Modo (Rankeds · Normales · ARAM · ARAM Mayhem · Arena)</span>
+            ${creator?.currentTeam ? `<span class="creator-team-inline is-current">🏆 ${esc(creator.currentTeam)}</span>` : ''}
+            ${creator?.formerTeams?.length ? `<span class="creator-team-inline">Ex: ${esc(creator.formerTeams.slice(0, 3).join(' · '))}</span>` : ''}
+            ${creator?.twitchUrl ? `<a href="${esc(creator.twitchUrl)}" target="_blank" rel="noopener" style="color:#c084fc; font-weight:800;">📺 twitch.tv/${esc(creator.twitch)} ↗</a>` : ''}
           </div>
         </div>
       </div>
       <div class="dpm-hero-actions">
+        ${creator ? `<button id="dpmViewCreatorAccountsBtn" class="btn" style="border-color:${creator.isPro ? 'rgba(251,191,36,0.55); color:#fde68a;' : 'rgba(192,132,252,0.55); color:#e9d5ff;'}">👥 Cuentas de ${esc(creator.name)}</button>` : ''}
         ${!isHomeProfile ? `<button id="dpmBackHomeBtn" class="btn btn-primary">⬅ Volver a mi perfil (${esc(state.homeRiotId)})</button>` : ''}
         <button id="dpmSyncBtn" class="btn ${isHomeProfile ? 'btn-primary' : ''}">↻ Actualizar</button>
         <button id="dpmGoKpiBtn" class="btn">📈 Analizar KPIs →</button>
@@ -1027,9 +1422,15 @@ function renderDpmProfileTab() {
                 <span>Últimos 30 d <span class="dpm-delta-chip mono ${d30 < 0 ? 'neg' : ''}">${d30 >= 0 ? '▲' : '▼'} ${Math.abs(d30)} LP</span></span>
                 <span>Últimos 7 d <span class="dpm-delta-chip mono ${d7 < 0 ? 'neg' : ''}">${d7 >= 0 ? '▲' : '▼'} ${Math.abs(d7)} LP</span></span>
               </div>
+              ${s.tierCutoffs && ['DIAMOND', 'MASTER', 'GRANDMASTER', 'CHALLENGER'].includes(String(solo.tier || '').toUpperCase()) ? `
+                <div class="mono" style="display:flex; justify-content:space-between; font-size:0.65rem; color:var(--text-dim); margin:4px 2px 6px; padding:3px 7px; border-radius:6px; background:rgba(255,255,255,0.025); border:1px solid rgba(255,255,255,0.06);">
+                  <span>Cortes ${esc(s.region)}</span>
+                  <span><strong style="color:#f87171;">GM ${s.tierCutoffs.gmCutoffLp} LP</strong> · <strong style="color:#fde047;">Chall ${s.tierCutoffs.challCutoffLp} LP</strong></span>
+                </div>
+              ` : ''}
 
               <div class="dpm-lp-chart-wrap">
-                <canvas id="dpmLpSparkCanvas" height="148" style="width:100%; display:block;"></canvas>
+                <canvas id="dpmLpSparkCanvas" height="172" style="width:100%; display:block;"></canvas>
                 <div id="dpmLpTooltip" class="dpm-lp-tooltip mono"></div>
               </div>
             </div>
@@ -1285,7 +1686,8 @@ function renderDpmProfileTab() {
                         }
                       </div>
 
-                      <div class="dpm-score-col">
+                      <div class="dpm-score-col" style="display:flex; align-items:center; gap:6px;">
+                        ${m.vod ? `<button type="button" class="dpm-vod-cam-btn" data-open-vod="${esc(m.id)}" title="Ver partida en Twitch (${esc(m.vod.ownerName)} · ${esc(m.vod.offsetLabel)})">📹</button>` : ''}
                         ${renderScoreRingSvg(m.carryScore, m.rankBadge, m.ringTone, 50, m.scoreBreakdown)}
                       </div>
 
@@ -1312,6 +1714,25 @@ function renderDpmProfileTab() {
   drawLpSparklineCanvas();
 
   // Bind events inside DPM Profile
+  document.getElementById('heroCreatorHubBtn')?.addEventListener('click', () => creator && openCreatorHub(creator.slug, creator));
+  document.getElementById('dpmViewCreatorAccountsBtn')?.addEventListener('click', () => creator && openCreatorHub(creator.slug, creator));
+  root.querySelectorAll('[data-open-creator]').forEach((el) => {
+    el.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openCreatorHub(el.dataset.openCreator);
+    });
+  });
+  root.querySelectorAll('[data-open-vod]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const id = btn.dataset.openVod;
+      state.dpmExpandedMatchIds[id] = true;
+      state.dpmDrawerTabs[id] = 'vod';
+      renderDpmProfileTab();
+      const matchObj = allMatches.find((x) => String(x.id) === String(id));
+      if (matchObj) populateDpmMatchDrawer(matchObj);
+    });
+  });
   document.getElementById('dpmBackHomeBtn')?.addEventListener('click', () => openSummonerProfile(state.homeRiotId, state.homeRegion));
   document.getElementById('dpmSyncBtn')?.addEventListener('click', () => loadSummonerData(true));
   document.getElementById('dpmGoKpiBtn')?.addEventListener('click', () => switchTab('kpi'));
@@ -1323,7 +1744,7 @@ function renderDpmProfileTab() {
     sendCoachQuery({
       protocol: 'kpi',
       champion: 'yasuo',
-      message: `Mi predicción IA actual proyecta pasar de ${p?.currentRank?.label} a ${p?.predictedRank?.label} en ~35 partidas (AI-Score ponderado: ${p?.weightedAvgAiScore ?? p?.avgAiScore}, Tendencia: ${p?.trendLabel || 'Estable'}, Fate equipos: ${b.teamFateSummary?.overallFate?.weatherLabel}). Analiza si estoy mejorando o empeorando y dame el plan exacto para subir.`,
+      message: `Mi predicción IA actual indica: ${p?.verdictLabel || 'ESTANCADO'} de ${p?.currentRank?.divisionLabelEs || p?.currentRank?.label} (${p?.currentRank?.lp ?? 0} LP) hacia ${p?.predictedRank?.divisionLabelEs || p?.predictedRank?.label} en ~${p?.gamesNeeded || 15} partidas (${p?.confidencePct}% confianza · prob. derrota ${p?.lossProbPct}% · ${p?.improvementLabel || p?.trendLabel || 'Estable'}). Si sigo así a ${p?.horizonGames || 20}P proyecto estar en ${p?.horizonRank?.divisionLabelEs || ''} ${p?.horizonRank?.lp ?? 0} LP (techo racha: ${p?.ceilingRank?.divisionLabelEs || ''}${p?.canSkipDivision ? ' con potencial salto' : ''}). Suerte equipos: ${p?.teamLuckLabel || 'Normal'}. AI-Score ponderado: ${p?.weightedAvgAiScore ?? p?.avgAiScore}, WR est.: ${p?.projectedWr}% (+${p?.gainPerWin}/-${p?.lossPerLoss} LP). Analiza mi mejoría real y dame el plan exacto para llegar al siguiente elo.`,
     });
   });
   document.getElementById('dpmLoadMoreBtn')?.addEventListener('click', async (ev) => {
@@ -1534,10 +1955,13 @@ async function populateDpmMatchDrawer(match) {
                 </div>
 
                 <div class="dpm-sb-player">
-                  ${canOpen
-                    ? `<button class="dpm-profile-link" data-open-profile="${esc(p.riotId)}" data-hint-tier="${esc(p.tierLabel || '')}" data-hint-icon="${esc(p.champion?.icon || '')}" title="Abrir perfil completo de ${esc(p.riotId)}">${esc(p.gameName || p.riotId)}</button>`
-                    : `<div style="font-weight:800; color:#f3f4f6;">${esc(p.gameName || p.riotId)}</div>`
-                  }
+                  <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                    ${canOpen
+                      ? `<button class="dpm-profile-link ${p.creator ? creatorTextCls(p.creator) : ''}" data-open-profile="${esc(p.riotId)}" data-hint-tier="${esc(p.tierLabel || '')}" data-hint-icon="${esc(p.champion?.icon || '')}" title="Abrir perfil completo de ${esc(p.riotId)}">${esc(p.gameName || p.riotId)}</button>`
+                      : `<div class="${p.creator ? creatorTextCls(p.creator) : ''}" style="font-weight:800; color:#f3f4f6;">${esc(p.gameName || p.riotId)}</div>`
+                    }
+                    ${p.creator ? `<span class="creator-pill ${creatorPillCls(p.creator)}" data-drawer-creator="${esc(p.creator.slug)}" title="Ver todas las cuentas de ${esc(p.creator.name)}">${p.creator.isPro ? '🏆' : '📺'} ${esc(p.creator.name)}</span>` : ''}
+                  </div>
                   <div class="dpm-sb-tier" data-sb-tier-slot="${esc(p.riotId || '')}" style="color:${p.tierColor || '#9ca3af'};">
                     ${p.tierImage ? `<img src="${esc(p.tierImage)}" alt="" />` : ''}
                     <span>${esc(p.tierLabel || p.tier || 'UNRANKED')}</span>
@@ -1590,12 +2014,85 @@ async function populateDpmMatchDrawer(match) {
     `;
   };
 
-  drawer.innerHTML = `
-    <div class="dpm-sb-wrap">
-      ${renderTeamBlock(blueMeta, bluePlayers, true)}
-      ${renderTeamBlock(redMeta, redPlayers, false)}
+  const vodMap = new Map();
+  for (const v of [match.vod, detailObj?.vod, ...(detailObj?.participantVods || [])]) {
+    if (v?.videoId && !vodMap.has(`${v.channel}:${v.videoId}`)) {
+      vodMap.set(`${v.channel}:${v.videoId}`, v);
+    }
+  }
+  const vodsList = Array.from(vodMap.values());
+  const activeSubTab = (state.dpmDrawerTabs[match.id] === 'vod' && vodsList.length) ? 'vod' : 'overview';
+  const activeVod = vodsList[0] || null;
+
+  const drawerTabBarHtml = vodsList.length ? `
+    <div class="dpm-drawer-tabs">
+      <div class="dpm-drawer-tab-group">
+        <button type="button" class="dpm-drawer-tab ${activeSubTab === 'overview' ? 'active' : ''}" data-drawer-tab="overview">📊 Resumen y Equipos</button>
+        <button type="button" class="dpm-drawer-tab ${activeSubTab === 'vod' ? 'active' : ''}" data-drawer-tab="vod">📹 Video (${esc(activeVod.ownerName)} · ${esc(activeVod.offsetLabel)})</button>
+      </div>
+      <a href="${esc(activeVod.watchUrl)}" target="_blank" rel="noopener" class="btn btn-xs" style="border-color:rgba(169,112,255,0.55); color:#e9d5ff;">📺 Abrir en Twitch ↗</a>
     </div>
+  ` : '';
+
+  const vodPanelHtml = activeVod ? `
+    <div class="dpm-vod-wrap">
+      <div class="dpm-vod-head">
+        <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+          ${activeVod.avatarUrl ? `<img src="${esc(activeVod.avatarUrl)}" style="width:34px; height:34px; border-radius:8px; border:1.5px solid ${activeVod.isPro ? '#fbbf24' : '#c084fc'};" alt="" />` : ''}
+          <div style="min-width:0;">
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <strong class="${activeVod.isPro ? 'creator-gold-name' : 'creator-streamer-name'}" style="font-size:0.88rem;">${esc(activeVod.ownerName)}</strong>
+              <span class="badge mono" style="font-size:0.62rem; border-color:rgba(169,112,255,0.55); color:#e9d5ff;">Inicio partida: ${esc(activeVod.offsetLabel)} / ${esc(activeVod.vodDurationLabel || '')}</span>
+            </div>
+            <div style="font-size:0.74rem; color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:460px;">${esc(activeVod.title || 'Stream VOD')}</div>
+          </div>
+        </div>
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+          ${vodsList.length > 1 ? `
+            <select id="dpmVodChannelSel_${esc(match.id)}" class="form-input mono" style="font-size:0.72rem; padding:3px 8px;">
+              ${vodsList.map((v, idx) => `<option value="${idx}">POV: ${esc(v.ownerName)}${v.championName ? ` (${esc(v.championName)})` : ''}</option>`).join('')}
+            </select>
+          ` : ''}
+          <a href="${esc(activeVod.watchUrl)}" target="_blank" rel="noopener" class="btn btn-xs" style="background:rgba(145,70,255,0.28); border-color:rgba(169,112,255,0.7); color:#fff;">Abrir en Twitch (${esc(activeVod.offsetLabel)}) ↗</a>
+        </div>
+      </div>
+      <div class="dpm-vod-player-box">
+        <iframe id="dpmVodFrame_${esc(match.id)}" src="${esc(activeVod.embedUrl)}" allowfullscreen scrolling="no"></iframe>
+      </div>
+    </div>
+  ` : '';
+
+  drawer.innerHTML = `
+    ${drawerTabBarHtml}
+    ${activeSubTab === 'vod' && vodPanelHtml ? vodPanelHtml : `
+      <div class="dpm-sb-wrap">
+        ${renderTeamBlock(blueMeta, bluePlayers, true)}
+        ${renderTeamBlock(redMeta, redPlayers, false)}
+      </div>
+    `}
   `;
+
+  drawer.querySelectorAll('[data-drawer-tab]').forEach((tabBtn) => {
+    tabBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      state.dpmDrawerTabs[match.id] = tabBtn.dataset.drawerTab;
+      populateDpmMatchDrawer(match);
+    });
+  });
+  const vodSel = document.getElementById(`dpmVodChannelSel_${match.id}`);
+  if (vodSel) {
+    vodSel.addEventListener('change', () => {
+      const chosen = vodsList[Number(vodSel.value) || 0];
+      const frame = document.getElementById(`dpmVodFrame_${match.id}`);
+      if (chosen && frame) frame.src = chosen.embedUrl;
+    });
+  }
+  drawer.querySelectorAll('[data-drawer-creator]').forEach((el) => {
+    el.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openCreatorHub(el.dataset.drawerCreator);
+    });
+  });
 
   drawer.querySelectorAll('[data-open-profile]').forEach((btn) => {
     btn.addEventListener('mouseenter', () => prefetchSummonerProfile(btn.dataset.openProfile, currentRegion));
@@ -1618,6 +2115,10 @@ async function populateDpmMatchDrawer(match) {
         state.dpmMatchDetailCache[match.id] = fullDet;
         const activeDrawer = document.getElementById(`dpmDrawer_${match.id}`);
         if (!activeDrawer) return;
+        if (!vodsList.length && fullDet.participantVods?.length) {
+          populateDpmMatchDrawer(match);
+          return;
+        }
         for (const fp of fullDet.participants) {
           const slot = activeDrawer.querySelector(`[data-sb-tier-slot="${CSS.escape(fp.riotId || '')}"]`);
           if (slot && fp.tierLabel) {
@@ -2802,6 +3303,7 @@ function bindGlobalEvents() {
   let acDebounceTimer = null;
   let acAbort = null;
   let acItems = [];
+  let acStreamers = [];
   let acActiveIdx = -1;
   let acLoading = false;
 
@@ -2865,7 +3367,7 @@ function bindGlobalEvents() {
       closeAcDropdown();
       return;
     }
-    if (!acItems.length && !acLoading) {
+    if (!acItems.length && !acStreamers.length && !acLoading) {
       dpmDropdown.innerHTML = `
         <div class="dpm-ac-header"><span>PLAYERS</span></div>
         <div class="dpm-ac-empty">Sin coincidencias rápidas para «${esc(q)}» — pulsa Enter para buscar directamente en OP.GG</div>
@@ -2873,10 +3375,39 @@ function bindGlobalEvents() {
       dpmDropdown.hidden = false;
       return;
     }
+    const streamersHtml = acStreamers.length ? `
+      <div class="dpm-ac-header">
+        <span>PRO PLAYERS & STREAMERS</span>
+        <span style="color:#c084fc;">Morado: Streamer / Ex-Pro · Dorado: Pro</span>
+      </div>
+      ${acStreamers.map((st, sIdx) => {
+        const teamMeta = st.isPro
+          ? (st.currentTeam ? `Pro · ${st.currentTeam}` : 'Pro Player')
+          : (st.isExPro ? `Ex-Pro${st.formerTeams?.length ? ` (${st.formerTeams.slice(-2).join(', ')})` : ''} · Streamer` : 'Streamer');
+        return `
+        <div class="dpm-ac-row" data-ac-streamer-idx="${sIdx}">
+          <div class="dpm-ac-left">
+            <img class="dpm-ac-avatar" src="${esc(st.avatarUrl || 'https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon29.jpg')}" onerror="this.onerror=null;this.src='https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon29.jpg';" alt="" style="border:1.5px solid ${st.isPro ? '#fbbf24' : '#c084fc'};" />
+            <div class="dpm-ac-names">
+              <div class="dpm-ac-top">
+                <span class="dpm-ac-gamename ${creatorTextCls(st)}">${esc(st.name)}</span>
+                <span class="creator-pill ${creatorPillCls(st)}" style="font-size:0.6rem;">${st.isPro ? '🏆' : '📺'} ${esc(st.roleBadge)}</span>
+              </div>
+              <span class="dpm-ac-tag mono">${esc(teamMeta)} · ${st.accountsCount || 1} cuentas${st.twitch ? ` · twitch.tv/${esc(st.twitch)}` : ''}</span>
+            </div>
+          </div>
+          <div class="dpm-ac-right mono" style="color:${st.isPro ? '#fbbf24' : '#c084fc'};">
+            <span>Ver cuentas ›</span>
+          </div>
+        </div>
+      `; }).join('')}
+    ` : '';
+
     dpmDropdown.innerHTML = `
+      ${streamersHtml}
       <div class="dpm-ac-header">
         <span>PLAYERS</span>
-        <span>${acLoading ? 'Buscando en OP.GG...' : `${acItems.length} resultados`}</span>
+        <span>${acLoading ? 'Buscando...' : `${acItems.length} resultados`}</span>
       </div>
       ${acItems.map((it, idx) => `
         <div class="dpm-ac-row ${idx === acActiveIdx ? 'active' : ''}" data-ac-idx="${idx}">
@@ -2884,8 +3415,9 @@ function bindGlobalEvents() {
             <img class="dpm-ac-avatar" src="${esc(it.profileIcon || 'https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon29.jpg')}" onerror="this.onerror=null;this.src='https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon29.jpg';" alt="" />
             <div class="dpm-ac-names">
               <div class="dpm-ac-top">
-                <span class="dpm-ac-gamename">${esc(it.gameName)}</span>
+                <span class="dpm-ac-gamename ${it.creator ? creatorTextCls(it.creator) : ''}">${esc(it.gameName)}</span>
                 <span class="dpm-ac-reg-pill mono">${esc(it.region)}</span>
+                ${it.creator ? `<span class="creator-pill ${creatorPillCls(it.creator)}" style="font-size:0.58rem;">${it.creator.isPro ? '🏆' : '📺'} ${esc(it.creator.name)}</span>` : ''}
               </div>
               <span class="dpm-ac-tag mono">#${esc(it.tagLine)}</span>
             </div>
@@ -2899,13 +3431,23 @@ function bindGlobalEvents() {
     `;
     dpmDropdown.hidden = false;
 
-    dpmDropdown.querySelectorAll('.dpm-ac-row').forEach((row) => {
+    dpmDropdown.querySelectorAll('[data-ac-streamer-idx]').forEach((row) => {
+      const st = acStreamers[Number(row.dataset.acStreamerIdx)];
+      if (!st) return;
+      row.addEventListener('mousedown', (ev) => {
+        ev.preventDefault();
+        closeAcDropdown();
+        openCreatorHub(st.slug, st);
+      });
+    });
+
+    dpmDropdown.querySelectorAll('.dpm-ac-row[data-ac-idx]').forEach((row) => {
       const idx = Number(row.dataset.acIdx);
       const item = acItems[idx];
       if (!item) return;
       row.addEventListener('mouseenter', () => {
         acActiveIdx = idx;
-        dpmDropdown.querySelectorAll('.dpm-ac-row').forEach((r, i) => r.classList.toggle('active', i === idx));
+        dpmDropdown.querySelectorAll('.dpm-ac-row[data-ac-idx]').forEach((r, i) => r.classList.toggle('active', i === idx));
         prefetchSummonerProfile(item.riotId, String(item.region || 'euw').toLowerCase());
       });
       row.addEventListener('mousedown', (ev) => {
@@ -2923,6 +3465,7 @@ function bindGlobalEvents() {
     const q = (dpmInp?.value || '').trim();
     if (!q) {
       acItems = [];
+      acStreamers = [];
       closeAcDropdown();
       return;
     }
@@ -2948,6 +3491,7 @@ function bindGlobalEvents() {
           { signal: acAbort.signal }
         ).then((r) => r.json());
         const remote = Array.isArray(res?.results) ? res.results : [];
+        acStreamers = Array.isArray(res?.streamers) ? res.streamers : [];
         const merged = new Map();
         for (const r of remote) {
           merged.set(`${r.riotId}:${r.region}`.toLowerCase(), r);
@@ -2967,7 +3511,7 @@ function bindGlobalEvents() {
           if (document.activeElement === dpmInp) renderAcDropdown();
         }
       }
-    }, 150);
+    }, 80);
   };
 
   if (dpmInp && dpmClear) {
@@ -3328,6 +3872,7 @@ async function pollLiveLolClient() {
     if (matchJustEnded) {
       setTimeout(() => { loadSummonerData(true); }, 3500);
       setTimeout(() => { loadSummonerData(true); }, 18000);
+      setTimeout(() => { loadSummonerData(true); }, 45000);
     }
     const dot = document.getElementById('lcuStatusDot');
     const lbl = document.getElementById('lcuStatusLabel');

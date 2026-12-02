@@ -658,7 +658,123 @@ function computeMatchSliceAverages(slice = []) {
   };
 }
 
-export function computeAiRankPrediction({ soloQueue, soloPeak, estimatedMmr, currentTotalLp, recentMatches = [], teamFateSummary = null } = {}) {
+function createSeededRng(seed) {
+  let a = (Number(seed) || 123456789) >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function simulateRankedTrajectories({
+  startLp,
+  pWin,
+  gainPerWin,
+  lossPerLoss,
+  nextUpTotalLp,
+  nextDownTotalLp,
+  effectiveAiScore = 55,
+  canSkipDivision = false,
+  horizonGames = 20,
+  runs = 2400
+}) {
+  const rng = createSeededRng(Math.round(startLp * 31 + pWin * 10000 + gainPerWin * 17 + lossPerLoss * 13));
+  const upGames = [];
+  const downGames = [];
+  const lpAtHorizon = [];
+  let upFirstCount = 0;
+  let downFirstCount = 0;
+  let multiDivCount = 0;
+
+  const twoDivUpTarget = Math.floor(startLp / 100) * 100 + 200;
+
+  for (let r = 0; r < runs; r++) {
+    let lp = startLp;
+    let streak = 0;
+    let firstOutcome = null;
+    let recorded20 = false;
+    let skippedOnce = false;
+
+    for (let g = 1; g <= 50; g++) {
+      if (rng() < pWin) {
+        streak++;
+        const streakBonus = (canSkipDivision && streak >= 3) ? 3 : (streak >= 3 && effectiveAiScore >= 60 ? 1 : 0);
+        const prevDiv = Math.floor(lp / 100);
+        lp += gainPerWin + streakBonus;
+        const newDiv = Math.floor(lp / 100);
+        // Real division-skip emulation only when MMR/AI carry is clearly smurf-grade & streaking
+        if (canSkipDivision && !skippedOnce && newDiv > prevDiv && streak >= 4 && lp < 2800 && rng() < 0.35) {
+          lp += 100;
+          skippedOnce = true;
+        }
+      } else {
+        streak = 0;
+        lp = Math.max(0, lp - lossPerLoss);
+      }
+
+      if (!firstOutcome) {
+        if (lp >= nextUpTotalLp) {
+          firstOutcome = 'UP';
+          upFirstCount++;
+          upGames.push(g);
+        } else if (lp <= nextDownTotalLp) {
+          firstOutcome = 'DOWN';
+          downFirstCount++;
+          downGames.push(g);
+        }
+      }
+
+      if (!recorded20 && g === horizonGames) {
+        lpAtHorizon.push(lp);
+        if (lp >= twoDivUpTarget) multiDivCount++;
+        recorded20 = true;
+      }
+
+      if (firstOutcome && recorded20) break;
+    }
+  }
+
+  const quantile = (sortedArr, q) => {
+    if (!sortedArr.length) return startLp;
+    const idx = clamp(Math.floor((sortedArr.length - 1) * q), 0, sortedArr.length - 1);
+    return sortedArr[idx];
+  };
+
+  upGames.sort((a, b) => a - b);
+  downGames.sort((a, b) => a - b);
+  lpAtHorizon.sort((a, b) => a - b);
+
+  return {
+    climbBeforeDropPct: Math.round((upFirstCount / runs) * 100),
+    dropBeforeClimbPct: Math.round((downFirstCount / runs) * 100),
+    medianGamesToNextUp: upGames.length ? quantile(upGames, 0.45) : null,
+    medianGamesToNextDown: downGames.length ? quantile(downGames, 0.5) : null,
+    medianLpAtHorizon: Math.round(quantile(lpAtHorizon, 0.52)),
+    p75LpAtHorizon: Math.round(quantile(lpAtHorizon, 0.76)),
+    p25LpAtHorizon: Math.round(quantile(lpAtHorizon, 0.25)),
+    multiDivClimbPct: Math.round((multiDivCount / runs) * 100)
+  };
+}
+function estimateObservedLpRates(lpSeries = []) {
+  if (!Array.isArray(lpSeries) || lpSeries.length < 2) return { observedGain: null, observedLoss: null };
+  const sorted = [...lpSeries]
+    .filter(p => Number.isFinite(Number(p?.totalLp)) && Number(p?.ts || 0) > 0)
+    .sort((a, b) => a.ts - b.ts);
+  const gains = [];
+  const losses = [];
+  for (let i = 1; i < sorted.length; i++) {
+    const diff = Math.round(sorted[i].totalLp - sorted[i - 1].totalLp);
+    if (diff >= 15 && diff <= 27) gains.push(diff);
+    else if (diff <= -15 && diff >= -27) losses.push(Math.abs(diff));
+  }
+  const avg = arr => arr.length ? Math.round(arr.slice(-5).reduce((a, b) => a + b, 0) / Math.min(5, arr.length)) : null;
+  return { observedGain: avg(gains), observedLoss: avg(losses) };
+}
+
+export function computeAiRankPrediction({ soloQueue, soloPeak, estimatedMmr, currentTotalLp, recentMatches = [], teamFateSummary = null, lpHistory = [], tierCutoffs = null } = {}) {
   if (!soloQueue || currentTotalLp == null) return null;
 
   const sortedRecent = [...(recentMatches || [])]
@@ -689,7 +805,7 @@ export function computeAiRankPrediction({ soloQueue, soloPeak, estimatedMmr, cur
   let weightedAiSum = 0;
   let weightedWinSum = 0;
   srSample.forEach((m, idx) => {
-    const w = Math.exp(-idx / 9);
+    const w = Math.exp(-idx / 8);
     weightSum += w;
     weightedAiSum += num(m.carryScore, 50) * w;
     weightedWinSum += (m.win ? 1 : 0) * w;
@@ -732,18 +848,18 @@ export function computeAiRankPrediction({ soloQueue, soloPeak, estimatedMmr, cur
     kdaDelta = Number((recentStats.kdaRatio - baselineStats.kdaRatio).toFixed(2));
 
     momentumScore = Number((
-      aiDelta * 1.2
-      + clamp(wrDelta * 0.12, -2.5, 2.5)
-      + csDelta * 3.2
-      - deathsDelta * 2.2
-      + clamp(dmgDelta / 60, -3, 3)
+      aiDelta * 1.15
+      + clamp(wrDelta * 0.22, -4.5, 4.5)
+      + csDelta * 3.0
+      - deathsDelta * 1.8
+      + clamp(dmgDelta / 65, -2.5, 2.5)
     ).toFixed(1));
 
-    if (momentumScore >= 4.2 || (aiDelta >= 3.2 && deathsDelta <= 0.4)) {
+    if (momentumScore >= 3.5 || (aiDelta >= 2.8 && deathsDelta <= 0.5) || (wrDelta >= 12 && aiDelta >= 0)) {
       trendStatus = 'IMPROVING';
       trendLabel = `↗ MEJORANDO (${aiDelta >= 0 ? '+' : ''}${aiDelta} AI)`;
       trendColor = '#34d399';
-    } else if (momentumScore <= -4.2 || (aiDelta <= -3.2 && deathsDelta >= -0.4)) {
+    } else if (momentumScore <= -3.5 || (aiDelta <= -2.8 && deathsDelta >= -0.5) || (wrDelta <= -12 && aiDelta <= 0)) {
       trendStatus = 'DECLINING';
       trendLabel = `↘ EMPEORANDO (${aiDelta} AI)`;
       trendColor = '#f87171';
@@ -754,28 +870,33 @@ export function computeAiRankPrediction({ soloQueue, soloPeak, estimatedMmr, cur
     }
   }
 
-  // MMR gap vs visible rank drives actual +LP / -LP ratio
+  // Real observed LP gains from lp_histories blended with estimated MMR gap
+  const { observedGain, observedLoss } = estimateObservedLpRates(lpHistory);
   const mmrGap = (estimatedMmr?.totalLp ?? currentTotalLp) - currentTotalLp;
-  const gainPerWin = clamp(Math.round(20 + mmrGap * 0.032), 15, 27);
-  const lossPerLoss = clamp(Math.round(20 - mmrGap * 0.032), 15, 27);
+  const mmrGain = clamp(Math.round(20 + mmrGap * 0.032), 16, 28);
+  const mmrLoss = clamp(Math.round(20 - mmrGap * 0.032), 15, 27);
+  const gainPerWin = observedGain != null ? clamp(Math.round(observedGain * 0.7 + mmrGain * 0.3), 16, 28) : mmrGain;
+  const lossPerLoss = observedLoss != null ? clamp(Math.round(observedLoss * 0.7 + mmrLoss * 0.3), 15, 27) : mmrLoss;
 
   // Empirical Bayesian expected SoloQ WR (blends season prior + recency-weighted recent SoloQ form + holistic 6-pillar skill + momentum)
   const priorWr = seasonGames > 0
-    ? ((seasonWins + 12 * 0.5) / (seasonGames + 12)) * 100
+    ? ((seasonWins + 10 * 0.5) / (seasonGames + 10)) * 100
     : 50;
-  const recentWeight = recentWindow.length / (recentWindow.length + 14);
-  const effectiveRecentWr = srSample.length >= 6 ? (recentSoloWr * 0.45 + weightedRecentWr * 0.55) : recentSoloWr;
+  const recentWeight = recentWindow.length / (recentWindow.length + 10);
+  const effectiveRecentWr = srSample.length >= 6 ? (recentSoloWr * 0.42 + weightedRecentWr * 0.58) : recentSoloWr;
   const empiricalWr = effectiveRecentWr * recentWeight + priorWr * (1 - recentWeight);
 
   // Skill WR signal from recency-weighted AI-Score + performance trajectory adjustment
-  const effectiveAiScore = srSample.length >= 4 ? (avgAiScore * 0.35 + weightedAvgAiScore * 0.65) : avgAiScore;
-  const trendWrBonus = hasTrendSample ? clamp(aiDelta * 0.16 - deathsDelta * 0.45 + csDelta * 0.5, -2.4, 2.4) : 0;
-  const aiImpliedWr = 50 + clamp((effectiveAiScore - 52) * 0.24, -6.0, 7.0) + trendWrBonus;
+  const effectiveAiScore = srSample.length >= 4 ? (avgAiScore * 0.32 + weightedAvgAiScore * 0.68) : avgAiScore;
+  const trendWrBonus = hasTrendSample ? clamp(aiDelta * 0.16 + wrDelta * 0.05 - deathsDelta * 0.35 + csDelta * 0.45, -2.8, 3.0) : 0;
+  const aiImpliedWr = 50 + clamp((effectiveAiScore - 50) * 0.26, -6.5, 7.5) + trendWrBonus;
 
-  // Compute SoloQ-only Fate check so ARAM/Mayhem cannot distort SoloQ rank projection
+  // SoloQ-only Team Fate & unlucky carry losses (does not mix ARAM/Mayhem)
   const srWithTeammates = srSample.filter(m => Array.isArray(m.participants) && m.participants.length >= 6);
   let soloFateDrag = 0;
-  if (srWithTeammates.length >= 4) {
+  let avgMateSolo = effectiveAiScore;
+  const unluckySoloLosses = srSample.filter(m => !m.win && (num(m.carryScore, 50) >= 62 || m.rankBadge === 'ACE')).length;
+  if (srWithTeammates.length >= 3) {
     let mateSum = 0;
     let mateCount = 0;
     for (const m of srWithTeammates) {
@@ -788,81 +909,206 @@ export function computeAiRankPrediction({ soloQueue, soloPeak, estimatedMmr, cur
       }
     }
     if (mateCount > 0) {
-      const avgMateSolo = mateSum / mateCount;
-      soloFateDrag = Math.max(0, effectiveAiScore - avgMateSolo);
+      avgMateSolo = Number((mateSum / mateCount).toFixed(1));
+      soloFateDrag = Number((effectiveAiScore - avgMateSolo).toFixed(1));
     }
   } else if (teamFateSummary) {
-    soloFateDrag = Math.max(0, (teamFateSummary.myAvgScore || effectiveAiScore) - (teamFateSummary.teammateAvgScore || effectiveAiScore));
+    avgMateSolo = Number((teamFateSummary.teammateAvgScore || effectiveAiScore).toFixed(1));
+    soloFateDrag = Number(((teamFateSummary.myAvgScore || effectiveAiScore) - avgMateSolo).toFixed(1));
   }
 
-  // Only allow minor variance reversion (+0..1.2% WR) if player individually carried (58+ AI-Score) despite bad teammates
-  const fateAdj = (soloFateDrag >= 8 && effectiveAiScore >= 58 && empiricalWr >= 48)
-    ? Math.min(1.2, (soloFateDrag - 6) * 0.08)
+  let teamLuckStatus = 'NEUTRAL';
+  let teamLuckLabel = `Equipos parejos (tú ${Math.round(effectiveAiScore)} vs ${Math.round(avgMateSolo)} aliados)`;
+  if (soloFateDrag >= 6 || unluckySoloLosses >= 3) {
+    teamLuckStatus = 'UNLUCKY';
+    teamLuckLabel = unluckySoloLosses >= 2
+      ? `Mala suerte (${unluckySoloLosses} derrotas ACE/62+ AI${soloFateDrag >= 3 ? ` · +${Math.round(soloFateDrag)} dif.` : ''})`
+      : `Equipos flojos (+${Math.round(soloFateDrag)} AI sobre tus aliados)`;
+  } else if (soloFateDrag <= -5) {
+    teamLuckStatus = 'LUCKY';
+    teamLuckLabel = `Buena suerte de equipos (+${Math.abs(Math.round(soloFateDrag))} AI aliados)`;
+  }
+
+  // Honest variance reversion if player carries hard despite weak teammates / unlucky ACE losses
+  const fateAdj = (teamLuckStatus === 'UNLUCKY' && effectiveAiScore >= 57)
+    ? clamp(Math.max(0, (soloFateDrag - 4) * 0.14) + Math.min(1.2, unluckySoloLosses * 0.35), 0.5, 2.2)
     : 0;
 
-  const rawProjectedWr = empiricalWr * 0.64 + aiImpliedWr * 0.36 + fateAdj;
-  const projectedWr = clamp(Number(rawProjectedWr.toFixed(1)), 39.0, 67.0);
+  const rawProjectedWr = empiricalWr * 0.60 + aiImpliedWr * 0.40 + fateAdj;
+  const projectedWr = clamp(Number(rawProjectedWr.toFixed(1)), 38.0, 68.5);
+  const lossProbPct = Number((100 - projectedWr).toFixed(1));
+  const expectedLpPerGame = Number(((projectedWr / 100) * gainPerWin - (1 - projectedWr / 100) * lossPerLoss).toFixed(2));
 
-  // Honest 35-game mathematical Expected Value (EV) responding dynamically to live improvement/decline
-  const expectedWins = 35 * (projectedWr / 100);
-  const expectedLosses = 35 - expectedWins;
-  const projectedDelta = clamp(Math.round(expectedWins * gainPerWin - expectedLosses * lossPerLoss), -240, 340);
+  // Next-Division target boundaries (using LIVE server GM & Challenger LP cutoffs!)
+  const gmCutoffLp = Number(tierCutoffs?.gmCutoffLp || 1400);
+  const challCutoffLp = Math.max(gmCutoffLp + 150, Number(tierCutoffs?.challCutoffLp || 1900));
+  const regionTag = String(tierCutoffs?.region || 'EUW').toUpperCase();
+  const isMasterPlus = currentTotalLp >= 2800;
+  const currentDivBase = Math.floor(currentTotalLp / 100) * 100;
 
-  const predictedTotalLp = Math.max(0, Math.round(currentTotalLp + projectedDelta));
-  const confidencePct = clamp(
-    Math.round(52 + Math.min(22, (usedPureSolo ? soloMatches.length : srSample.length * 0.5) * 0.85) + Math.min(14, seasonGames * 0.08)),
-    48,
-    93
+  let nextUpTotalLp = currentDivBase + 100;
+  let nextDownTotalLp = Math.max(0, currentDivBase - 25);
+
+  if (isMasterPlus) {
+    const curApexLp = currentTotalLp - 2800;
+    const gmTotalLp = 2800 + gmCutoffLp;
+    const challTotalLp = 2800 + challCutoffLp;
+
+    if (curApexLp < gmCutoffLp) {
+      // In Master: only target Grandmaster directly when within ~180 LP of server GM cutoff; otherwise target +100 LP Master step!
+      nextUpTotalLp = curApexLp >= (gmCutoffLp - 180) ? gmTotalLp : (currentTotalLp + 100);
+      nextDownTotalLp = curApexLp < 90 ? 2775 : Math.max(2800, currentTotalLp - 100);
+    } else if (curApexLp < challCutoffLp) {
+      // In Grandmaster: only target Challenger directly when within ~180 LP of server Challenger cutoff!
+      nextUpTotalLp = curApexLp >= (challCutoffLp - 180) ? challTotalLp : (currentTotalLp + 100);
+      nextDownTotalLp = (curApexLp - gmCutoffLp) < 90 ? Math.max(2800, gmTotalLp - 40) : (currentTotalLp - 100);
+    } else {
+      // Already Challenger: climb +100 LP ladder step
+      nextUpTotalLp = currentTotalLp + 100;
+      nextDownTotalLp = (curApexLp - challCutoffLp) < 90 ? Math.max(2800, challTotalLp - 40) : (currentTotalLp - 100);
+    }
+  }
+
+  const lpToUp = Math.max(1, nextUpTotalLp - currentTotalLp);
+  const lpToDown = Math.max(20, currentTotalLp - nextDownTotalLp);
+  const requiredWrToClimb = Number((((lossPerLoss / (gainPerWin + lossPerLoss)) * 100) + 1.5).toFixed(1));
+
+  // Division-skip eligibility: genuinely earned when carry AI-Score + high MMR / improving streaks align
+  const canSkipDivision = Boolean(
+    !isMasterPlus
+    && effectiveAiScore >= 67
+    && (mmrGap >= 35 || gainPerWin >= 23)
+    && (effectiveRecentWr >= 57 || trendStatus === 'IMPROVING')
   );
 
+  // Run 2,400 deterministic Monte Carlo ranked paths accounting for win/loss variance & streaks
+  const horizonGames = 20;
+  const sim = simulateRankedTrajectories({
+    startLp: currentTotalLp,
+    pWin: projectedWr / 100,
+    gainPerWin,
+    lossPerLoss,
+    nextUpTotalLp,
+    nextDownTotalLp,
+    effectiveAiScore,
+    canSkipDivision,
+    horizonGames,
+    runs: 2400
+  });
+
+  let direction = 'FLAT';
+  let predictedTotalLp = currentTotalLp;
+  let projectedDelta = 0;
+  let gamesNeeded = null;
   let verdict = 'ESTANCADO';
-  let verdictLabel = 'ESTABLE (~0 LP)';
+  let verdictLabel = 'SIN CAMBIO DE DIVISIÓN';
   let verdictColor = '#fbbf24';
-  if (projectedDelta >= 85) {
-    verdict = 'SUBIDA_FUERTE';
-    verdictLabel = 'SUBIDA SÓLIDA';
+
+  if (expectedLpPerGame >= 0.45 || (sim.climbBeforeDropPct >= 58 && (weightedAvgAiScore >= 56 || trendStatus === 'IMPROVING'))) {
+    direction = 'UP';
+    predictedTotalLp = nextUpTotalLp;
+    projectedDelta = lpToUp;
+    // Use real First-Passage median from stochastic win/loss simulation (e.g. 72 LP -> 100 LP is ~4-6 games, NOT 18!)
+    gamesNeeded = clamp(sim.medianGamesToNextUp || Math.ceil(lpToUp / gainPerWin), 1, 95);
+    verdict = (sim.climbBeforeDropPct >= 68 || gamesNeeded <= 10) ? 'SUBIDA_FUERTE' : 'SUBIDA_LENTA';
+    verdictLabel = 'SUBES DE DIVISIÓN';
     verdictColor = '#34d399';
-  } else if (projectedDelta >= 22) {
-    verdict = 'SUBIDA_LENTA';
-    verdictLabel = 'SUBIDA MODERADA';
-    verdictColor = '#38bdf8';
-  } else if (projectedDelta <= -22) {
+  } else if (expectedLpPerGame <= -0.45 || sim.dropBeforeClimbPct >= 58) {
+    direction = 'DOWN';
+    predictedTotalLp = nextDownTotalLp;
+    projectedDelta = -lpToDown;
+    gamesNeeded = clamp(sim.medianGamesToNextDown || Math.ceil(lpToDown / lossPerLoss), 1, 95);
     verdict = 'RIESGO_CAIDA';
-    verdictLabel = 'RIESGO DE CAÍDA';
+    verdictLabel = 'BAJAS DE DIVISIÓN';
     verdictColor = '#f87171';
   }
 
+  const horizonTotalLp = sim.medianLpAtHorizon;
+  const ceilingTotalLp = sim.p75LpAtHorizon;
+  const floorTotalLp = sim.p25LpAtHorizon;
+
+  // Honest statistical confidence based on sample size, Monte Carlo survival probability, and trend alignment
+  const sampleConf = Math.min(22, (usedPureSolo ? soloMatches.length : srSample.length * 0.5) * 0.85) + Math.min(10, seasonGames * 0.05);
+  const probEdge = direction === 'UP' ? sim.climbBeforeDropPct : direction === 'DOWN' ? sim.dropBeforeClimbPct : 50;
+  const simConf = clamp((probEdge - 50) * 0.65, -8, 22);
+  const alignBonus = (direction === 'UP' && trendStatus === 'IMPROVING') || (direction === 'DOWN' && trendStatus === 'DECLINING')
+    ? 6
+    : (direction === 'UP' && trendStatus === 'DECLINING') || (direction === 'DOWN' && trendStatus === 'IMPROVING')
+      ? -7
+      : 0;
+  const rawConf = 44 + sampleConf + simConf + alignBonus;
+  const confidencePct = clamp(Math.round(direction === 'FLAT' ? Math.min(70, rawConf) : rawConf), 48, 91);
+
+  const hasImprovement = trendStatus === 'IMPROVING';
+  const improvementLabel = trendStatus === 'IMPROVING'
+    ? `SÍ HAY MEJORÍA (${wrDelta >= 0 ? '+' : ''}${wrDelta}% WR · ${aiDelta >= 0 ? '+' : ''}${aiDelta} AI)`
+    : trendStatus === 'DECLINING'
+      ? `BAJÓN RECIENTE (${aiDelta} AI · ${deathsDelta >= 0 ? '+' : ''}${deathsDelta} muertes)`
+      : `RENDIMIENTO ESTABLE (${aiDelta >= 0 ? '+' : ''}${aiDelta} AI)`;
+
   const reasons = [];
   reasons.push(
-    `Forma ${usedPureSolo ? 'Solo/Duo' : 'SR'} reciente: ${recentSoloWr}% WR (${recentWins}V-${recentWindow.length - recentWins}D en ${recentWindow.length}P) · Temp.: ${seasonWr}% WR (${seasonGames}P).`
+    `Prob. real por partida: ${projectedWr}% victoria / ${lossProbPct}% derrota (+${gainPerWin}/-${lossPerLoss} LP) · EV ${expectedLpPerGame >= 0 ? '+' : ''}${expectedLpPerGame} LP/p.`
   );
 
-  if (recentStats && baselineStats) {
-    const dirTxt = trendStatus === 'IMPROVING' ? 'Claro progreso reciente' : trendStatus === 'DECLINING' ? 'Bajón de rendimiento reciente' : 'Rendimiento constante';
+  if (direction === 'UP') {
     reasons.push(
-      `${dirTxt} (${recentStats.count}P recientes vs ${baselineStats.count}P prev.): AI ${aiDelta >= 0 ? '+' : ''}${aiDelta} (${recentStats.aiScore} vs ${baselineStats.aiScore}), CS/m ${csDelta >= 0 ? '+' : ''}${csDelta}, muertes ${deathsDelta >= 0 ? '+' : ''}${deathsDelta}/p.`
+      `Próxima división (+${lpToUp} LP): con +${gainPerWin} LP/victoria la mediana real de alcance es ~${gamesNeeded} partidas (${sim.climbBeforeDropPct}% prob. antes de caer).`
+    );
+  } else if (direction === 'DOWN') {
+    reasons.push(
+      `Riesgo de descenso (-${lpToDown} LP): mediana real de caída en ~${gamesNeeded} partidas (${sim.dropBeforeClimbPct}% prob. si sigue el ritmo actual).`
+    );
+  } else {
+    reasons.push(
+      `Ritmo equilibrado (${projectedWr}% WR): necesitas ~${requiredWrToClimb}% WR o 58+ AI-Score para ascender de forma consistente.`
     );
   }
 
-  if (weightedAvgAiScore >= 64) {
-    reasons.push(`AI-Score ponderado de ${weightedAvgAiScore} (${mvpAceRate}% MVP/ACE, ${avgSoloDeaths} muertes/p): rindes por encima de tu división actual.`);
-  } else if (weightedAvgAiScore >= 53) {
-    const bottleneck = avgSoloDeaths >= 6.5 ? `bajar tus ${avgSoloDeaths} muertes/p` : 'subir a 64+ de AI-Score medio';
-    reasons.push(`AI-Score ponderado de ${weightedAvgAiScore} (${mvpAceRate}% MVP/ACE): margen positivo, pero necesitas ${bottleneck} para escalar más rápido.`);
-  } else {
-    reasons.push(`AI-Score ponderado de ${weightedAvgAiScore} (${avgSoloDeaths} muertes/p): impacto actual por debajo de tu liga; prioriza supervivencia y farm.`);
+  reasons.push(`Suerte de equipos SoloQ: ${teamLuckLabel}.`);
+
+  if (recentStats && baselineStats) {
+    const dirTxt = trendStatus === 'IMPROVING' ? 'Mejoría real' : trendStatus === 'DECLINING' ? 'Bajón de nivel' : 'Nivel estable';
+    reasons.push(
+      `${dirTxt} (${recentStats.count}P rec. vs ${baselineStats.count}P prev.): AI ${aiDelta >= 0 ? '+' : ''}${aiDelta} (${recentStats.aiScore} vs ${baselineStats.aiScore}), WR ${wrDelta >= 0 ? '+' : ''}${wrDelta}%, CS/m ${csDelta >= 0 ? '+' : ''}${csDelta}.`
+    );
   }
 
-  const mmrTag = mmrGap >= 20 ? 'por encima' : mmrGap <= -20 ? 'por debajo' : 'alineado con tu rango';
-  reasons.push(
-    `MMR ${mmrTag} (~+${gainPerWin}/-${lossPerLoss} LP) → EV a 35P: ${projectedDelta >= 0 ? '+' : ''}${projectedDelta} LP (${projectedWr}% WR est.).`
-  );
+  if (isMasterPlus || currentTotalLp >= 2700) {
+    reasons.push(
+      `Cortes reales ${regionTag}: Grandmaster ${gmCutoffLp.toLocaleString('es-ES')} LP · Challenger ${challCutoffLp.toLocaleString('es-ES')} LP.`
+    );
+  }
 
   return {
+    predictionVersion: 5,
+    tierCutoffs: { region: regionTag, gmCutoffLp, challCutoffLp },
+    direction,
     predictedTotalLp,
+    horizonTotalLp,
+    ceilingTotalLp,
+    floorTotalLp,
+    horizonGames,
+    nextUpTotalLp,
+    nextDownTotalLp,
+    lpToUp,
+    lpToDown,
     predictedDelta: projectedDelta,
-    predictedGames: 35,
+    predictedGames: gamesNeeded || horizonGames,
+    gamesNeeded,
+    climbBeforeDropPct: sim.climbBeforeDropPct,
+    dropBeforeClimbPct: sim.dropBeforeClimbPct,
+    multiDivClimbPct: sim.multiDivClimbPct,
+    canSkipDivision,
+    expectedLpPerGame,
+    lossProbPct,
+    requiredWrToClimb,
     confidencePct,
+    hasImprovement,
+    improvementLabel,
+    teamLuckStatus,
+    teamLuckLabel,
+    unluckySoloLosses,
     avgAiScore,
     weightedAvgAiScore,
     avgSoloDeaths,
