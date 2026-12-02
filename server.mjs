@@ -431,15 +431,27 @@ const server = http.createServer(async (req, res) => {
         evaluation = evaluateLiveDraft({
           position: snapshot.inGame.position || 'MID',
           isBlindPick: false,
-          allies: [],
-          enemies: snapshot.inGame.enemies.map(e => ({ role: e.position, name: e.championName, ddKey: e.championName.replace(/[^A-Za-z]/g, '') })),
+          allies: (snapshot.inGame.allies || []).map(a => ({
+            id: a.id || 0,
+            role: a.role || a.position || 'FLEX',
+            name: a.name || a.championName || '',
+            ddKey: a.ddKey || String(a.championName || '').replace(/[^A-Za-z]/g, ''),
+            icon: a.icon || ''
+          })),
+          enemies: (snapshot.inGame.enemies || []).map(e => ({
+            id: e.id || 0,
+            role: e.position || e.role || 'FLEX',
+            name: e.name || e.championName || '',
+            ddKey: e.ddKey || String(e.championName || '').replace(/[^A-Za-z]/g, ''),
+            icon: e.icon || ''
+          })),
           bans: [],
           myPick: snapshot.inGame.championName
             ? {
-                championId: 0,
+                championId: snapshot.inGame.championId || 0,
                 name: snapshot.inGame.championName,
-                ddKey: snapshot.inGame.championName.replace(/[^A-Za-z]/g, ''),
-                icon: '',
+                ddKey: snapshot.inGame.championDdKey || snapshot.inGame.championName.replace(/[^A-Za-z]/g, ''),
+                icon: snapshot.inGame.championIcon || '',
                 isHovered: false,
                 isMyTurnNow: false,
                 myPickCompleted: true
@@ -448,7 +460,7 @@ const server = http.createServer(async (req, res) => {
           summonerBundle,
           allChampions: catalog.champList,
           roleRates,
-          autoPredictRoles: false,
+          autoPredictRoles: (snapshot.inGame.enemies || []).some(e => !e.position || e.position === 'FLEX'),
           draftCompleted: true,
           inGame: snapshot.inGame
         });

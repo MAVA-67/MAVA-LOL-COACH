@@ -30,6 +30,10 @@
   padding: 0;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 body {
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   font-size: 13px;
@@ -1011,6 +1015,7 @@ table.tactical-table th {
   justify-content: center;
   padding: 24px;
 }
+.live-idle-hero[hidden] { display: none !important; }
 .live-idle-card {
   max-width: 620px;
   width: 100%;

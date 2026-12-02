@@ -3802,13 +3802,20 @@ function syncLiveModeVisibility() {
 
   const phase = ld.lcuClient?.phase || 'Offline';
   const lcuConnected = Boolean(ld.lcuClient?.lcuConnected);
-  const inLivePhase = lcuConnected && ['ChampSelect', 'GameStart', 'InProgress', 'Reconnect'].includes(phase);
-  const isChampSelect = lcuConnected && phase === 'ChampSelect';
+  const hasLiveData = Boolean(ld.lcuClient?.champSelect || ld.lcuClient?.inGame);
+  const inLivePhase = (lcuConnected && ['ChampSelect', 'GameStart', 'InProgress', 'Reconnect'].includes(phase)) || hasLiveData;
+  const isChampSelect = (lcuConnected && phase === 'ChampSelect') || Boolean(ld.lcuClient?.champSelect);
   const showActive = inLivePhase || Boolean(ld.simulatorActive);
 
-  if (idleBox) idleBox.hidden = showActive;
-  if (activeBox) activeBox.hidden = !showActive;
-  if (simControls) simControls.hidden = isChampSelect;
+  if (idleBox) {
+    idleBox.hidden = showActive;
+    idleBox.style.display = showActive ? 'none' : '';
+  }
+  if (activeBox) {
+    activeBox.hidden = !showActive;
+    activeBox.style.display = showActive ? '' : 'none';
+  }
+  if (simControls) simControls.hidden = inLivePhase;
 
   if (idlePill) {
     if (!lcuConnected) {
@@ -3985,14 +3992,49 @@ async function pollLiveLolClient() {
         handleLiveMayhemClientUpdate(data.client);
       } else if (data.evaluation?.liveInGameAdvice) {
         const ig = data.evaluation.liveInGameAdvice;
+        state.liveDraft.simulatorActive = false;
         if (document.getElementById('autoSyncLcuCheck')?.checked) {
-          const igDdKey = String(ig.championName || '').replace(/[^A-Za-z]/g, '');
-          const igHit = state.staticData?.allChampions.find(c => c.ddKey.toLowerCase() === igDdKey.toLowerCase());
+          const igDdKey = String(data.client?.inGame?.championDdKey || ig.championName || '').replace(/[^A-Za-z]/g, '');
+          const igHit = state.staticData?.allChampions.find(c => c.ddKey.toLowerCase() === igDdKey.toLowerCase() || c.name.toLowerCase() === String(ig.championName || '').toLowerCase());
+          if (data.client?.inGame?.position) state.liveDraft.position = data.client.inGame.position;
+          if (Array.isArray(data.client?.inGame?.allies) && data.client.inGame.allies.length) {
+            state.liveDraft.allies = data.client.inGame.allies.slice(0, 4).map(a => ({
+              id: a.id || 0,
+              role: a.role || a.position || 'FLEX',
+              name: a.name || a.championName || '',
+              ddKey: a.ddKey || '',
+              icon: a.icon || ''
+            }));
+          }
+          const evalEnemies = data.evaluation?.context?.predictedEnemies || data.client?.inGame?.enemies || [];
+          if (Array.isArray(evalEnemies) && evalEnemies.length) {
+            const byRole = new Map();
+            const flexPool = [];
+            for (const e of evalEnemies) {
+              const r = String(e.role || e.position || '').toUpperCase();
+              const item = {
+                role: r || 'FLEX',
+                predictedRole: r || 'FLEX',
+                roleConfidence: e.roleConfidence || (r && r !== 'FLEX' ? 95 : 0),
+                flexRoles: e.flexRoles || [],
+                isFlex: Boolean(e.isFlex),
+                id: e.id || 0,
+                name: e.name || e.championName || '',
+                ddKey: e.ddKey || String(e.championName || '').replace(/[^A-Za-z]/g, ''),
+                icon: e.icon || ''
+              };
+              if (['TOP', 'JGL', 'MID', 'ADC', 'SUP'].includes(r) && !byRole.has(r)) byRole.set(r, item);
+              else flexPool.push(item);
+            }
+            state.liveDraft.enemies = ['TOP', 'JGL', 'MID', 'ADC', 'SUP'].map(r =>
+              byRole.get(r) || flexPool.shift() || { role: r, predictedRole: r, roleConfidence: 0, flexRoles: [], isFlex: false, name: '', ddKey: '', id: 0, icon: '' }
+            );
+          }
           state.liveDraft.myPick = {
-            championId: igHit?.id || 0,
+            championId: igHit?.id || data.client?.inGame?.championId || 0,
             name: igHit?.name || ig.championName || '',
             ddKey: igHit?.ddKey || igDdKey,
-            icon: igHit?.icon || '',
+            icon: igHit?.icon || data.client?.inGame?.championIcon || '',
             isHovered: false,
             isMyTurnNow: false,
             myPickCompleted: true,
@@ -4005,16 +4047,32 @@ async function pollLiveLolClient() {
           }
           state.liveDraft.lastSyncedPickKey = syncedPoolKey;
           state.liveDraft.evaluation = data.evaluation;
-          syncLiveModeVisibility();
           renderLiveDraftBoard();
           renderLiveEvaluationOutput();
         }
+        syncLiveModeVisibility();
         if (badge) {
           badge.classList.add('live-active');
-          badge.textContent = `● EN PARTIDA · ${ig.championName} (${ig.gameTimeFormatted})`;
+          badge.textContent = data.client.phase === 'GameStart'
+            ? `● CARGANDO PARTIDA · ${ig.championName}`
+            : `● EN PARTIDA · ${ig.championName} (${ig.gameTimeFormatted})`;
         }
         renderInGameBanner(ig, data.evaluation);
         handleLiveMayhemClientUpdate(data.client);
+      } else if (data.client.phase === 'ChampSelect' || data.client.phase === 'GameStart' || data.client.phase === 'InProgress' || data.client.phase === 'Reconnect') {
+        state.liveDraft.simulatorActive = false;
+        handleLiveMayhemClientUpdate(data.client);
+        if (badge) {
+          badge.classList.add('live-active');
+          badge.textContent = data.client.phase === 'ChampSelect'
+            ? '● CONECTANDO CHAMP SELECT...'
+            : (data.client.phase === 'GameStart' ? '● CARGANDO PARTIDA · SINCRONIZANDO DRAFT...' : '● EN PARTIDA · SINCRONIZANDO DRAFT...');
+        }
+        syncLiveModeVisibility();
+        if (state.liveDraft.evaluation) {
+          renderLiveDraftBoard();
+          renderLiveEvaluationOutput();
+        }
       } else {
         handleLiveMayhemClientUpdate(data.client);
         if (badge) {
@@ -4225,12 +4283,12 @@ function renderInGameBanner(ig, evaluation = null) {
       <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
         <div style="min-width: 220px; flex: 1;">
           <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-            <span class="badge badge-emerald mono">EN PARTIDA ${esc(ig.gameTimeFormatted)}</span>
-            <strong style="font-size: 0.88rem;">${esc(ig.championName)} Nv.${ig.level}</strong>
+            <span class="badge ${ig.isLoadingScreen ? 'badge-cyan' : 'badge-emerald'} mono">${ig.isLoadingScreen ? '⏳ CARGANDO PARTIDA' : `EN PARTIDA ${esc(ig.gameTimeFormatted)}`}</span>
+            <strong style="font-size: 0.88rem;">${esc(ig.championName)}${ig.isLoadingScreen ? '' : ` Nv.${ig.level}`}</strong>
             <span class="mono" style="color: var(--gold); font-weight: 800;">${ig.currentGold}G</span>
-            <span class="mono" style="font-size: 0.72rem; color: var(--text-muted);">${ig.kills}/${ig.deaths}/${ig.assists} · ${ig.csPerMin} CS/m</span>
+            ${ig.isLoadingScreen ? '<span class="mono" style="font-size: 0.72rem; color: var(--text-muted);">Draft completo sincronizado</span>' : `<span class="mono" style="font-size: 0.72rem; color: var(--text-muted);">${ig.kills}/${ig.deaths}/${ig.assists} · ${ig.csPerMin} CS/m</span>`}
           </div>
-          <div style="font-size: 0.72rem; color: var(--text-muted); margin-top: 3px;">${esc(ig.kpiAlert)}</div>
+          <div style="font-size: 0.72rem; color: var(--text-muted); margin-top: 3px;">${ig.isLoadingScreen ? 'Revisa tus builds, runas, bans y matchups mientras termina la pantalla de carga.' : esc(ig.kpiAlert)}</div>
         </div>
 
         ${ig.nextCoreItem ? `

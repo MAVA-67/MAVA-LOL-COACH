@@ -524,11 +524,154 @@ export async function getOverlayLiveContext(catalog) {
   };
 }
 
+function buildInGameSnapshotFromLiveData(liveData, catalog, { queueId = 0, queueGameMode = '', gameflowSession = null } = {}) {
+  if (!liveData?.allPlayers?.length) return null;
+  const ap = liveData.activePlayer || {};
+  const allPlayers = Array.isArray(liveData.allPlayers) ? liveData.allPlayers : [];
+  const toItems = raw => (Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? Object.values(raw) : []));
+  const meRow = allPlayers.find(p =>
+    (ap.riotId && p.riotId === ap.riotId) ||
+    (ap.summonerName && p.summonerName === ap.summonerName)
+  ) || allPlayers[0] || {};
+  const myTeamTag = meRow.team || 'ORDER';
+
+  const toParticipant = (e) => {
+    const rawAlias = String(e.rawChampionName || '').split('_').pop() || '';
+    const imgs = resolveChampImages(catalog || {}, 0, rawAlias || e.championName);
+    const pos = normalizePosition(e.position);
+    return {
+      id: imgs.id || 0,
+      name: imgs.name || e.championName,
+      ddKey: imgs.ddKey || rawAlias,
+      icon: imgs.icon || '',
+      role: pos,
+      championName: e.championName,
+      position: pos,
+      level: e.level,
+      kills: e.scores?.kills || 0,
+      deaths: e.scores?.deaths || 0,
+      assists: e.scores?.assists || 0,
+      cs: e.scores?.creepScore || 0,
+      items: toItems(e.items).map(it => ({ id: it.itemID, name: it.displayName, price: it.price }))
+    };
+  };
+
+  const allies = allPlayers.filter(p => p.team === myTeamTag && p !== meRow).map(toParticipant);
+  const enemies = allPlayers.filter(p => p.team !== myTeamTag).map(toParticipant);
+
+  const gameTimeSec = liveData.gameData?.gameTime || 0;
+  const myCs = meRow.scores?.creepScore || 0;
+  const myPos = normalizePosition(meRow.position) || 'MID';
+  const enemyJunglerRow = allPlayers.find(p =>
+    p.team !== myTeamTag &&
+    (normalizePosition(p.position) === 'JGL' ||
+      /smite|aplastar/i.test(p.summonerSpells?.summonerSpellOne?.displayName || '') ||
+      /smite|aplastar/i.test(p.summonerSpells?.summonerSpellTwo?.displayName || ''))
+  );
+  const directEnemyRow = enemies.find(e => e.position === myPos) || enemies[0] || null;
+
+  const effectiveMode = String(liveData.gameData?.gameMode || queueGameMode || 'CLASSIC');
+  const rawChampAlias = String(meRow.rawChampionName || '').split('_').pop() || '';
+  const myImgs = resolveChampImages(catalog || {}, 0, rawChampAlias || meRow.championName);
+  return {
+    gameTimeSec,
+    gameTimeFormatted: `${Math.floor(gameTimeSec / 60)}:${String(Math.floor(gameTimeSec % 60)).padStart(2, '0')}`,
+    gameMode: effectiveMode,
+    isMayhem: isMayhemQueue(queueId, effectiveMode, { gfSession: gameflowSession, liveData }),
+    isDead: Boolean(meRow.isDead),
+    championId: myImgs.id || 0,
+    championName: myImgs.name || meRow.championName || '',
+    championDdKey: myImgs.ddKey || rawChampAlias,
+    championIcon: myImgs.icon || '',
+    position: myPos,
+    level: ap.level || meRow.level || 1,
+    abilities: ap.abilities || null,
+    currentGold: Math.round(ap.currentGold || 0),
+    kills: meRow.scores?.kills || 0,
+    deaths: meRow.scores?.deaths || 0,
+    assists: meRow.scores?.assists || 0,
+    cs: myCs,
+    wardScore: Number(meRow.scores?.wardScore || 0),
+    csPerMin: gameTimeSec > 60 ? Number((myCs / (gameTimeSec / 60)).toFixed(2)) : 0,
+    myItems: toItems(meRow.items).map(it => ({ id: it.itemID, name: it.displayName, price: it.price, count: it.count || 1 })),
+    enemyLanerName: directEnemyRow?.championName || '',
+    enemyJunglerName: enemyJunglerRow?.championName || '',
+    rawActivePlayer: ap,
+    rawAllPlayers: allPlayers,
+    rawEvents: liveData.events?.Events || [],
+    allies,
+    enemies
+  };
+}
+
+function buildLoadingDraftFromSession(gameflowSession, currentSummoner, catalog, { queueId = 0, queueGameMode = '' } = {}) {
+  const t1 = Array.isArray(gameflowSession?.gameData?.teamOne) ? gameflowSession.gameData.teamOne : [];
+  const t2 = Array.isArray(gameflowSession?.gameData?.teamTwo) ? gameflowSession.gameData.teamTwo : [];
+  if (!t1.length && !t2.length) return null;
+  const myPuuid = currentSummoner?.puuid || '';
+  const mySumId = currentSummoner?.summonerId || 0;
+  const myRiot = currentSummoner?.gameName && currentSummoner?.tagLine ? `${currentSummoner.gameName}#${currentSummoner.tagLine}`.toLowerCase() : '';
+  const isMe = (p) => (myPuuid && p?.puuid === myPuuid) || (mySumId && Number(p?.summonerId) === Number(mySumId)) || (myRiot && p?.gameName && p?.tagLine && `${p.gameName}#${p.tagLine}`.toLowerCase() === myRiot);
+  const inT1 = t1.some(isMe);
+  const myRaw = inT1 ? t1 : (t2.some(isMe) ? t2 : t1);
+  const enRaw = myRaw === t1 ? t2 : t1;
+  const mapSlot = (p) => {
+    const cid = Number(p?.championId || 0);
+    const imgs = cid ? resolveChampImages(catalog || {}, cid, null) : { id: 0, name: '', ddKey: '', icon: '' };
+    const role = normalizePosition(p?.selectedPosition) || 'FLEX';
+    return { id: imgs.id || cid, name: imgs.name || '', ddKey: imgs.ddKey || '', icon: imgs.icon || '', role, position: role, championName: imgs.name || '' };
+  };
+  const meRaw = myRaw.find(isMe) || myRaw[0];
+  const meSlot = mapSlot(meRaw);
+  const allies = myRaw.filter(p => p !== meRaw).map(mapSlot).filter(s => s.id > 0);
+  const enemies = enRaw.map(mapSlot).filter(s => s.id > 0);
+  if (!meSlot.id && !enemies.length) return null;
+  return {
+    gameTimeSec: 0,
+    gameTimeFormatted: '0:00',
+    gameMode: queueGameMode || 'CLASSIC',
+    isMayhem: isMayhemQueue(queueId, queueGameMode, { gfSession: gameflowSession }),
+    isLoadingScreen: true,
+    championId: meSlot.id,
+    championName: meSlot.name,
+    championDdKey: meSlot.ddKey,
+    championIcon: meSlot.icon,
+    position: meSlot.role === 'FLEX' ? 'MID' : meSlot.role,
+    level: 1,
+    currentGold: 500,
+    kills: 0,
+    deaths: 0,
+    assists: 0,
+    cs: 0,
+    csPerMin: 0,
+    myItems: [],
+    allies,
+    enemies
+  };
+}
+
 export async function getLiveClientSnapshot(catalog, roleRates = null) {
   const lolDir = findLolDirectory();
   const lock = readLockfile();
 
   if (!lock) {
+    const liveNoLock = await fetchLiveInGameData(450);
+    const inGameNoLock = buildInGameSnapshotFromLiveData(liveNoLock, catalog);
+    if (inGameNoLock) {
+      return {
+        lcuConnected: true,
+        lolInstalled: Boolean(lolDir),
+        lolDir,
+        phase: 'InProgress',
+        queueId: 0,
+        gameMode: inGameNoLock.gameMode,
+        isMayhem: Boolean(inGameNoLock.isMayhem),
+        isAram: false,
+        summoner: null,
+        champSelect: null,
+        inGame: inGameNoLock
+      };
+    }
     return {
       lcuConnected: false,
       lolInstalled: Boolean(lolDir),
@@ -685,65 +828,10 @@ export async function getLiveClientSnapshot(catalog, roleRates = null) {
   }
 
   let inGame = null;
-  if (phase === 'InProgress' || phase === 'Reconnect') {
-    const liveData = await fetchLiveInGameData();
-    if (liveData) {
-      const ap = liveData.activePlayer || {};
-      const allPlayers = Array.isArray(liveData.allPlayers) ? liveData.allPlayers : [];
-      const toItems = raw => (Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? Object.values(raw) : []));
-      const meRow = allPlayers.find(p => p.summonerName === ap.summonerName || p.riotId === ap.riotId) || allPlayers[0] || {};
-      const myTeamTag = meRow.team || 'ORDER';
-      const enemies = allPlayers.filter(p => p.team !== myTeamTag).map(e => ({
-        championName: e.championName,
-        position: normalizePosition(e.position),
-        level: e.level,
-        kills: e.scores?.kills || 0,
-        deaths: e.scores?.deaths || 0,
-        assists: e.scores?.assists || 0,
-        cs: e.scores?.creepScore || 0,
-        items: toItems(e.items).map(it => ({ id: it.itemID, name: it.displayName, price: it.price }))
-      }));
-
-      const gameTimeSec = liveData.gameData?.gameTime || 0;
-      const myCs = meRow.scores?.creepScore || 0;
-      const myPos = normalizePosition(meRow.position) || 'MID';
-      const enemyJunglerRow = allPlayers.find(p =>
-        p.team !== myTeamTag &&
-        (normalizePosition(p.position) === 'JGL' ||
-          /smite|aplastar/i.test(p.summonerSpells?.summonerSpellOne?.displayName || '') ||
-          /smite|aplastar/i.test(p.summonerSpells?.summonerSpellTwo?.displayName || ''))
-      );
-      const directEnemyRow = enemies.find(e => e.position === myPos) || enemies[0] || null;
-
-      const effectiveMode = String(liveData.gameData?.gameMode || queueGameMode || 'CLASSIC');
-      const rawChampAlias = String(meRow.rawChampionName || '').split('_').pop() || '';
-      inGame = {
-        gameTimeSec,
-        gameTimeFormatted: `${Math.floor(gameTimeSec / 60)}:${String(Math.floor(gameTimeSec % 60)).padStart(2, '0')}`,
-        gameMode: effectiveMode,
-        isMayhem: isMayhemQueue(queueId, effectiveMode, { gfSession: gameflowSession, liveData }),
-        isDead: Boolean(meRow.isDead),
-        championName: meRow.championName || '',
-        championDdKey: rawChampAlias,
-        position: myPos,
-        level: ap.level || meRow.level || 1,
-        abilities: ap.abilities || null,
-        currentGold: Math.round(ap.currentGold || 0),
-        kills: meRow.scores?.kills || 0,
-        deaths: meRow.scores?.deaths || 0,
-        assists: meRow.scores?.assists || 0,
-        cs: myCs,
-        wardScore: Number(meRow.scores?.wardScore || 0),
-        csPerMin: gameTimeSec > 60 ? Number((myCs / (gameTimeSec / 60)).toFixed(2)) : 0,
-        myItems: toItems(meRow.items).map(it => ({ id: it.itemID, name: it.displayName, price: it.price, count: it.count || 1 })),
-        enemyLanerName: directEnemyRow?.championName || '',
-        enemyJunglerName: enemyJunglerRow?.championName || '',
-        rawActivePlayer: ap,
-        rawAllPlayers: allPlayers,
-        rawEvents: liveData.events?.Events || [],
-        enemies
-      };
-    }
+  if (phase === 'GameStart' || phase === 'InProgress' || phase === 'Reconnect') {
+    const liveData = await fetchLiveInGameData(phase === 'GameStart' ? 500 : 1000);
+    inGame = buildInGameSnapshotFromLiveData(liveData, catalog, { queueId, queueGameMode, gameflowSession })
+      || buildLoadingDraftFromSession(gameflowSession, currentSummoner, catalog, { queueId, queueGameMode });
   }
 
   return {
