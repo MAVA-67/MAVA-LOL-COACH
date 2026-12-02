@@ -18,6 +18,7 @@ const state = {
   clientBundleCache: new Map(),
   inflightBundleMap: new Map(),
   profileReqSeq: 0,
+  creatorHubReqSeq: 0,
   recentProfiles: (() => {
     try { return JSON.parse(localStorage.getItem('mava_recent_profiles') || '[]') || []; } catch { return []; }
   })(),
@@ -183,12 +184,6 @@ async function init() {
   initKpiTab();
   pollLiveLolClient();
   setInterval(pollLiveLolClient, 2500);
-  setInterval(() => {
-    const phase = state.liveDraft?.lcuClient?.phase || 'Offline';
-    if (phase !== 'InProgress' && phase !== 'Reconnect' && !document.hidden) {
-      loadSummonerData(true);
-    }
-  }, 180_000);
 }
 
 function updateGeminiBadge(cfg) {
@@ -389,36 +384,59 @@ function renderDpmLoadingSkeleton(riotId, region, hintMeta = null) {
   `;
 }
 
-async function loadSummonerData(forceRefresh = false, hintMeta = null) {
+async function loadSummonerData(forceRefresh = false, hintMeta = null, opts = {}) {
+  const silent = Boolean(opts?.silent);
   const riotId = document.getElementById('riotIdInput').value.trim() || 'MAVA#NKP';
   const region = document.getElementById('regionSelect').value || 'euw';
   const btn = document.getElementById('syncOpggBtn');
+  const prevFirstMatchId = state.summonerBundle?.recentMatches?.[0]?.id || null;
+  const prevSoloLp = state.summonerBundle?.summoner?.soloQueue?.lp ?? null;
+  const prevSoloTier = state.summonerBundle?.summoner?.soloQueue?.tier || '';
+  const prevMatchesLen = (state.summonerBundle?.recentMatches || []).length;
   const reqId = ++state.profileReqSeq;
-  btn.disabled = true;
-  btn.textContent = 'Sincronizando...';
-  syncSearchBarState(riotId, region);
+  if (!silent && btn) {
+    btn.disabled = true;
+    btn.textContent = 'Sincronizando...';
+  }
+  if (!silent) {
+    syncSearchBarState(riotId, region);
+  }
 
   const cacheHit = !forceRefresh ? state.clientBundleCache.get(getBundleCacheKey(riotId, region)) : null;
   if (cacheHit && Date.now() - cacheHit.ts < 180_000) {
+    if (silent && (state.creatorHubProfile || Object.values(state.dpmExpandedMatchIds || {}).some(Boolean))) {
+      return;
+    }
     state.summonerBundle = cacheHit.data;
     document.getElementById('externalOpggLink').href = cacheHit.data.opggUrl;
     recordRecentProfile(cacheHit.data);
     renderSidebarProfile();
-    renderDpmProfileTab();
+    if (!state.creatorHubProfile) {
+      renderDpmProfileTab();
+    }
     syncSearchBarState(`${cacheHit.data.summoner.gameName}#${cacheHit.data.summoner.tagLine}`, cacheHit.data.summoner.region);
     if (state.selectedTab === 'kpi') loadAndRenderKpiAnalysis();
-    btn.disabled = false;
-    btn.textContent = '↻ Sincronizar OP.GG';
+    if (!silent && btn) {
+      btn.disabled = false;
+      btn.textContent = '↻ Sincronizar OP.GG';
+    }
     return;
   }
 
-  if (state.selectedTab === 'kpis') {
+  if (!silent && state.selectedTab === 'kpis' && !state.creatorHubProfile) {
     renderDpmLoadingSkeleton(riotId, region, hintMeta);
   }
 
   try {
     const data = await fetchSummonerBundleClient(riotId, region, forceRefresh);
     if (reqId !== state.profileReqSeq) return;
+    if (silent && state.creatorHubProfile) return;
+    if (silent) {
+      const sameMatchTop = (data.recentMatches?.[0]?.id || null) === prevFirstMatchId && (data.recentMatches || []).length === prevMatchesLen;
+      const sameRank = (data.summoner?.soloQueue?.lp ?? null) === prevSoloLp && (data.summoner?.soloQueue?.tier || '') === prevSoloTier;
+      if (sameMatchTop && sameRank) return;
+      if (Object.values(state.dpmExpandedMatchIds || {}).some(Boolean)) return;
+    }
     state.summonerBundle = data;
     document.getElementById('externalOpggLink').href = data.opggUrl;
     recordRecentProfile(data);
@@ -429,7 +447,7 @@ async function loadSummonerData(forceRefresh = false, hintMeta = null) {
       loadAndRenderKpiAnalysis();
     }
   } catch (err) {
-    if (reqId !== state.profileReqSeq) return;
+    if (reqId !== state.profileReqSeq || silent) return;
     const root = document.getElementById('dpmProfileRoot');
     if (root) {
       root.innerHTML = `
@@ -438,7 +456,7 @@ async function loadSummonerData(forceRefresh = false, hintMeta = null) {
         </div>`;
     }
   } finally {
-    if (reqId === state.profileReqSeq) {
+    if (reqId === state.profileReqSeq && !silent && btn) {
       btn.disabled = false;
       btn.textContent = '↻ Sincronizar OP.GG';
     }
@@ -586,6 +604,7 @@ function getTierMedalImage(tierName, onReady) {
 
 function openSummonerProfile(riotId, region, hintMeta = null) {
   if (!riotId || !String(riotId).includes('#')) return;
+  state.creatorHubReqSeq++;
   state.creatorHubProfile = null;
   const targetRegion = String(region || document.getElementById('regionSelect')?.value || 'euw').toLowerCase();
   const rInput = document.getElementById('riotIdInput');
@@ -612,6 +631,7 @@ function openSummonerProfile(riotId, region, hintMeta = null) {
 
 async function openCreatorHub(slugOrRiotId, hintProfile = null) {
   const root = document.getElementById('dpmProfileRoot');
+  const hubSeq = ++state.creatorHubReqSeq;
   switchTab('kpis');
   const mainEl = document.querySelector('.app-main');
   if (mainEl) mainEl.scrollTop = 0;
@@ -628,6 +648,7 @@ async function openCreatorHub(slugOrRiotId, hintProfile = null) {
       ? `riotId=${encodeURIComponent(slugOrRiotId)}`
       : `slug=${encodeURIComponent(slugOrRiotId)}`;
     const res = await fetch(`/api/streamer-profile?${param}`).then(r => r.json());
+    if (hubSeq !== state.creatorHubReqSeq) return;
     if (res?.profile) {
       state.creatorHubProfile = res.profile;
       renderDpmProfileTab();
@@ -657,19 +678,23 @@ function renderCreatorHubView(root) {
   const totalGames = accounts.reduce((acc, a) => acc + Number(a.wins || 0) + Number(a.losses || 0), 0);
   const bestAcc = accounts[0] || null;
   const serversList = [...new Set(accounts.map(a => a.server).filter(Boolean))].join(' · ') || 'EUW';
+  const topStatusLogo = c.currentTeamLogo || c.displayTeamLogo || '';
+  const topStatusLogoHtml = topStatusLogo ? `<img class="creator-team-logo-xs" src="${esc(topStatusLogo)}" onerror="this.style.display='none'" alt="" style="margin-right:4px;" />` : '';
   const topStatusLabel = isPro
-    ? `🏆 PRO PLAYER ACTIVO${c.currentTeam ? ` · ${c.currentTeam}` : ''}`
-    : (isExPro ? '📺 EX-PRO · STREAMER VERIFICADO' : '📺 STREAMER VERIFICADO');
+    ? `PRO PLAYER ACTIVO${c.currentTeam ? ` · ${c.currentTeam}` : ''}`
+    : (isExPro ? `EX-PRO${c.displayTeam ? ` · Ex-${c.displayTeam}` : ''} · STREAMER VERIFICADO` : '📺 STREAMER VERIFICADO');
   const currentTeamName = c.currentTeam || '';
-  const historyRows = Array.isArray(c.teamHistory) && c.teamHistory.length
+  const currentTeamLogo = c.currentTeamLogo || c.teamLogos?.[currentTeamName] || '';
+  const historyRows = (Array.isArray(c.teamHistory) && c.teamHistory.length
     ? c.teamHistory.filter(t => t?.team && (!currentTeamName || !t.isCurrent || t.team.toLowerCase() !== currentTeamName.toLowerCase()))
-    : (Array.isArray(c.formerTeams) ? c.formerTeams.map(team => ({ team, period: '' })) : []);
+    : (Array.isArray(c.formerTeams) ? c.formerTeams.map(team => ({ team, period: '' })) : []))
+    .map(h => ({ ...h, logo: h.logo || c.teamLogos?.[h.team] || '' }));
   const hasTeamSection = Boolean(currentTeamName || historyRows.length);
 
   root.innerHTML = `
     <div style="margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; max-width:960px; margin-left:auto; margin-right:auto;">
       <button id="creatorHubBackBtn" class="btn btn-xs">⬅ Volver al perfil anterior</button>
-      <span class="creator-pill ${isPro ? 'is-pro' : 'is-streamer'}" style="cursor:default;">${esc(topStatusLabel)}</span>
+      <span class="creator-pill ${isPro ? 'is-pro' : 'is-streamer'}" style="cursor:default; display:inline-flex; align-items:center; gap:5px;">${topStatusLogoHtml || (isPro ? '🏆 ' : '')}${esc(topStatusLabel)}</span>
     </div>
 
     <div class="creator-hub-card ${isPro ? 'is-pro' : ''}">
@@ -677,8 +702,17 @@ function renderCreatorHubView(root) {
         <div class="creator-hub-identity">
           <img class="creator-hub-avatar" src="${esc(c.avatarUrl || 'https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon29.jpg')}" onerror="this.onerror=null;this.src='https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon29.jpg';" alt="${esc(c.name)}" />
           <div style="min-width:0;">
-            <div class="${nameCls}" style="font-size:1.4rem; letter-spacing:0.02em;">${esc(c.name)}</div>
-            <div class="mono" style="font-size:0.75rem; color:var(--text-muted); margin-top:2px;">@${esc(c.slug)} · <strong style="color:${roleColor};">${esc(c.roleBadge || c.kindLabel)}</strong>${c.country ? ` · ${esc(c.country)}` : ''}</div>
+            <div class="${nameCls}" style="font-size:1.4rem; letter-spacing:0.02em; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span>${esc(c.name)}</span>
+              ${(isPro || isExPro) && c.displayTeamLogo ? `<img class="creator-team-logo-md" src="${esc(c.displayTeamLogo)}" title="${esc(c.displayTeam || '')}" onerror="this.style.display='none'" alt="${esc(c.displayTeam || '')}" />` : ''}
+            </div>
+            <div class="mono" style="font-size:0.75rem; color:var(--text-muted); margin-top:2px; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <span>@${esc(c.slug)}</span>
+              <span>·</span>
+              ${c.displayTeamLogo ? `<img class="creator-team-logo-xs" src="${esc(c.displayTeamLogo)}" onerror="this.style.display='none'" alt="" />` : ''}
+              <strong style="color:${roleColor};">${esc(c.roleBadge || c.kindLabel)}</strong>
+              ${c.country ? `<span>· ${esc(c.country)}</span>` : ''}
+            </div>
             <div style="display:flex; gap:6px; margin-top:8px; flex-wrap:wrap;">
               ${c.twitchUrl ? `<a href="${esc(c.twitchUrl)}" target="_blank" rel="noopener" class="btn btn-xs" style="border-color:rgba(169,112,255,0.65); color:#e9d5ff; background:rgba(145,70,255,0.2);">📺 Twitch ↗</a>` : ''}
               ${c.twitterUrl ? `<a href="${esc(c.twitterUrl)}" target="_blank" rel="noopener" class="btn btn-xs" style="border-color:rgba(255,255,255,0.2);">𝕏 @${esc(c.twitter)} ↗</a>` : ''}
@@ -710,8 +744,11 @@ function renderCreatorHubView(root) {
         <div class="creator-teams-row">
           ${currentTeamName ? `
             <div class="creator-team-badge is-current">
-              <span class="mono" style="font-size:0.58rem; color:#fcd34d; opacity:0.85;">EQUIPO ACTUAL</span>
-              <strong>🏆 ${esc(currentTeamName)}</strong>
+              ${currentTeamLogo ? `<img class="creator-team-logo-md" src="${esc(currentTeamLogo)}" onerror="this.style.display='none'" alt="${esc(currentTeamName)}" />` : ''}
+              <div style="display:flex; flex-direction:column; line-height:1.15;">
+                <span class="mono" style="font-size:0.56rem; color:#fcd34d; opacity:0.85;">EQUIPO ACTUAL</span>
+                <strong>${esc(currentTeamName)}</strong>
+              </div>
             </div>
           ` : ''}
           ${historyRows.length ? `
@@ -719,7 +756,8 @@ function renderCreatorHubView(root) {
               <span class="mono" style="font-size:0.6rem; color:var(--text-dim); margin-right:4px;">${currentTeamName ? 'EQUIPOS ANTERIORES:' : 'EX-EQUIPOS:'}</span>
               ${historyRows.map(h => `
                 <span class="creator-team-badge is-former" title="${esc(h.period || '')}">
-                  <strong>${esc(h.team)}</strong>${h.period ? `<span class="mono" style="font-size:0.58rem; color:var(--text-dim); margin-left:4px;">(${esc(h.period)})</span>` : ''}
+                  ${h.logo ? `<img class="creator-team-logo-sm" src="${esc(h.logo)}" onerror="this.style.display='none'" alt="" />` : ''}
+                  <strong>${esc(h.team)}</strong>${h.period ? `<span class="mono" style="font-size:0.58rem; color:var(--text-dim); margin-left:3px;">(${esc(h.period)})</span>` : ''}
                 </span>
               `).join('')}
             </div>
@@ -1373,13 +1411,16 @@ function renderDpmProfileTab() {
             <span class="dpm-hero-name ${creator ? creatorTextCls(creator) : ''}">${esc(s.gameName)}</span>
             <span class="dpm-hero-tag mono">#${esc(s.tagLine)}</span>
             <span class="dpm-region-pill">${esc(s.region)}</span>
-            ${creator ? `<button type="button" class="creator-pill ${creatorPillCls(creator)}" id="heroCreatorHubBtn" title="Ver todas las cuentas de ${esc(creator.name)}">${creator.isPro ? '🏆' : '📺'} ${esc(creator.name)} · ${esc(creator.roleBadge)} (${creator.accountsCount || 1} ctas)</button>` : ''}
+            ${creator ? `<button type="button" class="creator-pill ${creatorPillCls(creator)}" id="heroCreatorHubBtn" title="Ver todas las cuentas de ${esc(creator.name)}" style="display:inline-flex; align-items:center; gap:5px;">${creator.displayTeamLogo ? `<img class="creator-team-logo-xs" src="${esc(creator.displayTeamLogo)}" onerror="this.style.display='none'" alt="" />` : (creator.isPro ? '🏆 ' : '📺 ')}${esc(creator.name)} · ${esc(creator.roleBadge)} (${creator.accountsCount || 1} ctas)</button>` : ''}
             ${ladder?.rank ? `<span class="badge badge-gold mono">Top ${Number(ladder.rank).toLocaleString('es-ES')} (${ladder.topPercent}%)</span>` : ''}
           </div>
           <div style="font-size:0.74rem; color:var(--text-muted); margin-top:3px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
             <span>${isHomeProfile ? 'Tu Perfil Base' : 'Perfil Explorado'} · Multi-Modo (Rankeds · Normales · ARAM · ARAM Mayhem · Arena)</span>
-            ${creator?.currentTeam ? `<span class="creator-team-inline is-current">🏆 ${esc(creator.currentTeam)}</span>` : ''}
-            ${creator?.formerTeams?.length ? `<span class="creator-team-inline">Ex: ${esc(creator.formerTeams.slice(0, 3).join(' · '))}</span>` : ''}
+            ${creator?.currentTeam ? `<span class="creator-team-inline is-current">${creator.currentTeamLogo ? `<img class="creator-team-logo-xs" src="${esc(creator.currentTeamLogo)}" onerror="this.style.display='none'" alt="" />` : '🏆 '}${esc(creator.currentTeam)}</span>` : ''}
+            ${creator?.formerTeams?.length ? `<span class="creator-team-inline">Ex: ${creator.formerTeams.slice(0, 3).map(t => {
+              const lg = creator.teamLogos?.[t] || (creator.teamHistory || []).find(h => h.team === t)?.logo || '';
+              return `${lg ? `<img class="creator-team-logo-xs" src="${esc(lg)}" onerror="this.style.display='none'" alt="" />` : ''}${esc(t)}`;
+            }).join(' · ')}</span>` : ''}
             ${creator?.twitchUrl ? `<a href="${esc(creator.twitchUrl)}" target="_blank" rel="noopener" style="color:#c084fc; font-weight:800;">📺 twitch.tv/${esc(creator.twitch)} ↗</a>` : ''}
           </div>
         </div>
@@ -3391,7 +3432,7 @@ function bindGlobalEvents() {
             <div class="dpm-ac-names">
               <div class="dpm-ac-top">
                 <span class="dpm-ac-gamename ${creatorTextCls(st)}">${esc(st.name)}</span>
-                <span class="creator-pill ${creatorPillCls(st)}" style="font-size:0.6rem;">${st.isPro ? '🏆' : '📺'} ${esc(st.roleBadge)}</span>
+                <span class="creator-pill ${creatorPillCls(st)}" style="font-size:0.6rem; display:inline-flex; align-items:center; gap:4px;">${st.displayTeamLogo ? `<img class="creator-team-logo-xs" src="${esc(st.displayTeamLogo)}" onerror="this.style.display='none'" alt="" />` : (st.isPro ? '🏆 ' : '📺 ')}${esc(st.roleBadge)}</span>
               </div>
               <span class="dpm-ac-tag mono">${esc(teamMeta)} · ${st.accountsCount ? (st.accountsCount === 1 ? '1 cuenta activa' : `${st.accountsCount} cuentas activas`) : 'Ver cuentas activas'}${st.twitch ? ` · twitch.tv/${esc(st.twitch)}` : ''}</span>
             </div>
@@ -3417,7 +3458,7 @@ function bindGlobalEvents() {
               <div class="dpm-ac-top">
                 <span class="dpm-ac-gamename ${it.creator ? creatorTextCls(it.creator) : ''}">${esc(it.gameName)}</span>
                 <span class="dpm-ac-reg-pill mono">${esc(it.region)}</span>
-                ${it.creator ? `<span class="creator-pill ${creatorPillCls(it.creator)}" style="font-size:0.58rem;">${it.creator.isPro ? '🏆' : '📺'} ${esc(it.creator.name)}</span>` : ''}
+                ${it.creator ? `<span class="creator-pill ${creatorPillCls(it.creator)}" style="font-size:0.58rem; display:inline-flex; align-items:center; gap:4px;">${it.creator.displayTeamLogo ? `<img class="creator-team-logo-xs" src="${esc(it.creator.displayTeamLogo)}" onerror="this.style.display='none'" alt="" />` : (it.creator.isPro ? '🏆 ' : '📺 ')}${esc(it.creator.name)}</span>` : ''}
               </div>
               <span class="dpm-ac-tag mono">#${esc(it.tagLine)}</span>
             </div>
@@ -3869,10 +3910,9 @@ async function pollLiveLolClient() {
     state.liveDraft.prevLolPhase = nextPhase;
     const wasPlaying = prevPhase === 'InProgress' || prevPhase === 'Reconnect';
     const matchJustEnded = wasPlaying && (nextPhase === 'EndOfGame' || nextPhase === 'PreEndOfGame' || nextPhase === 'WaitingForStats' || nextPhase === 'None' || nextPhase === 'Lobby');
-    if (matchJustEnded) {
-      setTimeout(() => { loadSummonerData(true); }, 3500);
-      setTimeout(() => { loadSummonerData(true); }, 18000);
-      setTimeout(() => { loadSummonerData(true); }, 45000);
+    if (matchJustEnded && !state.creatorHubProfile && riotId.toLowerCase() === String(state.homeRiotId || '').toLowerCase()) {
+      setTimeout(() => { loadSummonerData(true, null, { silent: true }); }, 15000);
+      setTimeout(() => { loadSummonerData(true, null, { silent: true }); }, 45000);
     }
     const dot = document.getElementById('lcuStatusDot');
     const lbl = document.getElementById('lcuStatusLabel');

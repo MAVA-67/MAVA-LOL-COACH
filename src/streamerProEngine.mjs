@@ -4,16 +4,66 @@ import path from 'node:path';
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache');
 const INDEX_CACHE_FILE = path.join(CACHE_DIR, 'pro-streamer-index-v2.json');
-const INDEX_SCHEMA_VER = 4;
+const INDEX_SCHEMA_VER = 5;
 const MAX_ACTIVE_ACCOUNTS = 6;
 const ACTIVE_RECENCY_DAYS = 35;
 const TEAM_HIST_CACHE_FILE = path.join(CACHE_DIR, 'pro-team-history.json');
+const TEAM_LOGOS_CACHE_FILE = path.join(CACHE_DIR, 'pro-team-logos-v1.json');
 const TTP_PLAYERS_CACHE_FILE = path.join(CACHE_DIR, 'ttp-players-v1.json');
 const TWITCH_GQL_URL = 'https://gql.twitch.tv/gql';
 const TWITCH_PUBLIC_CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
 const DEEPLOL_API = 'https://b2c-api-cdn.deeplol.gg';
 const LIQUIPEDIA_API = 'https://liquipedia.net/leagueoflegends/api.php';
+const LEAGUEPEDIA_API = 'https://lol.fandom.com/api.php';
 const TTP_BASE_URL = 'https://www.trackingthepros.com';
+
+const TEAM_ALIAS_MAP = {
+  g2: 'G2 Esports',
+  gen: 'Gen.G',
+  geng: 'Gen.G',
+  fnc: 'Fnatic',
+  skt: 'SK Telecom T1',
+  t1: 'T1',
+  kc: 'Karmine Corp',
+  kcorp: 'Karmine Corp',
+  lr: 'Los Ratones',
+  cgn: 'CGN Esports',
+  nno: 'NNO Prime',
+  th: 'Team Heretics',
+  hrt: 'Team Heretics',
+  koi: 'Movistar KOI',
+  mkoi: 'Movistar KOI',
+  mad: 'MAD Lions',
+  mdk: 'MAD Lions KOI',
+  tl: 'Team Liquid',
+  c9: 'Cloud9',
+  fly: 'FlyQuest',
+  hle: 'Hanwha Life Esports',
+  dk: 'Dplus KIA',
+  dwg: 'DWG KIA',
+  kt: 'KT Rolster',
+  blg: 'Bilibili Gaming',
+  tes: 'Top Esports',
+  jdg: 'JD Gaming',
+  ig: 'Invictus Gaming',
+  rng: 'Royal Never Give Up',
+  wbg: 'Weibo Gaming',
+  edg: 'EDward Gaming',
+  fpx: 'FunPlus Phoenix',
+  big: 'Berlin International Gaming',
+  'team gamerlegion': 'GamerLegion',
+  gamerlegion: 'GamerLegion',
+  'uol sexy edition': 'Unicorns of Love Sexy Edition',
+  mousesports: 'MOUZ',
+  mouz: 'MOUZ',
+  'sk telecom t1 k': 'SK Telecom T1 K',
+  'griffin (korean team)': 'Griffin',
+  vit: 'Team Vitality',
+  bds: 'Team BDS',
+  gx: 'GIANTX',
+  sk: 'SK Gaming',
+  rge: 'Rogue',
+};
 
 const OPGG_REGION_MAP = {
   euw: 'euw', euw1: 'euw',
@@ -328,8 +378,10 @@ function indexNormalizedProfile(prof, { replaceAccounts = false } = {}) {
     youtubeUrl: prof.youtubeUrl || prev?.youtubeUrl || null,
     kickUrl: prof.kickUrl || prev?.kickUrl || null,
     currentTeam: prof.currentTeam !== undefined ? prof.currentTeam : (prev?.currentTeam || prev?.team || ''),
+    currentTeamLogo: prof.currentTeamLogo !== undefined ? prof.currentTeamLogo : (prev?.currentTeamLogo || ''),
     formerTeams: prof.formerTeams?.length ? prof.formerTeams : (prev?.formerTeams || []),
     teamHistory: prof.teamHistory?.length ? prof.teamHistory : (prev?.teamHistory || []),
+    teamLogos: { ...(prev?.teamLogos || {}), ...(prof.teamLogos || {}) },
     isRetired: prof.isRetired ?? prev?.isRetired ?? false,
     hadProHistory: Boolean(prof.hadProHistory || prev?.hadProHistory || prof.hasLeaguepedia || prev?.hasLeaguepedia),
     avatarUrl: prof.twitchAvatarUrl || prof.avatarUrl || prev?.twitchAvatarUrl || prev?.avatarUrl || '',
@@ -674,7 +726,248 @@ function normalizeDeepLolProfile(raw) {
   return applyClassification(prof);
 }
 
-/** Fetches Current Team, Former Teams & Retired status from Liquipedia official API (cached 7 days on disk) */
+let teamLogoCache = null;
+
+function cleanTeamLookupName(rawName = '') {
+  return String(rawName || '')
+    .replace(/\s*\([^)]*\)\s*$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function teamLogoCacheKey(rawName = '') {
+  return cleanTeamLookupName(rawName).toLowerCase();
+}
+
+function loadTeamLogosCache() {
+  if (teamLogoCache) return teamLogoCache;
+  try {
+    if (fs.existsSync(TEAM_LOGOS_CACHE_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(TEAM_LOGOS_CACHE_FILE, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        teamLogoCache = parsed;
+        return teamLogoCache;
+      }
+    }
+  } catch { /* ignore */ }
+  teamLogoCache = {};
+  return teamLogoCache;
+}
+
+function saveTeamLogosCache(map) {
+  try {
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+    fs.writeFileSync(TEAM_LOGOS_CACHE_FILE, JSON.stringify(map), 'utf8');
+  } catch { /* ignore */ }
+}
+
+let liquipediaBlockedUntil = 0;
+let leaguepediaBlockedUntil = 0;
+
+function getCachedTeamLogoUrl(teamName, leagues = []) {
+  const clean = cleanTeamLookupName(teamName);
+  if (!clean) return '';
+  const k = clean.toLowerCase();
+  const alias = (TEAM_ALIAS_MAP[k] || '').toLowerCase();
+  const cache = loadTeamLogosCache();
+  const hit = (alias && cache[alias]?.url ? cache[alias] : null) || (cache[k]?.url ? cache[k] : null) || cache[k] || (alias ? cache[alias] : null);
+  if (hit?.url) return hit.url;
+  const lg = (leagues || []).find(l => l?.logo && (String(l.shorthand || '').toLowerCase() === k || String(l.name || '').toLowerCase() === k));
+  return lg?.logo || '';
+}
+
+/** Resolves official Leaguepedia team logos in a single batch and caches on disk (14d TTL) */
+async function resolveTeamLogosMap(teamNames = []) {
+  const cache = loadTeamLogosCache();
+  const now = Date.now();
+  const POSITIVE_TTL = 14 * 24 * 3600_000;
+  const MISS_TTL = 3 * 24 * 3600_000;
+
+  const out = {};
+  const toQuery = [];
+  const aliasPairs = [];
+
+  for (const raw of teamNames) {
+    const clean = cleanTeamLookupName(raw);
+    if (!clean) continue;
+    const k = clean.toLowerCase();
+    const mapped = TEAM_ALIAS_MAP[k] || clean;
+    const mk = mapped.toLowerCase();
+    const hit = (cache[mk]?.url ? cache[mk] : null) || (cache[k]?.url ? cache[k] : null) || cache[mk] || cache[k];
+    const ttl = hit?.url ? POSITIVE_TTL : MISS_TTL;
+    if (hit && (now - Number(hit.ts || 0)) < ttl) {
+      if (hit.url) {
+        out[raw] = hit.url;
+        out[clean] = hit.url;
+      }
+      continue;
+    }
+    if (!toQuery.includes(mapped)) toQuery.push(mapped);
+    if (clean !== mapped && !toQuery.includes(clean)) toQuery.push(clean);
+    aliasPairs.push({ raw, clean, k, mapped, mk });
+  }
+
+  if (toQuery.length && Date.now() >= leaguepediaBlockedUntil) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3200);
+    try {
+      const clauses = toQuery.slice(0, 18).map(t => {
+        const escQ = t.replace(/"/g, '\\"');
+        return `Name="${escQ}" OR Short="${escQ}"`;
+      });
+      const cqUrl = `${LEAGUEPEDIA_API}?action=cargoquery&tables=Teams&fields=Name,Short,Image&where=${encodeURIComponent(clauses.join(' OR '))}&limit=50&format=json`;
+      const cq = await fetch(cqUrl, { headers: { 'User-Agent': 'MAVA-LoL-Coach/1.1' }, signal: controller.signal }).then(r => r.ok ? r.json() : null);
+      if (!cq || cq.error) {
+        if (cq?.error?.code === 'ratelimited') leaguepediaBlockedUntil = Date.now() + 90_000;
+        return out;
+      }
+      const rows = (cq.cargoquery || []).map(x => x?.title).filter(r => r?.Image);
+      const files = [...new Set(rows.map(r => `File:${r.Image}`))];
+      let fileUrls = {};
+      let imgQueryOk = !files.length;
+      if (files.length) {
+        const imgUrl = `${LEAGUEPEDIA_API}?action=query&titles=${encodeURIComponent(files.slice(0, 50).join('|'))}&prop=imageinfo&iiprop=url&format=json`;
+        const ij = await fetch(imgUrl, { headers: { 'User-Agent': 'MAVA-LoL-Coach/1.1' }, signal: controller.signal }).then(r => r.ok ? r.json() : null);
+        if (ij?.error?.code === 'ratelimited') {
+          leaguepediaBlockedUntil = Date.now() + 90_000;
+        } else if (ij?.query?.pages) {
+          imgQueryOk = true;
+          for (const p of Object.values(ij.query.pages || {})) {
+            const fname = String(p?.title || '').replace(/^File:/i, '').trim();
+            const u = p?.imageinfo?.[0]?.url || '';
+            if (fname && u) fileUrls[fname.toLowerCase()] = u;
+          }
+        }
+      }
+      for (const r of rows) {
+        const u = fileUrls[String(r.Image || '').trim().toLowerCase()] || '';
+        if (!u) continue;
+        if (r.Name) cache[String(r.Name).trim().toLowerCase()] = { ts: now, url: u };
+        if (r.Short) cache[String(r.Short).trim().toLowerCase()] = { ts: now, url: u };
+      }
+      for (const ap of aliasPairs) {
+        const resolved = cache[ap.mk]?.url || cache[ap.k]?.url || '';
+        if (resolved || imgQueryOk) {
+          cache[ap.k] = { ts: now, url: resolved };
+        }
+        if (resolved) {
+          out[ap.raw] = resolved;
+          out[ap.clean] = resolved;
+        }
+      }
+      saveTeamLogosCache(cache);
+    } catch { /* ignore */ } finally {
+      clearTimeout(timer);
+    }
+  }
+  return out;
+}
+
+/** Fetches Pro Player team history & logos directly from Leaguepedia Cargo API */
+async function fetchLeaguepediaPlayerHistory(playerName) {
+  if (Date.now() < leaguepediaBlockedUntil) return null;
+  const escName = String(playerName || '').replace(/"/g, '\\"').trim();
+  if (!escName) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3200);
+  try {
+    const pUrl = `${LEAGUEPEDIA_API}?action=cargoquery&tables=Players&fields=ID,Player,Name,Team,Team2,IsRetired&where=${encodeURIComponent(`ID="${escName}" OR Player="${escName}"`)}&limit=10&format=json`;
+    const rUrl = `${LEAGUEPEDIA_API}?action=cargoquery&tables=RosterChanges&fields=Player,Team,Date_Sort,Direction,Role&where=${encodeURIComponent(`Player="${escName}"`)}&order_by=Date_Sort%20ASC&limit=100&format=json`;
+    const [pJson, rJson] = await Promise.all([
+      fetch(pUrl, { headers: { 'User-Agent': 'MAVA-LoL-Coach/1.1' }, signal: controller.signal }).then(r => r.ok ? r.json() : null),
+      fetch(rUrl, { headers: { 'User-Agent': 'MAVA-LoL-Coach/1.1' }, signal: controller.signal }).then(r => r.ok ? r.json() : null)
+    ]);
+    if (pJson?.error?.code === 'ratelimited' || rJson?.error?.code === 'ratelimited') {
+      leaguepediaBlockedUntil = Date.now() + 90_000;
+      return null;
+    }
+
+    const pRows = (pJson?.cargoquery || []).map(x => x?.title).filter(Boolean);
+    const playerRow = pRows.find(r => String(r.Player || '').toLowerCase() === String(playerName).toLowerCase())
+      || pRows.find(r => r.IsRetired === '0')
+      || pRows[0]
+      || null;
+    const rcRows = (rJson?.cargoquery || []).map(x => x?.title).filter(r => r?.Team);
+    if (!playerRow && !rcRows.length) return null;
+
+    const currentTeamRaw = cleanSocialLink(playerRow?.Team) || cleanSocialLink(playerRow?.Team2) || '';
+    const stints = [];
+    for (const r of rcRows) {
+      const teamName = cleanTeamLookupName(r.Team);
+      if (!teamName) continue;
+      const dateStr = String(r['Date Sort'] || r.Date_Sort || '').slice(0, 10);
+      const dir = String(r.Direction || '').toLowerCase();
+      const prev = stints[stints.length - 1];
+      if (dir === 'join') {
+        if (prev && prev.team.toLowerCase() === teamName.toLowerCase() && !prev.end) continue;
+        stints.push({ team: teamName, start: dateStr, end: '' });
+      } else if (dir === 'leave') {
+        const openIdx = [...stints].reverse().findIndex(s => s.team.toLowerCase() === teamName.toLowerCase() && !s.end);
+        if (openIdx >= 0) {
+          stints[stints.length - 1 - openIdx].end = dateStr;
+        } else {
+          stints.push({ team: teamName, start: dateStr, end: dateStr });
+        }
+      }
+    }
+
+    // Merge consecutive stints on same org within <= 45d gap (e.g. yearly contract renewals)
+    const condensed = [];
+    for (const s of stints) {
+      const prev = condensed[condensed.length - 1];
+      if (prev && prev.team.toLowerCase() === s.team.toLowerCase()) {
+        prev.end = s.end || '';
+      } else {
+        condensed.push({ ...s });
+      }
+    }
+    if (currentTeamRaw) {
+      const lastSame = condensed.findLast?.(s => s.team.toLowerCase() === currentTeamRaw.toLowerCase());
+      if (lastSame && !lastSame.end) lastSame.isCurrent = true;
+      else if (!condensed.some(s => s.isCurrent)) condensed.push({ team: currentTeamRaw, start: '', end: '', isCurrent: true });
+    }
+
+    const teamHistory = condensed.map(s => {
+      const isCurrent = Boolean(s.isCurrent || (!s.end && currentTeamRaw && s.team.toLowerCase() === currentTeamRaw.toLowerCase()));
+      const period = s.start ? `${s.start} — ${isCurrent ? 'Present' : (s.end || '?')}` : (isCurrent ? 'Present' : '');
+      return { period, team: s.team, isCurrent };
+    });
+
+    const seenFormer = new Set();
+    const formerTeams = [];
+    for (const item of teamHistory) {
+      if (item.isCurrent || (currentTeamRaw && item.team.toLowerCase() === currentTeamRaw.toLowerCase())) continue;
+      const tk = item.team.toLowerCase();
+      if (!seenFormer.has(tk)) {
+        seenFormer.add(tk);
+        formerTeams.push(item.team);
+      }
+    }
+
+    const logos = await resolveTeamLogosMap([currentTeamRaw, ...teamHistory.map(h => h.team), ...formerTeams]).catch(() => ({}));
+    const enrichedHistory = teamHistory.map(h => ({
+      ...h,
+      logo: logos[h.team] || getCachedTeamLogoUrl(h.team) || ''
+    }));
+    const isRetFlag = playerRow?.IsRetired === '1' || (!currentTeamRaw && enrichedHistory.length > 0);
+    return {
+      ts: Date.now(),
+      found: Boolean(currentTeamRaw || enrichedHistory.length),
+      logoVersion: 3,
+      currentTeam: currentTeamRaw,
+      currentTeamLogo: (currentTeamRaw && (logos[currentTeamRaw] || getCachedTeamLogoUrl(currentTeamRaw))) || '',
+      formerTeams,
+      teamHistory: enrichedHistory,
+      isRetired: Boolean(isRetFlag)
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Fetches Current Team, Former Teams, Logos & Retired status (Leaguepedia Cargo primary + Liquipedia fallback, cached 7 days) */
 export async function fetchPlayerProTeamHistory(playerName) {
   const cleanName = String(playerName || '').trim();
   if (!cleanName) return null;
@@ -682,83 +975,121 @@ export async function fetchPlayerProTeamHistory(playerName) {
   const key = slugifyName(cleanName);
   const hit = cache[key];
   const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
-  if (hit && (Date.now() - Number(hit.ts || 0)) < WEEK_MS) {
+  if (hit && (Date.now() - Number(hit.ts || 0)) < WEEK_MS && hit.logoVersion === 3 && (hit.teamHistory?.length || hit.currentTeam)) {
     return hit;
   }
   if (teamInFlight.has(key)) return teamInFlight.get(key);
 
   const job = (async () => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3200);
     try {
-      const url = `${LIQUIPEDIA_API}?action=parse&page=${encodeURIComponent(cleanName)}&prop=text|categories&format=json&redirects=1`;
-      const res = await fetch(url, {
-        headers: { 'User-Agent': 'MAVA-LoL-Coach/1.1 (desktop-app)', 'Accept-Encoding': 'gzip' },
-        signal: controller.signal
-      });
-      if (!res.ok) return null;
-      const json = await res.json();
-      const html = json?.parse?.text?.['*'] || '';
-      if (!html) {
-        const empty = { ts: Date.now(), found: false, currentTeam: '', formerTeams: [], teamHistory: [], isRetired: false };
-        cache[key] = empty;
+      // If cached with older logoVersion (or missing teamHistory), upgrade smoothly via Leaguepedia / logo resolver
+      if (hit && (Date.now() - Number(hit.ts || 0)) < WEEK_MS && hit.found && (hit.teamHistory?.length || hit.currentTeam)) {
+        const logos = await resolveTeamLogosMap([hit.currentTeam, ...(hit.teamHistory || []).map(h => h.team), ...(hit.formerTeams || [])]).catch(() => ({}));
+        hit.currentTeamLogo = (hit.currentTeam && (logos[hit.currentTeam] || getCachedTeamLogoUrl(hit.currentTeam))) || '';
+        hit.teamHistory = (hit.teamHistory || []).map(h => ({ ...h, logo: logos[h.team] || getCachedTeamLogoUrl(h.team) || h.logo || '' }));
+        hit.logoVersion = 3;
+        cache[key] = hit;
         saveTeamHistCache(cache);
-        return empty;
+        return hit;
       }
 
-      const cats = JSON.stringify(json?.parse?.categories || []);
-      const isRetired = /Retired/i.test(cats) || /Status:[\s\S]{0,80}Retired/i.test(html.slice(0, 8000));
-
-      // Parse Infobox current Team field
-      let currentTeam = '';
-      const teamRowMatch = html.match(/infobox-cell-2[^>]*>\s*Team:?<\/div>\s*<div[^>]*>([\s\S]*?)<\/div>/i);
-      if (teamRowMatch) {
-        currentTeam = decodeHtmlEntities(teamRowMatch[1]);
+      const lpEntry = await fetchLeaguepediaPlayerHistory(cleanName);
+      if (lpEntry?.found && (lpEntry.teamHistory?.length || lpEntry.currentTeam)) {
+        cache[key] = lpEntry;
+        saveTeamHistCache(cache);
+        return lpEntry;
       }
 
-      // Parse History rows: <td class="th-mono"...>dates</td><td...><a ...>Team</a></td>
-      const histIdx = html.indexOf('>History<');
-      const teamHistory = [];
-      if (histIdx >= 0) {
-        const slice = html.slice(histIdx, histIdx + 5500);
-        const rowRe = /<tr[^>]*>\s*<td[^>]*class="[^"]*th-mono[^"]*"[^>]*>([\s\S]*?)<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>\s*<\/tr>/gi;
-        let rm;
-        while ((rm = rowRe.exec(slice)) !== null) {
-          const period = decodeHtmlEntities(rm[1]);
-          const teamTxt = decodeHtmlEntities(rm[2]);
-          if (!teamTxt) continue;
-          const isCurRow = /Present/i.test(period);
-          if (isCurRow && !currentTeam) currentTeam = teamTxt;
-          teamHistory.push({ period, team: teamTxt, isCurrent: isCurRow });
+      if (Date.now() < liquipediaBlockedUntil) return hit || null;
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3000);
+      try {
+        const url = `${LIQUIPEDIA_API}?action=parse&page=${encodeURIComponent(cleanName)}&prop=text|categories&format=json&redirects=1`;
+        const res = await fetch(url, {
+          headers: { 'User-Agent': 'MAVA-LoL-Coach/1.1 (desktop-app)', 'Accept-Encoding': 'gzip' },
+          signal: controller.signal
+        });
+        if (res.status === 429 || res.status === 403) {
+          liquipediaBlockedUntil = Date.now() + 10 * 60_000;
+          return hit || null;
         }
-      }
-
-      const seenFormer = new Set();
-      const formerTeams = [];
-      for (const item of teamHistory) {
-        if (item.isCurrent || (currentTeam && item.team.toLowerCase() === currentTeam.toLowerCase())) continue;
-        const tk = item.team.toLowerCase();
-        if (!seenFormer.has(tk)) {
-          seenFormer.add(tk);
-          formerTeams.push(item.team);
+        if (!res.ok) return hit || null;
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('json')) {
+          liquipediaBlockedUntil = Date.now() + 10 * 60_000;
+          return hit || null;
         }
-      }
+        const json = await res.json();
+        const html = json?.parse?.text?.['*'] || '';
+        if (!html) {
+          const empty = { ts: Date.now(), found: false, currentTeam: '', currentTeamLogo: '', formerTeams: [], teamHistory: [], isRetired: false, logoVersion: 3 };
+          cache[key] = empty;
+          saveTeamHistCache(cache);
+          return empty;
+        }
 
-      const entry = {
-        ts: Date.now(),
-        found: true,
-        currentTeam,
-        formerTeams,
-        teamHistory,
-        isRetired: Boolean(isRetired || (teamHistory.length > 0 && !currentTeam))
-      };
-      cache[key] = entry;
-      saveTeamHistCache(cache);
-      return entry;
+        const cats = JSON.stringify(json?.parse?.categories || []);
+        const isRetired = /Retired/i.test(cats) || /Status:[\s\S]{0,80}Retired/i.test(html.slice(0, 8000));
+
+        let currentTeam = '';
+        const teamRowMatch = html.match(/infobox-cell-2[^>]*>\s*Team:?<\/div>\s*<div[^>]*>([\s\S]*?)<\/div>/i);
+        if (teamRowMatch) {
+          currentTeam = decodeHtmlEntities(teamRowMatch[1]);
+        }
+
+        const histIdx = html.indexOf('>History<');
+        const teamHistory = [];
+        if (histIdx >= 0) {
+          const slice = html.slice(histIdx, histIdx + 5500);
+          const rowRe = /<tr[^>]*>\s*<td[^>]*class="[^"]*th-mono[^"]*"[^>]*>([\s\S]*?)<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>\s*<\/tr>/gi;
+          let rm;
+          while ((rm = rowRe.exec(slice)) !== null) {
+            const period = decodeHtmlEntities(rm[1]);
+            const teamTxt = decodeHtmlEntities(rm[2]);
+            if (!teamTxt) continue;
+            const isCurRow = /Present/i.test(period);
+            if (isCurRow && !currentTeam) currentTeam = teamTxt;
+            teamHistory.push({ period, team: teamTxt, isCurrent: isCurRow });
+          }
+        }
+
+        const seenFormer = new Set();
+        const formerTeams = [];
+        for (const item of teamHistory) {
+          if (item.isCurrent || (currentTeam && item.team.toLowerCase() === currentTeam.toLowerCase())) continue;
+          const tk = item.team.toLowerCase();
+          if (!seenFormer.has(tk)) {
+            seenFormer.add(tk);
+            formerTeams.push(item.team);
+          }
+        }
+
+        const logos = await resolveTeamLogosMap([currentTeam, ...teamHistory.map(h => h.team), ...formerTeams]).catch(() => ({}));
+        const enrichedHistory = teamHistory.map(h => ({
+          ...h,
+          logo: logos[h.team] || getCachedTeamLogoUrl(h.team) || ''
+        }));
+
+        const entry = {
+          ts: Date.now(),
+          found: true,
+          logoVersion: 3,
+          currentTeam,
+          currentTeamLogo: (currentTeam && (logos[currentTeam] || getCachedTeamLogoUrl(currentTeam))) || '',
+          formerTeams,
+          teamHistory: enrichedHistory,
+          isRetired: Boolean(isRetired || (teamHistory.length > 0 && !currentTeam))
+        };
+        cache[key] = entry;
+        saveTeamHistCache(cache);
+        return entry;
+      } finally {
+        clearTimeout(timer);
+      }
     } catch {
-      return null;
+      return hit || null;
     } finally {
-      clearTimeout(timer);
       teamInFlight.delete(key);
     }
   })();
@@ -1595,10 +1926,22 @@ export async function resolveProStreamerProfileBySlug(slugOrName) {
 
   if (teamHist?.found) {
     prof.currentTeam = teamHist.currentTeam || '';
+    prof.currentTeamLogo = teamHist.currentTeamLogo || '';
     prof.formerTeams = teamHist.formerTeams || [];
     prof.teamHistory = teamHist.teamHistory || [];
     prof.isRetired = teamHist.isRetired;
     prof.hadProHistory = true;
+  }
+  const extraTeamsToLogo = [prof.currentTeam, ...(prof.formerTeams || []), ...(prof.teamHistory || []).map(h => h.team)].filter(Boolean);
+  if (extraTeamsToLogo.length && (!prof.currentTeamLogo && prof.currentTeam || (prof.teamHistory || []).some(h => h.team && !h.logo))) {
+    const resolvedLogos = await resolveTeamLogosMap(extraTeamsToLogo).catch(() => ({}));
+    if (prof.currentTeam && !prof.currentTeamLogo) {
+      prof.currentTeamLogo = resolvedLogos[prof.currentTeam] || getCachedTeamLogoUrl(prof.currentTeam, prof.leagues) || '';
+    }
+    if (Array.isArray(prof.teamHistory)) {
+      prof.teamHistory = prof.teamHistory.map(h => ({ ...h, logo: h.logo || resolvedLogos[h.team] || getCachedTeamLogoUrl(h.team, prof.leagues) || '' }));
+    }
+    prof.teamLogos = { ...(prof.teamLogos || {}), ...resolvedLogos };
   }
   if (twData) {
     if (twData.avatarUrl) {
@@ -1616,14 +1959,32 @@ export async function resolveProStreamerProfileBySlug(slugOrName) {
 export function toCompactBadge(prof) {
   if (!prof) return null;
   const { activeAccounts, archivedCount } = selectActivePrincipalAccounts(prof.accounts || []);
+  const teamHistory = (prof.teamHistory || []).slice(0, 12).map(h => ({
+    ...h,
+    logo: h.logo || prof.teamLogos?.[h.team] || getCachedTeamLogoUrl(h.team, prof.leagues) || ''
+  }));
+  const currentTeam = prof.currentTeam || '';
+  const currentTeamLogo = prof.currentTeamLogo
+    || (currentTeam ? (prof.teamLogos?.[currentTeam] || getCachedTeamLogoUrl(currentTeam, prof.leagues)) : '')
+    || '';
+  const lastHistEntry = [...teamHistory].reverse().find(h => h?.team);
+  const displayTeam = currentTeam || lastHistEntry?.team || prof.formerTeams?.[prof.formerTeams.length - 1] || prof.team || '';
+  const displayTeamLogo = currentTeamLogo
+    || lastHistEntry?.logo
+    || (displayTeam ? (prof.teamLogos?.[displayTeam] || getCachedTeamLogoUrl(displayTeam, prof.leagues)) : '')
+    || '';
   return {
     name: prof.name,
     slug: prof.slug,
     country: prof.country || '',
     team: prof.currentTeam || prof.team || '',
-    currentTeam: prof.currentTeam || '',
+    currentTeam,
+    currentTeamLogo,
+    displayTeam,
+    displayTeamLogo,
+    teamLogos: prof.teamLogos || {},
     formerTeams: (prof.formerTeams || []).slice(0, 10),
-    teamHistory: (prof.teamHistory || []).slice(0, 12),
+    teamHistory,
     isPro: Boolean(prof.isPro),
     isExPro: Boolean(prof.isExPro),
     isStreamer: Boolean(prof.isStreamer),
