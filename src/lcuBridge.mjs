@@ -377,7 +377,7 @@ export async function getOverlayLiveContext(catalog) {
   if (isMatchStarted && _overlayInGameMetaCache) {
     const matchKey = `${liveData.gameData?.gameMode || ''}|${liveData.gameData?.mapNumber || 0}|${liveData.activePlayer?.riotId || liveData.activePlayer?.summonerName || ''}|${liveData.allPlayers.length}`;
     const c = _overlayInGameMetaCache;
-    if (c.matchKey === matchKey && gameTimeSec >= c.lastGameTimeSec - 10 && (Date.now() - c.ts) < 12_000) {
+    if (c.matchKey === matchKey && gameTimeSec >= c.lastGameTimeSec - 10 && (Date.now() - c.ts) < 60_000) {
       c.lastGameTimeSec = gameTimeSec;
       return {
         isLoadingScreen: false,

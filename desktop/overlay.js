@@ -501,11 +501,16 @@ function renderOverlay(payload) {
     `);
   }
 
-  // 5. ARAM Mayhem Augment Tier Badges (S+ / S / A / B / C / D directly underneath each card)
+  // 5. ARAM Mayhem Augment Tier Badges (strictly gated to ARAM / Mayhem / Preview / Edit mode — NEVER in Normals)
   const mayhem = state.mayhem;
+  const gmUpper = String(state.gameMode || '').toUpperCase();
+  const allowMayhemRender = Boolean(
+    (!state.inGame && (state.isPreview || mayhem?.isSimulated || editMode)) ||
+    (state.inGame && (state.isAram || gmUpper === 'ARAM' || gmUpper === 'KIWI' || gmUpper === 'CHERRY'))
+  );
   const mayhemScale = Number((Number(config.mayhemScale ?? 1.0) * (autoSync ? resScale : 1)).toFixed(3));
   const champLabel = mayhem?.champion?.name || state.championName || 'Campeón';
-  const mayhemCards = Array.isArray(mayhem?.offeredCards) ? mayhem.offeredCards : [];
+  const mayhemCards = allowMayhemRender && Array.isArray(mayhem?.offeredCards) ? mayhem.offeredCards : [];
   const cardsToRender = mayhemCards.length
     ? mayhemCards
     : (editMode ? [
@@ -554,9 +559,9 @@ function renderOverlay(payload) {
     });
   }
 
-  // 6. ARAM Mayhem Top 3 Builds Mini-HUD (Best #1 -> Worst #3) — SOLO visible al mantener TAB (o editar posición)
-  const mayhemBuilds = Array.isArray(mayhem?.builds) ? mayhem.builds : [];
-  if (config.showMayhemBuildsHud !== false && mayhemBuilds.length && (isTabActive || editMode)) {
+  // 6. ARAM Mayhem Top 3 Builds Mini-HUD (Best #1 -> Worst #3) — SOLO visible en ARAM/Mayhem al mantener TAB (o editar posición)
+  const mayhemBuilds = allowMayhemRender && Array.isArray(mayhem?.builds) ? mayhem.builds : [];
+  if (allowMayhemRender && config.showMayhemBuildsHud !== false && mayhemBuilds.length && (isTabActive || editMode)) {
     const ySc = autoSync ? resScale : 1;
     const bx = Math.max(8, Math.min(Math.max(8, winW - 290), Math.round(Number(config.mayhemBuildsX ?? 18) * xScale)));
     const by = Math.max(6, Math.min(Math.max(6, winH - 220), Math.round(Number(config.mayhemBuildsY ?? 140) * ySc)));

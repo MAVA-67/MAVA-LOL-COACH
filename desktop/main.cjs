@@ -343,9 +343,87 @@ function setOverlayEditMode(enable) {
 
 let lastAppliedOverlayBounds = null;
 let lastOverlayPushSig = '';
+let emptyOverlayHideTimer = null;
 
 function sameRectBounds(a, b) {
   return Boolean(a && b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height);
+}
+
+function isAramOverlayState(st) {
+  if (!st) return false;
+  const gm = String(st.gameMode || '').toUpperCase();
+  return Boolean(st.isAram || gm === 'ARAM' || gm === 'KIWI' || gm === 'CHERRY');
+}
+
+function hasVisibleOverlayContent(st, cfg, tabActive, editMode) {
+  if (!cfg?.enabled) return false;
+  if (editMode) return true;
+  if (!st) return false;
+  if (st.isPreview || st.previewLoadingSim) return true;
+  if (st.isLoadingScreen) return Boolean(cfg.showLoadingScout !== false && st.loadingScout);
+  if (!st.inGame) return false;
+
+  const isAramState = isAramOverlayState(st);
+  const isMayhem = Boolean(isAramState && st.mayhem?.activeMode);
+  if (isMayhem) {
+    if (cfg.showMayhemAugments !== false && st.mayhem?.offeredCards?.length) return true;
+    if (tabActive && cfg.showMayhemBuildsHud !== false && st.mayhem?.builds?.length) return true;
+  } else {
+    if (cfg.showCsBenchmark !== false && st.csBenchmark) return true;
+    if (cfg.showSkillHighlight && st.skillPlan?.hasPendingPoint) return true;
+    if (cfg.showJungleWard && st.wardAdvisor?.active) return true;
+    if (cfg.showAdaptiveBuildHud !== false && st.adaptiveBuild?.nextBuy) return true;
+  }
+  if (cfg.showAllyUlts !== false && st.cooldownBoard?.allyTeammateUlts?.length) return true;
+  if (tabActive && cfg.showTabGold !== false && st.tabGold) return true;
+  if (tabActive && cfg.showEnemyCooldownsTab !== false && st.cooldownBoard?.enemies?.length) return true;
+  return false;
+}
+
+function syncOverlayWindowVisibility(immediateHide = false) {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  const st = lastOverlayPayload;
+  const tabActive = Boolean(tabHeldState || oToggleState || st?.previewTabHeld);
+  const visibleNeeded = hasVisibleOverlayContent(st, overlayConfig, tabActive, overlayEditMode);
+
+  if (visibleNeeded) {
+    if (emptyOverlayHideTimer) {
+      clearTimeout(emptyOverlayHideTimer);
+      emptyOverlayHideTimer = null;
+    }
+    const targetBounds = ((st?.inGame || st?.isLoadingScreen) && lolWindowBounds) ? lolWindowBounds : screen.getPrimaryDisplay().bounds;
+    const shouldIgnore = !overlayEditMode && !overlayInteractiveHover;
+    if (!overlayWindow.isVisible()) {
+      lastAppliedOverlayBounds = targetBounds;
+      overlayWindow.setBounds(targetBounds);
+      overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+      overlayWindow.setIgnoreMouseEvents(shouldIgnore, shouldIgnore ? { forward: true } : undefined);
+      overlayWindow.showInactive();
+    } else if ((st?.inGame || st?.isLoadingScreen) && lolWindowBounds && !sameRectBounds(lastAppliedOverlayBounds, targetBounds)) {
+      lastAppliedOverlayBounds = targetBounds;
+      overlayWindow.setBounds(targetBounds);
+    }
+  } else if (overlayWindow.isVisible()) {
+    const doHide = () => {
+      emptyOverlayHideTimer = null;
+      if (!overlayWindow || overlayWindow.isDestroyed()) return;
+      const curTab = Boolean(tabHeldState || oToggleState || lastOverlayPayload?.previewTabHeld);
+      if (hasVisibleOverlayContent(lastOverlayPayload, overlayConfig, curTab, overlayEditMode)) return;
+      overlayInteractiveHover = false;
+      lastAppliedOverlayBounds = null;
+      lastOverlayPushSig = '';
+      overlayWindow.hide();
+    };
+    if (immediateHide) {
+      if (emptyOverlayHideTimer) {
+        clearTimeout(emptyOverlayHideTimer);
+        emptyOverlayHideTimer = null;
+      }
+      doHide();
+    } else if (!emptyOverlayHideTimer) {
+      emptyOverlayHideTimer = setTimeout(doHide, 1200);
+    }
+  }
 }
 
 function buildOverlaySig(st, cfg, tabActive, editMode) {
@@ -388,6 +466,7 @@ function buildOverlaySig(st, cfg, tabActive, editMode) {
 function pushOverlayState(force = false) {
   if (!overlayWindow || overlayWindow.isDestroyed() || !lastOverlayPayload) return;
   const tabActive = Boolean(tabHeldState || oToggleState || lastOverlayPayload.previewTabHeld);
+  syncOverlayWindowVisibility(false);
   const sig = buildOverlaySig(lastOverlayPayload, overlayConfig, tabActive, overlayEditMode);
   if (!force && sig === lastOverlayPushSig) return;
   lastOverlayPushSig = sig;
@@ -556,7 +635,6 @@ public static class MayhemWinProbe {
   private static Graphics _ocrG;
   private static Bitmap _hcBmp;
   private static int _lastCw = 0, _lastCh = 0, _lastNw = 0, _lastNh = 0;
-  private static byte[] _capBuf;
   private static byte[] _hcBuf;
   private static byte[] _prevSig;
   private static readonly byte[] _curSig = new byte[48 * 14];
@@ -608,10 +686,7 @@ public static class MayhemWinProbe {
     Rectangle capRect = new Rectangle(0, 0, cropW, cropH);
     BitmapData capBd = bmp.LockBits(capRect, ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
     int capStride = Math.Abs(capBd.Stride);
-    int capLen = capStride * cropH;
-    if (_capBuf == null || _capBuf.Length < capLen) _capBuf = new byte[capLen];
-    Marshal.Copy(capBd.Scan0, _capBuf, 0, capLen);
-    bmp.UnlockBits(capBd);
+    IntPtr scan0 = capBd.Scan0;
 
     const int cols = 48, rows = 14;
     long sad = 0;
@@ -623,7 +698,9 @@ public static class MayhemWinProbe {
       for (int c = 0; c < cols; c++) {
         int px = (int)(((c + 0.5) * cropW) / cols);
         int off = rowOff + px * 3;
-        byte bb = _capBuf[off], gg = _capBuf[off + 1], rr = _capBuf[off + 2];
+        byte bb = Marshal.ReadByte(scan0, off);
+        byte gg = Marshal.ReadByte(scan0, off + 1);
+        byte rr = Marshal.ReadByte(scan0, off + 2);
         byte lum = (byte)((rr + gg + bb) / 3);
         _curSig[sigIdx] = lum;
         if (_prevSig != null) sad += Math.Abs(lum - _prevSig[sigIdx]);
@@ -631,13 +708,14 @@ public static class MayhemWinProbe {
         sigIdx++;
       }
     }
+    bmp.UnlockBits(capBd);
 
     double avgDiff = _prevSig != null ? (sad / (double)(cols * rows)) : 999.0;
     res.DarkFrac = darkCnt / (double)(cols * rows);
 
     if (_prevSig != null) {
-      if (cardsOpen && avgDiff <= 8.5 && idleTicks < 18) { res.Changed = false; return res; }
-      if (!cardsOpen && avgDiff <= 6.5 && idleTicks < 12) { res.Changed = false; return res; }
+      if (cardsOpen && avgDiff <= 8.5 && idleTicks < 20) { res.Changed = false; return res; }
+      if (!cardsOpen && avgDiff <= 6.5 && idleTicks < 14) { res.Changed = false; return res; }
     }
 
     if (_prevSig == null) _prevSig = new byte[cols * rows];
@@ -649,7 +727,7 @@ public static class MayhemWinProbe {
       return res;
     }
 
-    double scale = Math.Max(1.25, Math.Min(1.70, 500.0 / Math.Max(1, cropH)));
+    double scale = Math.Max(1.25, Math.Min(1.70, 440.0 / Math.Max(1, cropH)));
     int nw = (int)(cropW * scale);
     int nh = (int)(cropH * scale);
     res.Scale = scale;
@@ -780,8 +858,8 @@ function Extract-LinePhrases($ocrRes, [double]$scale, [int]$cw, [int]$ch, [int]$
         if ($curCount -gt 0) {
           $cx = ($curX0 + $curX1) * 0.5
           $cy = $curCySum / $curCount
-          $fx = [Math]::Round((0.08 * $cw + ($cx / $scale)) / $cw, 4)
-          $fy = [Math]::Round((0.20 * $ch + ($cy / $scale)) / $ch, 4)
+          $fx = [Math]::Round((0.12 * $cw + ($cx / $scale)) / $cw, 4)
+          $fy = [Math]::Round((0.23 * $ch + ($cy / $scale)) / $ch, 4)
           $null = $phrases.Add([PSCustomObject]@{ text = $curText.Trim(); fx = $fx; fy = $fy })
         }
         $curText = $wd.Text
@@ -792,8 +870,8 @@ function Extract-LinePhrases($ocrRes, [double]$scale, [int]$cw, [int]$ch, [int]$
     if ($curCount -gt 0) {
       $cx = ($curX0 + $curX1) * 0.5
       $cy = $curCySum / $curCount
-      $fx = [Math]::Round((0.08 * $cw + ($cx / $scale)) / $cw, 4)
-      $fy = [Math]::Round((0.20 * $ch + ($cy / $scale)) / $ch, 4)
+      $fx = [Math]::Round((0.12 * $cw + ($cx / $scale)) / $cw, 4)
+      $fy = [Math]::Round((0.23 * $ch + ($cy / $scale)) / $ch, 4)
       $null = $phrases.Add([PSCustomObject]@{ text = $curText.Trim(); fx = $fx; fy = $fy })
     }
   }
@@ -805,7 +883,7 @@ $cardsOpen = $false
 $emptySentCount = 2
 
 while ($true) {
-  $sleepMs = if ($cardsOpen) { 460 } else { 420 }
+  $sleepMs = if ($cardsOpen) { 500 } else { 580 }
   Start-Sleep -Milliseconds $sleepMs
 
   $hwnd = [MayhemWinProbe]::FindWindow($null, "League of Legends (TM) Client")
@@ -819,10 +897,10 @@ while ($true) {
   $rectArr = [MayhemWinProbe]::ProbeClientRect($hwnd)
   if (-not $rectArr) { continue }
   $cw = $rectArr[2]; $ch = $rectArr[3]
-  $cropX = [int]($rectArr[0] + $cw * 0.08)
-  $cropY = [int]($rectArr[1] + $ch * 0.20)
-  $cropW = [int]($cw * 0.84)
-  $cropH = [int]($ch * 0.48)
+  $cropX = [int]($rectArr[0] + $cw * 0.12)
+  $cropY = [int]($rectArr[1] + $ch * 0.23)
+  $cropW = [int]($cw * 0.76)
+  $cropH = [int]($ch * 0.37)
 
   $frame = [MayhemWinProbe]::PrepareOcrFrame($cropX, $cropY, $cropW, $cropH, $cardsOpen, $idleTicks)
   if (-not $frame.Changed) {
@@ -903,7 +981,8 @@ while ($true) {
         if (phrases.length > 0 || hadActivePhrases) {
           hadActivePhrases = phrases.length > 0;
           const targetLeague = encodeURIComponent(overlayConfig.csTargetLeague || 'AUTO');
-          const forceFlag = overlayConfig.forceMayhemMode ? '&forceMayhem=1' : '';
+          const allowForceParam = overlayConfig.forceMayhemMode && (!lastOverlayPayload?.inGame || isAramOverlayState(lastOverlayPayload));
+          const forceFlag = allowForceParam ? '&forceMayhem=1' : '';
           const stRes = await fetch(`http://127.0.0.1:${PORT}/api/overlays/state?targetLeague=${targetLeague}${forceFlag}`);
           if (stRes.ok) {
             lastOverlayPayload = await stRes.json();
@@ -974,44 +1053,33 @@ function startOverlayPollLoop() {
     pollBusy = true;
     try {
       const targetLeague = encodeURIComponent(overlayConfig.csTargetLeague || 'AUTO');
-      const forceFlag = overlayConfig.forceMayhemMode ? '&forceMayhem=1' : '';
+      const allowForceParam = overlayConfig.forceMayhemMode && (!lastOverlayPayload?.inGame || isAramOverlayState(lastOverlayPayload));
+      const forceFlag = allowForceParam ? '&forceMayhem=1' : '';
       const res = await fetch(`http://127.0.0.1:${PORT}/api/overlays/state?targetLeague=${targetLeague}${forceFlag}`);
       if (!res.ok) return;
       const st = await res.json();
       lastOverlayPayload = st;
 
-      const shouldShow = Boolean(overlayConfig.enabled && (st.inGame || st.isLoadingScreen || st.isPreview || overlayEditMode));
+      const isAramFamily = isAramOverlayState(st);
+      const shouldTrackMatch = Boolean(overlayConfig.enabled && (st.inGame || st.isLoadingScreen || st.isPreview || overlayEditMode));
       const wantsMayhemOcr = Boolean(
         overlayConfig.enabled &&
         overlayConfig.showMayhemAugments !== false &&
         st.inGame &&
         !st.isLoadingScreen &&
-        (st.mayhem?.activeMode || st.isAram || ['ARAM', 'KIWI', 'CHERRY'].includes(String(st.gameMode || '').toUpperCase()) || overlayConfig.forceMayhemMode)
+        isAramFamily &&
+        (st.mayhem?.activeMode || st.gameMode === 'KIWI' || st.gameMode === 'CHERRY' || overlayConfig.forceMayhemMode)
       );
       if (wantsMayhemOcr) startMayhemOcrWatcher();
       else stopMayhemOcrWatcher();
 
       if (overlayWindow && !overlayWindow.isDestroyed()) {
-        if (shouldShow) {
-          const targetBounds = ((st.inGame || st.isLoadingScreen) && lolWindowBounds) ? lolWindowBounds : screen.getPrimaryDisplay().bounds;
-          const shouldIgnore = !overlayEditMode && !overlayInteractiveHover;
-          if (!overlayWindow.isVisible()) {
-            lastAppliedOverlayBounds = targetBounds;
-            overlayWindow.setBounds(targetBounds);
-            overlayWindow.setAlwaysOnTop(true, 'screen-saver');
-            overlayWindow.setIgnoreMouseEvents(shouldIgnore, shouldIgnore ? { forward: true } : undefined);
-            overlayWindow.showInactive();
-          } else if ((st.inGame || st.isLoadingScreen) && lolWindowBounds && !sameRectBounds(lastAppliedOverlayBounds, targetBounds)) {
-            lastAppliedOverlayBounds = targetBounds;
-            overlayWindow.setBounds(targetBounds);
-          }
+        if (shouldTrackMatch) {
           startTabKeyWatcher();
           pushOverlayState();
+          syncOverlayWindowVisibility(false);
         } else {
-          overlayInteractiveHover = false;
-          lastAppliedOverlayBounds = null;
-          lastOverlayPushSig = '';
-          if (overlayWindow.isVisible()) overlayWindow.hide();
+          syncOverlayWindowVisibility(true);
           stopTabKeyWatcher();
         }
       }
@@ -1019,7 +1087,7 @@ function startOverlayPollLoop() {
     finally {
       pollBusy = false;
     }
-  }, 800);
+  }, 1000);
 }
 
 // Background watcher: automatically pops up the Desktop App when League of Legends enters ChampSelect!

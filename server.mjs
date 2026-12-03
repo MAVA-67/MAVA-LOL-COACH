@@ -54,6 +54,7 @@ const overlayStateTracker = {
     cards: []
   },
   scoutTriggeredAt: 0,
+  lastRealMatchAt: 0,
   mayhemAutoDetectedByOcr: false,
   preview: {
     active: false,
@@ -539,6 +540,10 @@ const server = http.createServer(async (req, res) => {
 
       // 1. LOADING SCREEN: hide ALL in-game overlays (CS, Jungle Ward, Skill Level-Up, Mayhem) and serve 10-player OP.GG scouting
       if (ctx.isLoadingScreen) {
+        overlayStateTracker.lastRealMatchAt = Date.now();
+        overlayStateTracker.preview.active = false;
+        overlayStateTracker.preview.mayhemSimActive = false;
+        overlayStateTracker.preview.loadingSimActive = false;
         const loadingScout = (ctx.allies.length || ctx.enemies.length)
           ? triggerOrGetLobbyScout({
               allies: ctx.allies,
@@ -571,6 +576,10 @@ const server = http.createServer(async (req, res) => {
 
       // 2. ACTUAL MATCH STARTED (GameStart event present & gameTime >= 1.5s)
       if (ctx.isMatchStarted && ctx.liveData) {
+        overlayStateTracker.lastRealMatchAt = Date.now();
+        overlayStateTracker.preview.active = false;
+        overlayStateTracker.preview.mayhemSimActive = false;
+        overlayStateTracker.preview.loadingSimActive = false;
         const liveData = ctx.liveData;
         const ap = liveData.activePlayer;
         const allPlayers = liveData.allPlayers;
@@ -585,8 +594,10 @@ const server = http.createServer(async (req, res) => {
         }) || enemies[0];
 
         const gameMode = String(ctx.gameMode || liveData.gameData?.gameMode || 'CLASSIC').toUpperCase();
-        const isAramMap = Boolean(ctx.isAram || gameMode === 'ARAM' || gameMode === 'KIWI' || Number(liveData.gameData?.mapNumber || 0) === 12);
-        const forceMayhemParam = url.searchParams.get('forceMayhem') === '1';
+        const mapNumber = Number(liveData.gameData?.mapNumber || 0);
+        const isAramMap = Boolean(ctx.isAram || gameMode === 'ARAM' || gameMode === 'KIWI' || mapNumber === 12);
+        const canBeMayhemMap = Boolean(ctx.isMayhem || isAramMap || gameMode === 'KIWI' || gameMode === 'CHERRY');
+        const forceMayhemParam = canBeMayhemMap && url.searchParams.get('forceMayhem') === '1';
         const gameTimeSec = Number(liveData.gameData?.gameTime || 0);
         if (gameTimeSec < overlayStateTracker.lastGameTimeSec - 15) {
           overlayStateTracker.lastWindowNum = 0;
@@ -600,7 +611,15 @@ const server = http.createServer(async (req, res) => {
         }
         overlayStateTracker.lastGameTimeSec = gameTimeSec;
 
-        const freshOcr = (Date.now() - overlayStateTracker.mayhemOcr.updatedAt) < 7500;
+        if (!canBeMayhemMap) {
+          overlayStateTracker.mayhemAutoDetectedByOcr = false;
+          if (overlayStateTracker.mayhemOcr.phrases.length) {
+            overlayStateTracker.mayhemOcr = { phrases: [], phrasesKey: '', updatedAt: 0, emptyStreak: 0 };
+            overlayStateTracker.mayhemMatchCache = { key: '', cards: [] };
+          }
+        }
+
+        const freshOcr = canBeMayhemMap && (Date.now() - overlayStateTracker.mayhemOcr.updatedAt) < 7500;
         const champLookup = String(me.rawChampionName || '').split('_').pop() || me.championName || 'Yasuo';
         const matchMayhemCached = (guide, staticCat) => {
           if (!freshOcr || !overlayStateTracker.mayhemOcr.phrases.length) return [];
@@ -616,25 +635,25 @@ const server = http.createServer(async (req, res) => {
         let preGuide = null;
         let preStaticCat = null;
         let preMatchedCards = [];
-        if (ctx.isMayhem || gameMode === 'KIWI' || gameMode === 'CHERRY' || forceMayhemParam || isAramMap) {
-          if (freshOcr && overlayStateTracker.mayhemOcr.phrases.length) {
-            [preGuide, preStaticCat] = await Promise.all([
-              getMayhemChampionGuide(champLookup, catalog),
-              getMayhemStaticCatalog().catch(() => null)
-            ]);
-            preMatchedCards = matchMayhemCached(preGuide, preStaticCat);
-            if (preMatchedCards.length >= 2 || (preMatchedCards.length === 1 && preMatchedCards[0].confidence >= 0.88)) {
-              overlayStateTracker.mayhemAutoDetectedByOcr = true;
-            }
+        if (canBeMayhemMap && freshOcr && overlayStateTracker.mayhemOcr.phrases.length) {
+          [preGuide, preStaticCat] = await Promise.all([
+            getMayhemChampionGuide(champLookup, catalog),
+            getMayhemStaticCatalog().catch(() => null)
+          ]);
+          preMatchedCards = matchMayhemCached(preGuide, preStaticCat);
+          if (preMatchedCards.length >= 2 || (preMatchedCards.length === 1 && preMatchedCards[0].confidence >= 0.88)) {
+            overlayStateTracker.mayhemAutoDetectedByOcr = true;
           }
         }
 
         const isMayhemMode = Boolean(
-          ctx.isMayhem ||
-          gameMode === 'KIWI' ||
-          gameMode === 'CHERRY' ||
-          forceMayhemParam ||
-          overlayStateTracker.mayhemAutoDetectedByOcr
+          canBeMayhemMap && (
+            ctx.isMayhem ||
+            gameMode === 'KIWI' ||
+            gameMode === 'CHERRY' ||
+            forceMayhemParam ||
+            overlayStateTracker.mayhemAutoDetectedByOcr
+          )
         );
         const isClassicSR = !isAramMap && !isMayhemMode && gameMode !== 'ARAM' && gameMode !== 'KIWI' && gameMode !== 'CHERRY' && gameMode !== 'TFT';
         const isTwoTeamMode = gameMode !== 'CHERRY';
@@ -737,7 +756,9 @@ const server = http.createServer(async (req, res) => {
 
         const [champUltCds, runeMetaMap] = await Promise.all([
           getChampionUltCdsCatalog(),
-          warmChampionRunesMeta(allPlayers, 900).catch(() => getCachedChampionRunesMetaMap())
+          isMayhemMode
+            ? Promise.resolve({})
+            : warmChampionRunesMeta(allPlayers, 900).catch(() => getCachedChampionRunesMetaMap())
         ]);
         const adaptiveBuild = isMayhemMode
           ? null
@@ -761,7 +782,8 @@ const server = http.createServer(async (req, res) => {
           champUltCds,
           ddragonVersion: catalog.version,
           cooldownState: overlayStateTracker.cooldownState,
-          runeMetaMap
+          runeMetaMap,
+          skipDragons: isAramMap || isMayhemMode
         });
 
         return sendJson(res, 200, {
@@ -808,6 +830,24 @@ const server = http.createServer(async (req, res) => {
       }
 
       // 3. OFFLINE / PREVIEW SIMULATOR STATE
+      // Prevent transient port-2999 timeout during an active match from flashing offline Mayhem preview!
+      if (Date.now() - overlayStateTracker.lastRealMatchAt < 4000) {
+        return sendJson(res, 200, {
+          inGame: false,
+          isLoadingScreen: false,
+          isPreview: false,
+          previewTabHeld: false,
+          previewLoadingSim: false,
+          gameMode: 'CLASSIC',
+          hudConfig: readLolHudConfig(),
+          loadingScout: null,
+          csBenchmark: null,
+          tabGold: null,
+          skillPlan: null,
+          wardAdvisor: { active: false, urgent: false },
+          mayhem: null
+        });
+      }
       const p = overlayStateTracker.preview;
       const previewLeague = resolveEffectiveCsLeague(url.searchParams.get('targetLeague') || p.targetLeague || 'AUTO');
       if (p.loadingSimActive) {

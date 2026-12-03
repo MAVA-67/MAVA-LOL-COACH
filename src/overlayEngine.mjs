@@ -1306,7 +1306,8 @@ export function computeLiveCooldownBoard({
   champUltCds = {},
   ddragonVersion = '16.23.1',
   cooldownState = {},
-  runeMetaMap = {}
+  runeMetaMap = {},
+  skipDragons = false
 }) {
   if (!allPlayers.length) return null;
   const nowMs = Date.now();
@@ -1315,13 +1316,15 @@ export function computeLiveCooldownBoard({
   const me = allPlayers.find(p => (apRiot && p.riotId === apRiot) || (apName && p.summonerName === apName)) || allPlayers[0];
   const myTeam = me?.team || 'ORDER';
 
-  // Count Cloud (Air) Dragons killed per team from live events
-  const playerTeamByName = new Map(allPlayers.map(p => [String(p.summonerName || '').toLowerCase(), p.team]));
+  // Count Cloud (Air) Dragons killed per team from live events (skipped on Map 12 ARAM/Mayhem)
   const cloudByTeam = { ORDER: 0, CHAOS: 0 };
-  for (const ev of (events || [])) {
-    if (ev?.EventName === 'DragonKill' && String(ev?.DragonType || '').toLowerCase() === 'air') {
-      const killerTeam = playerTeamByName.get(String(ev.KillerName || '').toLowerCase());
-      if (killerTeam) cloudByTeam[killerTeam] = (cloudByTeam[killerTeam] || 0) + 1;
+  if (!skipDragons && Array.isArray(events) && events.length) {
+    const playerTeamByName = new Map(allPlayers.map(p => [String(p.summonerName || '').toLowerCase(), p.team]));
+    for (const ev of events) {
+      if (ev?.EventName === 'DragonKill' && String(ev?.DragonType || '').toLowerCase() === 'air') {
+        const killerTeam = playerTeamByName.get(String(ev.KillerName || '').toLowerCase());
+        if (killerTeam) cloudByTeam[killerTeam] = (cloudByTeam[killerTeam] || 0) + 1;
+      }
     }
   }
 
