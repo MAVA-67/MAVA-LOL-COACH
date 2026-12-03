@@ -50,6 +50,24 @@ const state = {
   ],
   chatHistory: [],
   previousInteractionId: null,
+  matchups: {
+    champion: 'Yasuo',
+    vsChampion: 'Akali',
+    mode: 'playing',
+    role: 'ALL',
+    region: 'ALL',
+    source: 'ALL',
+    loading: false,
+    loadedOnce: false,
+    data: null,
+    selectedVodId: null,
+    seekSec: 0,
+    autoplayOnSeek: false,
+    expandedVodIds: {},
+    pickerSide: null,
+    pickerQuery: '',
+    error: null
+  },
   liveDraft: {
     simulatorActive: false,
     pickerLockMode: false,
@@ -169,9 +187,7 @@ async function init() {
     const staticRes = await fetch('/api/static-data').then(r => r.json());
     state.staticData = staticRes;
     updateGeminiBadge(staticRes.gemini);
-    renderMathBuildsTab();
-    renderOptimizerTab();
-    renderPlaybookTab();
+    renderMatchupsTab();
     seedInitialCoachMessage();
     syncLiveModeVisibility();
   } catch (err) {
@@ -2109,7 +2125,6 @@ async function populateDpmMatchDrawer(match) {
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
               <button class="btn btn-xs drawer-copy-btn">🔗 Copiar link/resumen</button>
               <button class="btn btn-xs drawer-gemini-btn">🧠 Auditar IA</button>
-              ${enemies.length === 5 ? `<button class="btn btn-gold btn-xs drawer-5v5-btn">⚔️ Enviar 5 Rivales a 5v5</button>` : ''}
             </div>
           ` : ''}
         </div>
@@ -2325,18 +2340,6 @@ async function populateDpmMatchDrawer(match) {
   });
 
   drawer.querySelector('.drawer-gemini-btn')?.addEventListener('click', () => sendMatchToCoach(match));
-  drawer.querySelector('.drawer-5v5-btn')?.addEventListener('click', () => {
-    const roles = ['TOP', 'JGL', 'MID', 'ADC', 'SUP'];
-    state.enemyComp = enemies.map((e, i) => ({
-      role: e.position || roles[i],
-      name: e.champion.name,
-      ddKey: e.champion.ddKey,
-      id: e.champion.id,
-      icon: e.champion.icon,
-    }));
-    switchTab('optimizer');
-    renderOptimizerTab();
-  });
 }
 
 function sendMatchToCoach(m) {
@@ -2693,677 +2696,634 @@ function renderKpiConstellationTab() {
   });
 }
 
-// ==================== TAB 2: MATHEMATICAL BUILDS HD ====================
-function renderMathBuildsTab() {
-  if (!state.staticData) return;
-  const { championsMath, items } = state.staticData;
-  const champ = championsMath[state.selectedMathChamp];
-
-  // Champion selector pills
-  document.getElementById('mathChampBar').innerHTML = Object.values(championsMath).map(c => `
-    <button class="champ-pill ${c.key === state.selectedMathChamp ? 'active' : ''}" data-c="${c.key}">
-      <img src="${esc(c.portrait)}" alt="${esc(c.name)}" />
-      <div style="text-align: left;">
-        <div style="font-weight: 800; font-size: 0.92rem;">${esc(c.name)}</div>
-        <div style="font-size: 0.7rem; color: var(--text-muted);">LoLMath ${esc(c.patch)} · Verificado</div>
-      </div>
-    </button>
-  `).join('');
-
-  document.querySelectorAll('#mathChampBar .champ-pill').forEach(btn => {
-    btn.addEventListener('click', () => {
-      state.selectedMathChamp = btn.dataset.c;
-      state.selectedRouteIdx = 0;
-      state.fbGold = championsMath[state.selectedMathChamp].firstBack.defaultGold;
-      renderMathBuildsTab();
-    });
-  });
-
-  // Hero Banner
-  document.getElementById('buildHeroBanner').style.backgroundImage = `url('${champ.splash}')`;
-  document.getElementById('buildHeroBanner').innerHTML = `
-    <div class="hero-build-overlay">
-      <div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 1rem; align-items: center;">
-        <div style="max-width: 680px;">
-          <span class="badge badge-cyan">OPTIMIZACIÓN MATEMÁTICA · PARCHE ${esc(champ.patch)}</span>
-          <h2 style="font-size: 1.5rem; font-weight: 800; margin-top: 0.35rem;">${esc(champ.name)} · ${esc(champ.title)}</h2>
-          <p style="font-size: 0.82rem; color: var(--text-muted); margin-top: 0.25rem;">
-            Orden de habilidades: <strong class="mono" style="color: #fff;">${esc(champ.runes.skillOrder)}</strong>
-          </p>
-        </div>
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 0.55rem; flex: 1; min-width: 300px;">
-          ${champ.laws.map(l => `
-            <div style="background: rgba(6, 9, 18, 0.84); border: 1px solid var(--border-bright); border-radius: 10px; padding: 0.65rem 0.75rem;">
-              <div style="font-size: 0.68rem; color: var(--text-muted);">${esc(l.label)}</div>
-              <div class="mono" style="font-size: 0.95rem; font-weight: 800; color: ${champ.accent}; margin: 0.1rem 0;">${esc(l.value)}</div>
-              <div style="font-size: 0.69rem; color: var(--text-muted); line-height: 1.35;">${esc(l.detail)}</div>
-            </div>
-          `).join('')}
-        </div>
-      </div>
-    </div>
-  `;
-
-  // Route selector & HD Build Slots
-  const routes = champ.routes;
-  const activeRoute = routes[state.selectedRouteIdx] || routes[0];
-  document.getElementById('routeSelectorBtns').innerHTML = routes.map((r, i) => `
-    <button class="route-btn ${i === state.selectedRouteIdx ? 'active' : ''}" data-ri="${i}">
-      Ruta ${i + 1}: ${esc(r.id.toUpperCase())}
-    </button>
-  `).join('');
-
-  document.querySelectorAll('#routeSelectorBtns .route-btn').forEach(b => {
-    b.addEventListener('click', () => {
-      state.selectedRouteIdx = Number(b.dataset.ri);
-      renderMathBuildsTab();
-    });
-  });
-
-  document.getElementById('routeSummaryStrip').innerHTML = `
-    <div style="background: var(--bg-base); border: 1px solid var(--border-bright); border-radius: 10px; padding: 0.8rem 1rem; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.8rem;">
-      <div>
-        <div style="font-size: 0.74rem; font-weight: 800; color: var(--gold);">${esc(activeRoute.badge)}</div>
-        <div style="font-size: 0.95rem; font-weight: 700; margin-top: 0.1rem;">${esc(activeRoute.name)}</div>
-        <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.15rem;"><strong>Cuándo jugarla:</strong> ${esc(activeRoute.when)}</div>
-      </div>
-      <div style="display: flex; flex-wrap: wrap; gap: 0.5rem;">
-        <span class="badge badge-cyan mono">Fluidez: ${esc(activeRoute.metrics.asCold)}</span>
-        <span class="badge badge-gold mono">Daño: ${esc(activeRoute.metrics.dmg)}</span>
-        <span class="badge badge-emerald mono">Aguante c/ 40% GW: ${esc(activeRoute.metrics.ehp40)}</span>
-        <span class="badge badge-crimson mono">Score: ${esc(activeRoute.metrics.score)} · ${esc(activeRoute.totalGold)}</span>
-      </div>
-    </div>
-  `;
-
-  document.getElementById('buildSlotsContainer').innerHTML = activeRoute.items.map((itemKey, idx) => {
-    const it = items[itemKey] || { name: itemKey, gold: 3000, icon: '', stats: '' };
-    return `
-      <div class="build-slot-card">
-        <span class="build-slot-num mono">SLOT ${idx + 1}</span>
-        <span class="build-slot-gold mono">${it.gold}G</span>
-        <img class="item-photo-lg" src="${esc(it.icon)}" alt="${esc(it.name)}" />
-        <div style="font-size: 0.82rem; font-weight: 700; line-height: 1.25;">${esc(it.name)}</div>
-        <div style="font-size: 0.69rem; color: var(--cyan); font-weight: 600;">${esc(activeRoute.notes[idx] || '')}</div>
-        <div style="font-size: 0.67rem; color: var(--text-muted); line-height: 1.3;">${esc(it.stats)}</div>
-      </div>
-    `;
-  }).join('');
-
-  // First back slider
-  const fb = champ.firstBack;
-  const rangeEl = document.getElementById('fbGoldRange');
-  const isSbRoute = (champ.key === 'yasuo' || champ.key === 'yone') && state.selectedRouteIdx === 3 && fb.shieldbowCarts?.length;
-  rangeEl.min = fb.minGold;
-  rangeEl.max = isSbRoute ? 1450 : fb.maxGold;
-  if (isSbRoute && state.fbGold < 1300) state.fbGold = 1425;
-  rangeEl.value = state.fbGold;
-  renderFirstBackCarts();
-
-  // Runes & Live OP.GG Meta
-  renderRunesAndMeta(champ);
-
-  // EHP Bars
-  renderEhpBars(champ);
-
-  // Charts
-  drawAsThresholdChart(champ);
-  drawScalingCurveChart(champ);
-
-  // Super Builds & Evidence
-  document.getElementById('superBuildsGrid').innerHTML = champ.superBuilds.map(sb => `
-    <div style="background: var(--bg-base); border: 1px solid var(--border-bright); border-radius: 10px; padding: 0.9rem;">
-      <div style="display: flex; justify-content: space-between; gap: 0.5rem; align-items: baseline; margin-bottom: 0.45rem;">
-        <strong style="font-size: 0.85rem; color: var(--gold);">${esc(sb.title)}</strong>
-      </div>
-      <div class="mono" style="font-size: 0.74rem; color: var(--emerald); margin-bottom: 0.55rem;">${esc(sb.metrics)}</div>
-      <div style="display: flex; gap: 0.4rem; margin-bottom: 0.55rem; flex-wrap: wrap;">
-        ${sb.items.map(k => {
-          const it = items[k];
-          return it ? `<img src="${esc(it.icon)}" title="${esc(it.name)} (${it.gold}G)" style="width: 40px; height: 40px; border-radius: 7px; border: 1px solid var(--border-bright);" />` : '';
-        }).join('')}
-      </div>
-      <div style="font-size: 0.76rem; color: var(--text-muted);">${esc(sb.desc)}</div>
-    </div>
-  `).join('');
-
-  document.getElementById('evidenceGallery').innerHTML = `
-    <details style="background: var(--bg-base); border: 1px solid var(--border); border-radius: 8px; padding: 0.7rem 0.9rem;">
-      <summary style="cursor: pointer; font-size: 0.8rem; font-weight: 700; color: var(--cyan);">
-        📸 Ver Capturas Verificadas Directas de LoLMath Compare (${esc(champ.name)} · Parche ${esc(champ.patch)})
-      </summary>
-      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 0.8rem; margin-top: 0.8rem;">
-        ${champ.evidence.map(ev => `
-          <figure style="margin: 0;">
-            <img src="${esc(ev.src)}" alt="${esc(ev.caption)}" style="width: 100%; border-radius: 8px; border: 1px solid var(--border-bright);" />
-            <figcaption style="font-size: 0.72rem; color: var(--text-muted); margin-top: 0.3rem;">${esc(ev.caption)}</figcaption>
-          </figure>
-        `).join('')}
-      </div>
-    </details>
-  `;
+// ==================== TAB 4: MATCHUPS HIGH-ELO (DPM.LOL STYLE) ====================
+function formatMuTwitchParam(totalSec) {
+  const s = Math.max(0, Math.round(Number(totalSec || 0)));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  return `${h}h${String(m).padStart(2, '0')}m${String(sec).padStart(2, '0')}s`;
 }
 
-function renderFirstBackCarts() {
-  if (!state.staticData) return;
-  const { championsMath, items } = state.staticData;
-  const champ = championsMath[state.selectedMathChamp];
-  const gold = Number(state.fbGold);
-  document.getElementById('fbGoldDisplay').textContent = `${gold.toLocaleString('es-ES')}G`;
-
-  const starter = items[champ.firstBack.starter];
-  const isShieldbowRoute = (champ.key === 'yasuo' || champ.key === 'yone') && state.selectedRouteIdx === 3 && champ.firstBack.shieldbowCarts?.length;
-  const cartsToShow = isShieldbowRoute ? champ.firstBack.shieldbowCarts : champ.firstBack.carts;
-  document.getElementById('fbCartsList').innerHTML = cartsToShow.map(c => {
-    const affordable = c.gold <= gold;
-    return `
-      <div style="background: var(--bg-base); border: 1px solid ${affordable ? 'var(--border-bright)' : 'var(--border)'}; opacity: ${affordable ? '1' : '0.52'}; border-radius: 8px; padding: 0.65rem 0.8rem;">
-        <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;">
-          <div style="display: flex; align-items: center; gap: 0.45rem;">
-            <img src="${esc(starter.icon)}" title="Inicial: ${esc(starter.name)}" style="width: 26px; height: 26px; border-radius: 5px; opacity: 0.75;" />
-            <span style="color: var(--text-dim);">+</span>
-            ${c.items.map(k => `<img src="${esc(items[k]?.icon)}" title="${esc(items[k]?.name)}" style="width: 32px; height: 32px; border-radius: 6px; border: 1px solid var(--border-bright);" />`).join('')}
-            <div style="margin-left: 0.3rem;">
-              <div style="font-size: 0.8rem; font-weight: 700;">${esc(c.name)} <span class="mono" style="color: var(--gold);">(${c.gold}G)</span></div>
-              <div style="font-size: 0.7rem; color: var(--text-muted);">${esc(c.desc)}</div>
-            </div>
-          </div>
-          <div style="text-align: right; flex-shrink: 0;">
-            <span class="badge ${c.scoreLane >= 380 ? 'badge-emerald' : c.scoreLane < 250 ? 'badge-crimson' : 'badge-cyan'} mono">${c.scoreLane}% Score</span>
-            <div class="mono" style="font-size: 0.68rem; color: var(--text-muted); margin-top: 0.2rem;">All-In Nv.6: ${c.allIn6}</div>
-          </div>
-        </div>
-      </div>
-    `;
-  }).join('');
+function buildMatchupEmbedUrl(vod, seekSec = 0, autoplay = false) {
+  if (!vod) return '';
+  if (vod.provider === 'twitch') {
+    const totalSec = Math.max(0, Number(vod.offsetSec || 0) + Number(seekSec || 0));
+    const tParam = formatMuTwitchParam(totalSec);
+    return `https://player.twitch.tv/?video=${encodeURIComponent(vod.videoId)}&time=${tParam}&parent=localhost&parent=127.0.0.1&autoplay=${autoplay ? 'true' : 'false'}`;
+  }
+  const start = Math.max(0, Math.round(Number(seekSec || 0)));
+  return `https://www.youtube.com/embed/${encodeURIComponent(vod.videoId)}?start=${start}&autoplay=${autoplay ? 1 : 0}&rel=0&modestbranding=1`;
 }
 
-async function renderRunesAndMeta(champ) {
-  const box = document.getElementById('runesAndMetaBox');
-  const r = champ.runes;
-  box.innerHTML = `
-    <div style="background: var(--bg-base); border: 1px solid var(--border); border-radius: 8px; padding: 0.8rem; margin-bottom: 0.75rem;">
-      <div style="display: flex; align-items: center; gap: 0.65rem; margin-bottom: 0.55rem;">
-        <img src="${esc(r.keystone.icon)}" style="width: 42px; height: 42px;" alt="${esc(r.keystone.name)}" />
-        <div>
-          <div style="font-weight: 800; font-size: 0.88rem;">Runa Clave: ${esc(r.keystone.name)}</div>
-          <div style="font-size: 0.73rem; color: var(--cyan);">Secundaria: ${esc(r.secondaryTree.name)} · ${esc(r.shards)}</div>
-        </div>
-      </div>
-      <ul style="padding-left: 1.1rem; font-size: 0.76rem; color: var(--text-muted); display: flex; flex-direction: column; gap: 0.25rem;">
-        ${r.primary.map(p => `<li>${esc(p)}</li>`).join('')}
-        ${r.secondary.map(s => `<li><strong style="color: var(--emerald);">Valor:</strong> ${esc(s)}</li>`).join('')}
-      </ul>
-    </div>
-    <div id="liveCounterStrip" style="font-size: 0.76rem; color: var(--text-muted);">Cargando matchups en vivo desde OP.GG...</div>
-  `;
+function findCatalogChampEntry(rawName) {
+  const list = state.staticData?.allChampions || [];
+  if (!rawName || !list.length) return null;
+  const k = String(rawName).toLowerCase().replace(/[^a-z0-9]/g, '');
+  return list.find(c =>
+    c.ddKey.toLowerCase().replace(/[^a-z0-9]/g, '') === k
+    || c.name.toLowerCase().replace(/[^a-z0-9]/g, '') === k
+  ) || null;
+}
+
+function ensureMatchupsLoaded() {
+  if (!state.matchups.loadedOnce && !state.matchups.loading) {
+    loadMatchupVods(false);
+  }
+}
+
+async function loadMatchupVods(forceRefresh = false) {
+  const mu = state.matchups;
+  mu.loading = true;
+  mu.error = null;
+  mu.pickerSide = null;
+  renderMatchupsTab();
 
   try {
-    const key = champ.key.toUpperCase();
-    if (!state.champMetaCache[key]) {
-      state.champMetaCache[key] = await fetch(`/api/champion-meta?champion=${key}&position=mid`).then(res => res.json());
+    const qs = new URLSearchParams({
+      champion: mu.champion || 'Yasuo',
+      vs: mu.vsChampion || '',
+      mode: mu.mode || 'playing',
+      role: mu.role || 'ALL',
+      region: mu.region || 'ALL',
+      source: 'ALL',
+      ...(forceRefresh ? { refresh: '1' } : {})
+    });
+    const res = await fetch(`/api/matchup-vods?${qs.toString()}`);
+    const json = await res.json();
+    if (!res.ok) throw new Error(json?.error || `HTTP ${res.status}`);
+
+    mu.data = json;
+    mu.loadedOnce = true;
+    const filtered = getFilteredMatchupVods();
+    if (!filtered.some(v => v.id === mu.selectedVodId)) {
+      mu.selectedVodId = filtered[0]?.id || null;
+      mu.seekSec = 0;
+      mu.autoplayOnSeek = false;
     }
-    const meta = state.champMetaCache[key];
-    const strip = document.getElementById('liveCounterStrip');
-    if (!strip) return;
-    strip.innerHTML = `
-      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem;">
-        <div style="background: var(--bg-base); border: 1px solid var(--border); border-radius: 8px; padding: 0.65rem;">
-          <div style="font-weight: 700; color: var(--crimson); margin-bottom: 0.4rem;">Matchups Más Duros (OP.GG Mid)</div>
-          <div style="display: flex; flex-wrap: wrap; gap: 0.4rem;">
-            ${(meta.hardMatchups || []).slice(0, 4).map(m => `
-              <div style="display: flex; align-items: center; gap: 0.3rem; background: var(--bg-surface); padding: 0.2rem 0.45rem; border-radius: 6px;">
-                <img src="${esc(m.icon)}" onerror="this.onerror=null;this.src='${esc(m.fallbackIcon)}';" style="width: 22px; height: 22px; border-radius: 4px;" />
-                <span class="mono" style="font-size: 0.7rem;">${esc(m.name)} ${m.myWinRate ? `(${m.myWinRate}%)` : ''}</span>
+  } catch (err) {
+    mu.error = err.message || 'Error cargando VODs del matchup';
+  } finally {
+    mu.loading = false;
+    renderMatchupsTab();
+  }
+}
+
+function getFilteredMatchupVods() {
+  const mu = state.matchups;
+  const all = Array.isArray(mu.data?.vods) ? mu.data.vods : [];
+  return all.filter(v => {
+    if (mu.source === 'twitch' && v.provider !== 'twitch') return false;
+    if (mu.source === 'youtube' && v.provider !== 'youtube') return false;
+    return true;
+  });
+}
+
+function renderMatchupExpandedDrawer(v) {
+  if (Array.isArray(v.participants) && v.participants.length >= 6) {
+    const blue = v.participants.filter(p => p.teamKey === 'BLUE');
+    const red = v.participants.filter(p => p.teamKey === 'RED');
+    const renderSide = (title, list, isBlue) => `
+      <div class="dpm-sb-team">
+        <div class="dpm-sb-team-head ${isBlue ? 'blue' : 'red'}">
+          <span>${esc(title)}</span>
+          <span class="mono">${list[0]?.win ? 'VICTORIA' : 'DERROTA'}</span>
+        </div>
+        ${list.map(p => {
+          const score = Number(p.carryScore ?? 50);
+          const scCol = p.ringTone === 'god' ? '#fde047' : p.ringTone === 'great' ? '#34d399' : '#94a3b8';
+          const grid = [...(p.items || []).slice(0, 6)];
+          while (grid.length < 6) grid.push(null);
+          return `
+            <div class="dpm-sb-row ${p.champion?.id === v.playerChamp?.id ? 'is-me' : ''}">
+              <div><span class="dpm-place-pill ${p.badgeTone === 'mvp' ? 'mvp' : p.badgeTone === 'ace' ? 'ace' : 'ord'} mono">${esc(p.rankBadge || '—')}</span></div>
+              <div class="dpm-sb-champ">
+                <img src="${esc(p.champion?.icon || '')}" alt="" />
+                <span class="dpm-sb-lvl mono">${p.champion?.level || 18}</span>
               </div>
+              <div class="dpm-sb-player">
+                <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap;">
+                  <button class="dpm-profile-link ${p.creator ? creatorTextCls(p.creator) : ''}" data-mu-open-prof="${esc(p.riotId || '')}" data-mu-reg="${esc(v.opggRegion || 'euw')}">${esc(p.gameName || p.riotId || 'Player')}</button>
+                </div>
+                <div class="dpm-sb-tier" style="color:${p.tierColor || '#9ca3af'};">
+                  ${p.tierImage ? `<img src="${esc(p.tierImage)}" alt="" />` : ''}
+                  <span>${esc(p.tierLabel || '')}</span>
+                </div>
+              </div>
+              <div class="dpm-sb-spells">
+                ${(p.spells || []).slice(0, 2).map(sp => `<img src="${esc(sp?.icon || '')}" title="${esc(sp?.name || '')}" />`).join('')}
+                ${p.keystone?.icon ? `<img src="${esc(p.keystone.icon)}" title="${esc(p.keystone.name || '')}" />` : '<span></span>'}
+                ${p.subStyle?.icon ? `<img src="${esc(p.subStyle.icon)}" title="${esc(p.subStyle.name || '')}" />` : '<span></span>'}
+              </div>
+              <div class="dpm-sb-items">
+                ${grid.map(it => it ? `<div class="dpm-sb-item"><img src="${esc(it.icon)}" title="${esc(it.name || '')}" /></div>` : `<div class="dpm-sb-item"></div>`).join('')}
+              </div>
+              <div class="dpm-sb-kda mono">${p.kills} / <span style="color:var(--neon-red);">${p.deaths}</span> / ${p.assists}</div>
+              <div class="dpm-sb-kpcs">
+                <div><div class="mono" style="font-weight:800;">${Math.round((p.killParticipation || 0) * 100)}%</div><div style="font-size:0.6rem;color:var(--text-muted);">KP</div></div>
+                <div><div class="mono" style="font-weight:800;">${p.csPerMin ?? '0.0'}</div><div style="font-size:0.6rem;color:var(--text-muted);">CS/m</div></div>
+              </div>
+              <div class="dpm-sb-score mono" style="color:${scCol};">${score}</div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+    return `
+      <div class="mu-drawer">
+        <div class="dpm-sb-wrap">${renderSide('Lado Azul', blue, true)}${renderSide('Lado Rojo', red, false)}</div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="mu-drawer">
+      <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:8px; margin-bottom:10px;">
+        <div class="kpi-cell"><div class="kpi-label">KDA</div><div class="kpi-val mono">${esc(v.kda)}</div></div>
+        <div class="kpi-cell"><div class="kpi-label">Farmeo</div><div class="kpi-val mono">${v.cs ? `${v.cs} (${v.csPerMin}/m)` : `${v.csPerMin}/m`}</div></div>
+        <div class="kpi-cell"><div class="kpi-label">Oro</div><div class="kpi-val mono" style="color:#fbbf24;">${v.gold ? v.gold.toLocaleString('es-ES') : '—'}</div></div>
+        <div class="kpi-cell"><div class="kpi-label">Daño Campeones</div><div class="kpi-val mono" style="color:#f87171;">${v.damage ? v.damage.toLocaleString('es-ES') : '—'}</div></div>
+        <div class="kpi-cell"><div class="kpi-label">Duración</div><div class="kpi-val mono">${esc(v.durationLabel || '—')}</div></div>
+      </div>
+
+      ${v.items?.length ? `
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+          <span class="mono" style="font-size:0.68rem; color:var(--text-muted);">BUILD:</span>
+          ${v.items.map(it => `
+            <span style="display:inline-flex; align-items:center; gap:5px; padding:3px 7px; border-radius:6px; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.08); font-size:0.72rem;">
+              <img src="${esc(it.icon)}" style="width:18px; height:18px; border-radius:4px;" alt="" />
+              <span>${esc(it.name || '')}</span>
+            </span>
+          `).join('')}
+        </div>
+      ` : ''}
+
+      ${v.fullRunesList?.length ? `
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+          <span class="mono" style="font-size:0.68rem; color:var(--text-muted);">RUNAS:</span>
+          ${v.fullRunesList.map(r => `
+            <span style="display:inline-flex; align-items:center; gap:4px; font-size:0.71rem; color:#cbd5e1;">
+              <img src="${esc(r.icon)}" style="width:16px; height:16px; border-radius:3px;" alt="" />
+              <span>${esc(r.name)}</span>
+            </span>
+          `).join('')}
+        </div>
+      ` : ''}
+
+      ${v.timelineEvents?.length ? `
+        <div style="margin-bottom:8px;">
+          <div class="mono" style="font-size:0.68rem; color:var(--text-muted); margin-bottom:5px;">TIMELINE DEL VIDEO (CLIC PARA SALTAR AL MINUTO):</div>
+          <div style="display:flex; flex-wrap:wrap; gap:6px;">
+            ${v.timelineEvents.map(ev => `
+              <button type="button" class="mu-qbtn" data-mu-seek-vod="${esc(v.id)}" data-mu-sec="${ev.sec}">${esc(ev.time)} · ${esc(ev.text)}</button>
             `).join('')}
           </div>
         </div>
-        <div style="background: var(--bg-base); border: 1px solid var(--border); border-radius: 8px; padding: 0.65rem;">
-          <div style="font-weight: 700; color: var(--emerald); margin-bottom: 0.4rem;">Matchups Favorables (Snowball)</div>
-          <div style="display: flex; flex-wrap: wrap; gap: 0.4rem;">
-            ${(meta.favorableMatchups || []).slice(0, 4).map(m => `
-              <div style="display: flex; align-items: center; gap: 0.3rem; background: var(--bg-surface); padding: 0.2rem 0.45rem; border-radius: 6px;">
-                <img src="${esc(m.icon)}" onerror="this.onerror=null;this.src='${esc(m.fallbackIcon)}';" style="width: 22px; height: 22px; border-radius: 4px;" />
-                <span class="mono" style="font-size: 0.7rem;">${esc(m.name)} ${m.myWinRate ? `(${m.myWinRate}%)` : ''}</span>
-              </div>
-            `).join('')}
-          </div>
-        </div>
-      </div>
-    `;
-  } catch { /* ignore */ }
-}
+      ` : ''}
 
-function renderEhpBars(champ) {
-  const rows = champ.ehpComparison;
-  const maxVal = Math.max(...rows.map(r => r.gw12), 10000);
-  document.getElementById('ehpBarsContainer').innerHTML = rows.map(r => {
-    const total = state.gwMode === 'passive' ? r.passive : state.gwMode === 'gw40' ? r.gw40 : r.gw12;
-    const healPart = Math.max(0, total - r.passive);
-    const passivePct = (r.passive / maxVal) * 100;
-    const healPct = (healPart / maxVal) * 100;
-    return `
-      <div>
-        <div style="display: flex; justify-content: space-between; font-size: 0.8rem; margin-bottom: 0.28rem;">
-          <span><strong>${esc(r.name)}</strong> <span style="color: var(--text-muted); font-size: 0.73rem;">· ${esc(r.dr)} · Daño ${esc(r.dmg)}</span></span>
-          <span class="mono"><strong>${total.toLocaleString('es-ES')} EHP</strong> <span style="color: var(--emerald); font-size: 0.72rem;">(${r.passive.toLocaleString('es-ES')} real)</span></span>
-        </div>
-        <div class="ehp-bar-track">
-          <div class="ehp-seg-passive" style="width: ${passivePct.toFixed(1)}%;"></div>
-          <div class="ehp-seg-heal" style="width: ${healPct.toFixed(1)}%;"></div>
-        </div>
-      </div>
-    `;
-  }).join('');
-}
-
-function drawAsThresholdChart(champ) {
-  const canvas = document.getElementById('asThresholdCanvas');
-  if (!canvas) return;
-  const cfg = champ.asCurve;
-  document.getElementById('asChartHeading').textContent = cfg.isDamageCurve
-    ? 'Progresión de Multiplicador de Daño con vs sin Bastón del Vacío'
-    : `Fluidez Mecánica: Umbral ≥ ${cfg.threshold.toFixed(2)} AS (Q Cap 1.33s)`;
-
-  const ctx = canvas.getContext('2d');
-  const dpr = window.devicePixelRatio || 1;
-  const w = Math.max(320, canvas.getBoundingClientRect().width || 520);
-  const h = 225;
-  canvas.width = w * dpr;
-  canvas.height = h * dpr;
-  ctx.scale(dpr, dpr);
-  ctx.clearRect(0, 0, w, h);
-
-  const pad = { l: 42, r: 20, t: 22, b: 36 };
-  const pw = w - pad.l - pad.r;
-  const ph = h - pad.t - pad.b;
-
-  const allVals = cfg.series.flatMap(s => s[state.asMode]);
-  const minY = cfg.isDamageCurve ? 1.2 : 0.9;
-  const maxY = Math.max(...allVals, cfg.threshold + 0.2) + 0.12;
-
-  // Threshold line
-  const yTh = pad.t + ph - ((cfg.threshold - minY) / (maxY - minY)) * ph;
-  ctx.strokeStyle = '#fbbf24';
-  ctx.setLineDash([6, 4]);
-  ctx.lineWidth = 1.6;
-  ctx.beginPath();
-  ctx.moveTo(pad.l, yTh);
-  ctx.lineTo(w - pad.r, yTh);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.fillStyle = '#fbbf24';
-  ctx.font = '10px JetBrains Mono, monospace';
-  ctx.fillText(cfg.thresholdLabel || `Cap Q = ${cfg.threshold.toFixed(2)} AS`, pad.l + 6, yTh - 5);
-
-  cfg.series.forEach(s => {
-    const vals = s[state.asMode];
-    ctx.beginPath();
-    vals.forEach((v, i) => {
-      const x = pad.l + (i / (cfg.levels.length - 1)) * pw;
-      const y = pad.t + ph - ((v - minY) / (maxY - minY)) * ph;
-      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-    });
-    ctx.strokeStyle = s.color;
-    ctx.lineWidth = 2.3;
-    ctx.stroke();
-
-    vals.forEach((v, i) => {
-      const x = pad.l + (i / (cfg.levels.length - 1)) * pw;
-      const y = pad.t + ph - ((v - minY) / (maxY - minY)) * ph;
-      ctx.fillStyle = s.color;
-      ctx.beginPath();
-      ctx.arc(x, y, 3.5, 0, Math.PI * 2);
-      ctx.fill();
-    });
-  });
-
-  cfg.levels.forEach((lbl, i) => {
-    const x = pad.l + (i / (cfg.levels.length - 1)) * pw;
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '10px Inter, sans-serif';
-    ctx.fillText(lbl, x - 18, h - 10);
-  });
-}
-
-function drawScalingCurveChart(champ) {
-  const canvas = document.getElementById('scalingCurveCanvas');
-  if (!canvas) return;
-  const cfg = champ.scalingCurve;
-  const metric = state.scalingMetric;
-
-  const ctx = canvas.getContext('2d');
-  const dpr = window.devicePixelRatio || 1;
-  const w = Math.max(320, canvas.getBoundingClientRect().width || 520);
-  const h = 225;
-  canvas.width = w * dpr;
-  canvas.height = h * dpr;
-  ctx.scale(dpr, dpr);
-  ctx.clearRect(0, 0, w, h);
-
-  const pad = { l: 48, r: 20, t: 20, b: 36 };
-  const pw = w - pad.l - pad.r;
-  const ph = h - pad.t - pad.b;
-
-  const allVals = cfg.series.flatMap(s => s[metric]);
-  const minY = Math.min(...allVals) * 0.85;
-  const maxY = Math.max(...allVals) * 1.08;
-
-  for (let g = 0; g <= 4; g++) {
-    const val = minY + (g / 4) * (maxY - minY);
-    const y = pad.t + ph - (g / 4) * ph;
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
-    ctx.beginPath();
-    ctx.moveTo(pad.l, y);
-    ctx.lineTo(w - pad.r, y);
-    ctx.stroke();
-    ctx.fillStyle = '#64748b';
-    ctx.font = '10px JetBrains Mono, monospace';
-    ctx.fillText(metric === 'dmg' ? `${val.toFixed(1)}×` : Math.round(val).toString(), 4, y + 3);
-  }
-
-  cfg.series.forEach(s => {
-    const vals = s[metric];
-    ctx.beginPath();
-    vals.forEach((v, i) => {
-      const x = pad.l + (i / (cfg.stages.length - 1)) * pw;
-      const y = pad.t + ph - ((v - minY) / (maxY - minY)) * ph;
-      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-    });
-    ctx.strokeStyle = s.color;
-    ctx.lineWidth = 2.4;
-    ctx.stroke();
-
-    vals.forEach((v, i) => {
-      const x = pad.l + (i / (cfg.stages.length - 1)) * pw;
-      const y = pad.t + ph - ((v - minY) / (maxY - minY)) * ph;
-      ctx.fillStyle = s.color;
-      ctx.beginPath();
-      ctx.arc(x, y, 3.5, 0, Math.PI * 2);
-      ctx.fill();
-    });
-  });
-
-  cfg.stages.forEach((lbl, i) => {
-    const x = pad.l + (i / (cfg.stages.length - 1)) * pw;
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '10px Inter, sans-serif';
-    ctx.fillText(lbl.split(' ')[0] + ' ' + (lbl.split(' ')[1] || ''), x - 24, h - 10);
-  });
-}
-
-// ==================== TAB 3: 5V5 ENEMY OPTIMIZER ====================
-function renderOptimizerTab() {
-  if (!state.staticData) return;
-  const { allChampions } = state.staticData;
-
-  document.getElementById('enemySlotsRow').innerHTML = state.enemyComp.map((slot, i) => {
-    const icon = slot.icon || `https://ddragon.leagueoflegends.com/cdn/16.23.1/img/champion/${slot.ddKey}.png`;
-    return `
-      <div class="enemy-slot ${i === state.activeEnemySlot ? 'active-slot' : ''}" data-slot="${i}">
-        <img src="${esc(icon)}" style="width: 42px; height: 42px; border-radius: 8px;" alt="${esc(slot.name)}" />
-        <div>
-          <div class="mono" style="font-size: 0.66rem; color: var(--cyan); font-weight: 700;">RIVAL ${esc(slot.role)}</div>
-          <div style="font-size: 0.84rem; font-weight: 700;">${esc(slot.name)}</div>
-        </div>
-      </div>
-    `;
-  }).join('');
-
-  document.querySelectorAll('#enemySlotsRow .enemy-slot').forEach(el => {
-    el.addEventListener('click', () => {
-      state.activeEnemySlot = Number(el.dataset.slot);
-      renderOptimizerTab();
-    });
-  });
-
-  const q = (document.getElementById('champSearchInput')?.value || '').toLowerCase().trim();
-  const filtered = allChampions.filter(c => !q || c.name.toLowerCase().includes(q) || c.ddKey.toLowerCase().includes(q));
-
-  document.getElementById('champPickerGrid').innerHTML = filtered.slice(0, 72).map(c => `
-    <div class="champ-pick-item" data-dd="${esc(c.ddKey)}" data-name="${esc(c.name)}" data-id="${c.id}" data-icon="${esc(c.icon)}">
-      <img src="${esc(c.icon)}" loading="lazy" alt="${esc(c.name)}" />
-      <span>${esc(c.name)}</span>
-    </div>
-  `).join('');
-
-  document.querySelectorAll('#champPickerGrid .champ-pick-item').forEach(item => {
-    item.addEventListener('click', () => {
-      state.enemyComp[state.activeEnemySlot] = {
-        ...state.enemyComp[state.activeEnemySlot],
-        name: item.dataset.name,
-        ddKey: item.dataset.dd,
-        id: Number(item.dataset.id),
-        icon: item.dataset.icon
-      };
-      state.activeEnemySlot = (state.activeEnemySlot + 1) % 5;
-      renderOptimizerTab();
-    });
-  });
-
-  render5v5MathematicalMatrix();
-}
-
-function render5v5MathematicalMatrix() {
-  const { archetypes, items, championsMath } = state.staticData;
-  const myChampKey = document.getElementById('optMyChamp').value || 'yasuo';
-  const myChamp = championsMath[myChampKey];
-
-  let adCount = 0, apCount = 0, ccScore = 0, healScore = 0, tankScore = 0;
-  state.enemyComp.forEach(e => {
-    const a = archetypes[e.ddKey] || archetypes[e.name.replace(/\s+/g, '')];
-    if (a) {
-      if (a.dmg === 'AD') adCount += 1;
-      else if (a.dmg === 'AP') apCount += 1;
-      else { adCount += 0.5; apCount += 0.5; }
-      ccScore += a.cc;
-      healScore += a.heal;
-      tankScore += a.tank;
-    } else {
-      // Infer from DataDragon tags
-      const dd = state.staticData.allChampions.find(c => c.ddKey === e.ddKey);
-      const tags = dd?.tags || [];
-      if (tags.includes('Mage')) apCount += 1; else adCount += 1;
-      if (tags.includes('Tank')) { tankScore += 2.5; ccScore += 2; }
-      if (tags.includes('Support')) { healScore += 1.5; ccScore += 1.5; }
-    }
-  });
-
-  const adPct = Math.round((adCount / 5) * 100);
-  const apPct = 100 - adPct;
-  const highCC = ccScore >= 8;
-  const highHeal = healScore >= 5;
-  const highTank = tankScore >= 5;
-
-  // Build comparative rows dynamically based on mathematical rules
-  let rows = [];
-  if (myChampKey === 'yasuo' || myChampKey === 'yone') {
-    const penItem = highHeal ? 'mortal' : 'ldr';
-    const situational6th = apPct >= 60 ? 'wits' : highCC ? 'jaksho' : 'dd';
-    rows = [
-      {
-        label: highCC || highTank ? '★ RECOMENDADA VS ESTE DRAFT (Anti-CC / Defensa Real)' : 'Alternativa Bruiser Anti-CC',
-        order: ['bork', 'gunmetal', 'ie', penItem, 'dd', 'jaksho'],
-        spike: 'Nv.11 (1.55–1.59 AS) + Nv.15 (100% Crit + Pen)',
-        eff: `${highCC ? '#1 Óptima' : 'Alta'} · 55.1% Reducción Real (${myChampKey === 'yasuo' ? '10,518' : '9,506'} EHP c/ 40% GW)`,
-        pivot: highHeal
-          ? 'Compra Llamada del Verdugo (800G) tras BORK y ciérrala en Recordatorio Letal (35% Pen + 40% Cortacuras).'
-          : 'Mantiene ≥1.40 AS en frío y aguanta cadenas de CC sin depender de robo de vida.'
-      },
-      {
-        label: !highCC && !highTank ? '★ RECOMENDADA ESTÁNDAR EQUILIBRADA' : 'Ruta Maestra Equilibrada (Escudo Lifeline)',
-        order: ['bork', 'gunmetal', 'shieldbow', 'ie', 'dd', penItem],
-        spike: 'Nv.9 BORK + Nv.13 Escudo Salvavidas + Nv.15 IE',
-        eff: `${myChampKey === 'yasuo' ? '6.71× Daño · 9,192 EHP' : '5.55× Daño · 8,442 EHP'} (888%/815% Score)`,
-        pivot: apPct >= 60
-          ? 'Contra este ' + apPct + '% de daño mágico, puedes cambiar DD por Final del Ingenio (+45 MR + 20% Tenacidad) o Rookern Kaénico.'
-          : 'Mejor ruta general de duelo y escaramuza 2v2/3v3.'
-      },
-      {
-        label: 'Snowball Explosivo / Pivot Situacional',
-        order: ['shieldbow', 'gunmetal', 'ie', 'bork', situational6th, penItem],
-        spike: 'Nv.13 Récord de Daño 100% Crit (3.41×–3.44×)',
-        eff: 'Máximo Burst a 3 objetos (añade +1 Daga de 250G temprano)',
-        pivot: 'Úsala SOLO si sales 2/0 antes de min 10 y necesitas borrar carries en 1 rotación.'
-      }
-    ];
-  } else {
-    // Akali
-    rows = [
-      {
-        label: highTank || highCC ? '★ RECOMENDADA HÍBRIDA (#1 SCORE GLOBAL 397%)' : 'Ruta Híbrida Conquistador (Liandry + Void)',
-        order: ['gunblade', 'spellslingers', 'liandry', 'voidstaff', 'zhonya', 'rabadon'],
-        spike: 'Nv.9 Gunblade + Nv.15 Bastón del Vacío (+680 Dmg)',
-        eff: '3.65× Daño (6,592 R) · 6,872 EHP c/ 40% GW',
-        pivot: 'Conquistador + Liandry + Void Staff derrite frontlines mientras conservas one-shot sobre el ADC.'
-      },
-      {
-        label: !highTank && !highCC ? '★ RECOMENDADA ASESINA LETAL (ELECTROCUTAR)' : 'Ruta Asesina Pura Burst (Shadowflame + Void)',
-        order: ['gunblade', 'spellslingers', 'shadowflame', 'voidstaff', 'zhonya', 'rabadon'],
-        spike: 'Nv.13 E-Q (2,058 Dmg) + Nv.15 Penetración Total',
-        eff: '3.88× Daño (6,976 R) · Ignora 44.8% MR + 35 plana',
-        pivot: highCC ? '¡OJO! Contra tanto CC enemigo, adelanta Zhonya al 4.º hueco y pasa Void Staff al 5.º.' : 'Ejecución instantánea en menos de 1.5s sobre objetivos sin MR.'
-      },
-      {
-        label: 'Pivot Anti-CC Puntual / Doble AP (Velo + Estasis)',
-        order: ['gunblade', 'spellslingers', 'shadowflame', 'zhonya', 'voidstaff', 'banshee'],
-        spike: 'Doble seguro defensivo (Escudo Hechizos + 2.5s Estasis)',
-        eff: '100% garantía de completar ventana R1 → R2',
-        pivot: 'Ideal cuando tienen iniciación instantánea (Annie/Malzahar/Vi/Leona) que impide jugar sin escudo.'
-      }
-    ];
-  }
-
-  document.getElementById('compAnalysisOutput').innerHTML = `
-    <div class="panel-card">
-      <div class="section-head">
-        <div>
-          <div class="section-title">Diagnóstico Matemático de los 5 Rivales & Tabla Comparativa de Compra (${esc(myChamp.name)})</div>
-          <div class="section-sub">Cálculo automático de distribución de daño, índice de CC duro, curaciones/escudos y acumulación de resistencias</div>
-        </div>
-        <div style="display: flex; flex-wrap: wrap; gap: 0.45rem;">
-          <span class="badge badge-gold mono">Perfil Daño: ${adPct}% AD / ${apPct}% AP</span>
-          <span class="badge ${highCC ? 'badge-crimson' : 'badge-cyan'} mono">CC Duro: ${ccScore}/15 (${highCC ? 'ALTO' : 'MEDIO'})</span>
-          <span class="badge ${highHeal ? 'badge-emerald' : 'badge-cyan'} mono">Curación/Escudos: ${healScore}/15 ${highHeal ? '· CORTACURAS OBLIGATORIO' : ''}</span>
-          <span class="badge badge-cyan mono">Frontline/Armadura: ${tankScore}/15</span>
-        </div>
-      </div>
-
-      <div class="tactical-table-wrap">
-        <table class="tactical-table">
-          <thead>
-            <tr>
-              <th>Ruta / Prioridad</th>
-              <th>Orden Exacto de Compra (1.º → Botas T3 → 2.º → 3.º → 4.º → 5.º)</th>
-              <th>Power Spike Clave</th>
-              <th>Eficiencia & Mitigación Real</th>
-              <th>Regla de Pivote Táctico</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${rows.map(r => `
-              <tr>
-                <td style="font-weight: 700; max-width: 210px;">${esc(r.label)}</td>
-                <td>
-                  <div style="display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap;">
-                    ${r.order.map((k, idx) => {
-                      const it = items[k];
-                      return `
-                        <div style="display: flex; align-items: center; gap: 0.2rem;">
-                          <img src="${esc(it?.icon)}" title="${idx + 1}.º: ${esc(it?.name)} (${it?.gold}G)" style="width: 36px; height: 36px; border-radius: 6px; border: 1px solid var(--border-bright);" />
-                          ${idx < r.order.length - 1 ? '<span style="color:var(--text-dim);font-size:0.7rem;">→</span>' : ''}
-                        </div>
-                      `;
-                    }).join('')}
-                  </div>
-                </td>
-                <td class="mono" style="font-size: 0.74rem;">${esc(r.spike)}</td>
-                <td class="mono" style="font-size: 0.74rem; color: var(--emerald);">${esc(r.eff)}</td>
-                <td style="font-size: 0.76rem; color: var(--text-muted); max-width: 290px;">${esc(r.pivot)}</td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+        ${v.riotId && String(v.riotId).includes('#') ? `<button type="button" class="btn btn-xs" data-mu-open-prof="${esc(v.riotId)}" data-mu-reg="${esc(v.opggRegion || 'kr')}">🔎 Ver perfil de ${esc(v.riotId)} en la App</button>` : ''}
+        <a href="${esc(v.watchUrl)}" target="_blank" rel="noopener" class="btn btn-xs">Abrir original en ${v.provider === 'twitch' ? 'Twitch' : 'YouTube'} ↗</a>
       </div>
     </div>
   `;
 }
 
-// ==================== TAB 4: MICRO & MACRO PLAYBOOK ====================
-function renderPlaybookTab() {
-  if (!state.staticData) return;
-  const { playbook } = state.staticData;
-  const mc = state.microChamp;
+function renderMatchupsTab() {
+  const root = document.getElementById('matchupsRoot');
+  if (!root) return;
 
-  document.getElementById('microCardsGrid').innerHTML = (playbook.micro[mc] || []).map(card => `
-    <div style="background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 10px; padding: 0.95rem;">
-      <span class="badge badge-cyan mono">${esc(card.badge)}</span>
-      <h3 style="font-size: 0.92rem; font-weight: 700; margin: 0.45rem 0;">${esc(card.title)}</h3>
-      <ul style="padding-left: 1.1rem; font-size: 0.78rem; color: var(--text-muted); display: flex; flex-direction: column; gap: 0.4rem;">
-        ${card.points.map(p => `<li>${esc(p)}</li>`).join('')}
-      </ul>
-    </div>
-  `).join('');
+  const mu = state.matchups;
+  const d = mu.data;
+  const cFallback = findCatalogChampEntry(mu.champion);
+  const vsFallback = findCatalogChampEntry(mu.vsChampion);
 
-  // Akali Interactive Energy Threshold Calculator
-  const energyBox = document.getElementById('akaliEnergyWidget');
-  if (mc === 'akali') {
-    const qCosts = { 1: 110, 2: 110, 3: 100, 4: 100, 5: 90, 6: 90, 7: 80, 8: 80, 9: 70 };
-    const qCost = qCosts[state.akaliLevel] || 70;
-    const afterQ1 = 200 - qCost;
-    const afterW = Math.min(300, afterQ1 + 100);
-    const maxQsWithW = Math.floor((200 + 100) / qCost);
-    energyBox.innerHTML = `
-      <div style="background: var(--bg-base); border: 1px solid rgba(52, 211, 153, 0.4); border-radius: 10px; padding: 0.9rem;">
-        <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.8rem;">
-          <div>
-            <strong style="color: var(--emerald); font-size: 0.86rem;">⚡ Calculadora de Umbrales de Energía de Akali (Nivel ${state.akaliLevel})</strong>
-            <div style="font-size: 0.76rem; color: var(--text-muted);">Ajusta tu nivel actual para ver cuántas Q caben en tu rotación y el orden exacto Q1 → W</div>
-          </div>
-          <div style="display: flex; align-items: center; gap: 0.6rem;">
-            <span class="mono" style="font-size: 0.78rem;">Nv. 1</span>
-            <input id="akaliLvlSlider" type="range" min="1" max="9" step="1" value="${state.akaliLevel}" style="accent-color: #34d399; cursor: pointer;" />
-            <span class="mono" style="font-size: 0.78rem;">Nv. 9 (Max Q)</span>
-          </div>
-        </div>
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0.6rem; margin-top: 0.75rem;">
-          <div class="kpi-cell"><div class="kpi-label">Coste por Q</div><div class="kpi-val mono" style="color: var(--gold);">${qCost} Energía</div></div>
-          <div class="kpi-cell"><div class="kpi-label">Doble Q sin W (200 base)</div><div class="kpi-val mono" style="color: ${qCost * 2 <= 200 ? 'var(--emerald)' : 'var(--crimson)'};">${qCost * 2 <= 200 ? `SÍ (${qCost * 2}/200)` : `NO (Faltan ${qCost * 2 - 200})`}</div></div>
-          <div class="kpi-cell"><div class="kpi-label">Energía tras Q1 → W (+100)</div><div class="kpi-val mono" style="color: var(--cyan);">${afterQ1} → ${afterW} Energía</div></div>
-          <div class="kpi-cell"><div class="kpi-label">Total Qs en Combo con W</div><div class="kpi-val mono" style="color: var(--emerald);">${maxQsWithW}× Q + E + R (${maxQsWithW * qCost} E)</div></div>
-        </div>
-      </div>
-    `;
-    document.getElementById('akaliLvlSlider')?.addEventListener('input', e => {
-      state.akaliLevel = Number(e.target.value);
-      renderPlaybookTab();
-    });
-  } else {
-    energyBox.innerHTML = '';
+  const champInfo = d?.champion || cFallback || {
+    name: mu.champion || 'Yasuo',
+    icon: 'https://ddragon.leagueoflegends.com/cdn/16.23.1/img/champion/Yasuo.png',
+    abilities: null
+  };
+  const vsInfo = mu.vsChampion ? (d?.vsChampion || vsFallback) : null;
+
+  const vods = getFilteredMatchupVods();
+  const activeVod = vods.find(v => v.id === mu.selectedVodId) || vods[0] || null;
+  if (activeVod && mu.selectedVodId !== activeVod.id) {
+    mu.selectedVodId = activeVod.id;
   }
 
-  document.getElementById('earlyWavesContainer').innerHTML = playbook.macro.earlyWaves.map(w => `
-    <div style="background: var(--bg-base); border: 1px solid var(--border); border-radius: 10px; padding: 0.85rem;">
-      <div style="display: flex; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.4rem;">
-        <strong style="font-size: 0.84rem; color: var(--cyan);">${esc(w.scenario)}</strong>
-        <span class="badge badge-gold">${esc(w.prio)}</span>
-      </div>
-      <ul style="padding-left: 1.1rem; font-size: 0.76rem; color: var(--text-muted); display: flex; flex-direction: column; gap: 0.3rem;">
-        ${w.plan.map(p => `<li>${esc(p)}</li>`).join('')}
-      </ul>
-    </div>
-  `).join('');
+  const allChamps = state.staticData?.allChampions || [];
+  const popFilteredChamps = allChamps.filter(c => {
+    const q = (mu.pickerQuery || '').trim().toLowerCase();
+    return !q || c.name.toLowerCase().includes(q) || c.ddKey.toLowerCase().includes(q);
+  });
 
-  document.getElementById('midLateTimelineContainer').innerHTML = playbook.macro.midLateTimeline.map(step => `
-    <div style="display: flex; gap: 0.8rem; background: var(--bg-base); border: 1px solid var(--border); border-radius: 10px; padding: 0.8rem;">
-      <div class="mono" style="font-weight: 800; color: var(--emerald); font-size: 0.86rem; min-width: 68px;">${esc(step.time)}</div>
-      <div>
-        <div style="font-weight: 700; font-size: 0.84rem; margin-bottom: 0.2rem;">${esc(step.phase)}</div>
-        <div style="font-size: 0.76rem; color: var(--text-muted);">${esc(step.detail)}</div>
+  const abilities = champInfo.abilities;
+  const abList = abilities ? [abilities.passive, ...(abilities.spells || [])].filter(Boolean) : [];
+  const embedSrc = activeVod ? buildMatchupEmbedUrl(activeVod, mu.seekSec, mu.autoplayOnSeek) : '';
+
+  const totalCount = d?.vods?.length || 0;
+  const twCount = d?.twitchCount ?? (d?.vods?.filter(v => v.provider === 'twitch').length || 0);
+  const ytCount = d?.youtubeCount ?? (d?.vods?.filter(v => v.provider === 'youtube').length || 0);
+
+  root.innerHTML = `
+    <div class="mu-hero-card">
+      <div class="mu-hero-left">
+        <img class="mu-hero-portrait" src="${esc(champInfo.icon)}" alt="${esc(champInfo.name)}" />
+        <div style="min-width:0;">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <strong style="font-size:1.35rem; color:#fff; font-weight:900;">${esc(champInfo.name)}</strong>
+            <span style="font-size:1.15rem; color:#94a3b8; font-weight:700;">Matchups</span>
+            ${vsInfo ? `<span class="badge badge-cyan mono">vs ${esc(vsInfo.name)}</span>` : `<span class="badge mono">Todos los rivales</span>`}
+          </div>
+          <div class="mu-abilities-row">
+            ${abList.map(ab => `
+              <div class="mu-ab-box" title="${esc(ab.key)}: ${esc(ab.name)}">
+                <img src="${esc(ab.icon)}" alt="${esc(ab.key)}" />
+                <span class="mu-ab-key mono">${esc(ab.key)}</span>
+              </div>
+            `).join('')}
+            <span style="font-size:0.75rem; color:var(--text-muted); margin-left:4px;">Domina cada matchup aprendiendo de los mejores en Twitch y YouTube.</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="mu-vs-picker-wrap">
+        <div class="mu-pick-slot ${mu.pickerSide === 'champ' ? 'active' : ''}" id="muPickChampBtn" title="Cambiar campeón principal">
+          <img src="${esc(champInfo.icon)}" alt="${esc(champInfo.name)}" />
+          <span style="font-size:0.68rem; font-weight:800; color:#f1f5f9;">${esc(champInfo.name)} ▾</span>
+        </div>
+
+        <button type="button" class="mu-swap-btn" id="muSwapBtn" title="Intercambiar campeón y rival">⚔</button>
+
+        <div class="mu-pick-slot ${mu.pickerSide === 'vs' ? 'active' : ''}" id="muPickVsBtn" title="Seleccionar rival o ver todos">
+          ${vsInfo ? `<img src="${esc(vsInfo.icon)}" alt="${esc(vsInfo.name)}" />` : `<div class="mu-pick-qmark">?</div>`}
+          <span style="font-size:0.68rem; font-weight:800; color:${vsInfo ? '#fca5a5' : '#94a3b8'};">${esc(vsInfo ? vsInfo.name : 'Todos')} ▾</span>
+        </div>
+
+        ${mu.vsChampion ? `<button type="button" class="btn btn-xs" id="muClearVsBtn" title="Ver todos los matchups">✕</button>` : ''}
+
+        ${mu.pickerSide ? `
+          <div class="mu-champ-popover" id="muChampPopover">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+              <strong style="font-size:0.78rem; color:#fff;">${mu.pickerSide === 'champ' ? 'Elegir campeón principal' : 'Elegir rival (o Todos)'}</strong>
+              <button type="button" class="btn btn-xs" id="muClosePopoverBtn">✕</button>
+            </div>
+            <input id="muPopSearchInput" type="text" class="input-dark" placeholder="Buscar campeón..." value="${esc(mu.pickerQuery)}" style="width:100%; font-size:0.78rem;" />
+            <div class="mu-pop-grid">
+              ${mu.pickerSide === 'vs' ? `
+                <div class="mu-pop-item" data-mu-pick-name="">
+                  <div style="width:34px; height:34px; border-radius:6px; background:#111827; display:flex; align-items:center; justify-content:center; font-weight:900; color:#94a3b8; border:1px solid rgba(255,255,255,0.14);">?</div>
+                  <span>Todos</span>
+                </div>
+              ` : ''}
+              ${popFilteredChamps.slice(0, 72).map(ch => `
+                <div class="mu-pop-item" data-mu-pick-name="${esc(ch.ddKey)}">
+                  <img src="${esc(ch.icon)}" alt="${esc(ch.name)}" loading="lazy" />
+                  <span>${esc(ch.name)}</span>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
       </div>
     </div>
-  `).join('');
+
+    ${activeVod ? `
+      <div class="mu-player-card">
+        <div class="mu-player-top">
+          <div style="display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap;">
+            <span class="mu-plat-ico ${activeVod.provider === 'twitch' ? 'is-twitch' : 'is-youtube'}">${activeVod.provider === 'twitch' ? '📺' : '▶'}</span>
+            <strong class="${activeVod.creator ? creatorTextCls(activeVod.creator) : ''}" style="font-size:0.9rem; cursor:${activeVod.creatorSlug ? 'pointer' : 'default'};" ${activeVod.creatorSlug ? `data-mu-open-hub="${esc(activeVod.creatorSlug)}"` : ''}>${esc(activeVod.playerName)}</strong>
+            ${activeVod.tierImage ? `<img src="${esc(activeVod.tierImage)}" style="width:20px; height:20px; object-fit:contain;" title="${esc(activeVod.tierEs)}" />` : ''}
+            <span class="mono" style="font-size:0.7rem; color:${activeVod.tierColor || '#fbbf24'}; font-weight:800;">${esc(activeVod.tierEs)}${activeVod.lp ? ` · ${activeVod.lp} LP` : ''}</span>
+            <span style="font-size:0.75rem; color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:440px;">${esc(activeVod.title)}</span>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            ${activeVod.riotId && String(activeVod.riotId).includes('#') ? `<button type="button" class="btn btn-xs" data-mu-open-prof="${esc(activeVod.riotId)}" data-mu-reg="${esc(activeVod.opggRegion || 'euw')}">Perfil OP.GG</button>` : ''}
+            <a href="${esc(activeVod.watchUrl)}" target="_blank" rel="noopener" class="btn btn-xs" style="${activeVod.provider === 'twitch' ? 'background:rgba(145,70,255,0.24); border-color:rgba(192,132,252,0.65); color:#f3e8ff;' : 'background:rgba(239,68,68,0.2); border-color:rgba(248,113,113,0.65); color:#fee2e2;'}">Abrir en ${activeVod.provider === 'twitch' ? 'Twitch' : 'YouTube'} ↗</a>
+          </div>
+        </div>
+
+        <div class="mu-video-box">
+          <iframe
+            id="muMainIframe"
+            src="${esc(embedSrc)}"
+            referrerpolicy="strict-origin-when-cross-origin"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+            allowfullscreen
+            scrolling="no">
+          </iframe>
+        </div>
+
+        <div class="mu-quickbar">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span class="mono" style="font-size:0.72rem; color:var(--text-muted);">${esc(activeVod.relTime)}</span>
+            ${activeVod.playerChamp?.icon ? `<img src="${esc(activeVod.playerChamp.icon)}" style="width:22px; height:22px; border-radius:5px;" alt="" />` : ''}
+            <span style="color:#64748b; font-size:0.75rem;">⚔</span>
+            ${activeVod.enemyChamp?.icon ? `<img src="${esc(activeVod.enemyChamp.icon)}" style="width:22px; height:22px; border-radius:5px;" alt="" />` : ''}
+            <span class="mono" style="font-size:0.76rem; font-weight:800; color:${activeVod.isWin === true ? '#34d399' : activeVod.isWin === false ? '#f97316' : '#e2e8f0'};">${esc(activeVod.kda)}</span>
+          </div>
+
+          <div class="mu-quick-chips">
+            <span class="mono" style="font-size:0.68rem; color:var(--text-dim); margin-right:2px;">Acceso rápido</span>
+            ${(activeVod.quickEvents || []).map(ev => `
+              <button type="button" class="mu-qbtn ${mu.seekSec === ev.sec ? 'active' : ''}" data-mu-quick-sec="${ev.sec}" style="border-color:${ev.color ? `${ev.color}44` : ''};">${esc(ev.label)}</button>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+    ` : ''}
+
+    <div class="mu-filter-bar">
+      <div class="mu-role-group">
+        ${['ALL', 'TOP', 'JGL', 'MID', 'ADC', 'SUP'].map(r => `
+          <button type="button" class="mu-role-btn ${mu.role === r ? 'active' : ''}" data-mu-role="${r}">${r === 'ALL' ? '✱' : r}</button>
+        `).join('')}
+      </div>
+
+      <div class="mono" style="font-size:0.68rem; font-weight:800; color:#94a3b8; letter-spacing:0.04em;">
+        ${mu.loading ? '⏳ BUSCANDO VODS EN TWITCH + YOUTUBE...' : '¡HAZ CLIC EN UNA PARTIDA PARA VERLA! ↴'}
+      </div>
+
+      <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+        <div class="seg">
+          <button type="button" class="seg-btn ${mu.mode === 'playing' ? 'active' : ''}" data-mu-mode="playing">Jugando ${esc(champInfo.name)}</button>
+          <button type="button" class="seg-btn ${mu.mode === 'against' ? 'active' : ''}" data-mu-mode="against">Contra ${esc(champInfo.name)}</button>
+        </div>
+
+        <select id="muRegionSel" class="select-dark compact-select mono" style="font-size:0.72rem;">
+          <option value="ALL" ${mu.region === 'ALL' ? 'selected' : ''}>Todas Regiones</option>
+          <option value="EUW" ${mu.region === 'EUW' ? 'selected' : ''}>EUW</option>
+          <option value="KR" ${mu.region === 'KR' ? 'selected' : ''}>KR</option>
+          <option value="NA" ${mu.region === 'NA' ? 'selected' : ''}>NA</option>
+          <option value="TW" ${mu.region === 'TW' ? 'selected' : ''}>TW</option>
+        </select>
+
+        <div class="seg">
+          <button type="button" class="seg-btn ${mu.source === 'ALL' ? 'active' : ''}" data-mu-source="ALL">Todos (${totalCount})</button>
+          <button type="button" class="seg-btn ${mu.source === 'twitch' ? 'active' : ''}" data-mu-source="twitch" style="${mu.source === 'twitch' ? 'color:#e9d5ff;' : ''}">📺 Twitch (${twCount})</button>
+          <button type="button" class="seg-btn ${mu.source === 'youtube' ? 'active' : ''}" data-mu-source="youtube" style="${mu.source === 'youtube' ? 'color:#fca5a5;' : ''}">▶ YT (${ytCount})</button>
+        </div>
+
+        <button type="button" class="btn btn-xs" id="muRefreshBtn" title="Actualizar VODs">↻</button>
+      </div>
+    </div>
+
+    ${mu.error ? `<div class="panel-card" style="color:#fca5a5; border-color:rgba(239,68,68,0.45);">⚠ ${esc(mu.error)}</div>` : ''}
+
+    <div class="mu-list">
+      ${mu.loading && !vods.length ? `
+        <div class="panel-card mono" style="padding:26px; text-align:center; color:var(--text-muted);">
+          Buscando partidas de Elo Alto en <strong>Twitch</strong> y <strong>YouTube</strong> para <strong>${esc(champInfo.name)}${vsInfo ? ` vs ${esc(vsInfo.name)}` : ''}</strong>...
+        </div>
+      ` : (!vods.length ? `
+        <div class="panel-card mono" style="padding:22px; text-align:center; color:var(--text-muted);">
+          No hay VODs con estos filtros. Prueba cambiar a «Todos», quitar el filtro de región/rol o elegir «Todos los rivales».
+        </div>
+      ` : vods.map(v => {
+        const isActive = activeVod?.id === v.id;
+        const isExpanded = Boolean(mu.expandedVodIds[v.id]);
+        const isWinMatch = v.isWin === true;
+        const isLossMatch = v.isWin === false;
+        const isMvpCard = v.rankBadge === 'MVP';
+        const itemsPadded = [...(v.items || []).slice(0, 6)];
+        while (itemsPadded.length < 6) itemsPadded.push(null);
+        if (v.trinket) itemsPadded.push(v.trinket);
+        else itemsPadded.push((v.items || [])[6] || null);
+
+        const kRatio = v.kills != null
+          ? Number(((v.kills + (v.assists || 0)) / Math.max(1, v.deaths || 0)).toFixed(2))
+          : null;
+        const kdaColor = kRatio != null
+          ? (kRatio >= 4 ? '#f59e0b' : kRatio >= 2.5 ? '#34d399' : '#e5e7eb')
+          : '#e5e7eb';
+        const ringTone = v.ringTone || (isMvpCard ? 'mvp-rainbow' : (v.carryScore >= 75 ? 'gold' : v.carryScore >= 50 ? 'green' : 'red'));
+
+        return `
+          <div class="dpm-match-card ${isWinMatch ? 'win' : (isLossMatch ? 'lose' : '')} ${isMvpCard ? 'is-mvp' : ''} ${isExpanded ? 'expanded' : ''} mu-match-card ${isActive ? 'is-active' : ''}">
+            <div class="mu-row" data-mu-select-vod="${esc(v.id)}">
+              <div class="mu-col-meta mono">
+                <span style="font-size:0.7rem; color:#94a3b8;">${esc(v.relTime)}</span>
+                <div style="display:flex; align-items:center; gap:5px;">
+                  <span style="font-size:0.68rem; color:#64748b;">${esc(v.patch)}</span>
+                  <span class="mu-srv-pill">${esc(v.server)}</span>
+                </div>
+                <span style="font-size:0.68rem; font-weight:800; color:${isWinMatch ? 'var(--cyan)' : isLossMatch ? 'var(--neon-red)' : '#94a3b8'};">${isWinMatch ? 'VICTORIA' : isLossMatch ? 'DERROTA' : 'REPLAY'}</span>
+              </div>
+
+              <div class="mu-col-champs">
+                ${v.playerChamp?.icon ? `<img class="mu-cicon" src="${esc(v.playerChamp.icon)}" title="${esc(v.playerChamp.name)}" />` : ''}
+                <span style="color:#64748b; font-size:0.74rem;">⚔</span>
+                ${v.enemyChamp?.icon ? `<img class="mu-cicon" src="${esc(v.enemyChamp.icon)}" title="${esc(v.enemyChamp.name)}" />` : `<span class="mono" style="font-size:0.66rem;color:#64748b;">${esc(v.role)}</span>`}
+              </div>
+
+              <div class="mu-col-player">
+                <span class="mu-plat-ico ${v.provider === 'twitch' ? 'is-twitch' : 'is-youtube'}" title="${v.provider === 'twitch' ? 'Twitch VOD' : 'YouTube VOD'}">${v.provider === 'twitch' ? '📺' : '▶'}</span>
+                <div style="min-width:0; display:flex; align-items:center; gap:6px;">
+                  <span class="${v.creator ? creatorTextCls(v.creator) : ''}" style="font-size:0.82rem; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" ${v.creatorSlug ? `data-mu-open-hub="${esc(v.creatorSlug)}"` : ''}>${esc(v.playerName)}</span>
+                  ${v.tierImage ? `<img src="${esc(v.tierImage)}" style="width:18px; height:18px; object-fit:contain; flex-shrink:0;" title="${esc(v.tierEs)}${v.lp ? ` (${v.lp} LP)` : ''}" />` : ''}
+                </div>
+              </div>
+
+              <div class="dpm-kda-col">
+                <div class="dpm-kda-numbers mono">
+                  ${v.kills != null
+                    ? `${v.kills} / <span style="color:var(--neon-red);">${v.deaths ?? 0}</span> / ${v.assists ?? 0}`
+                    : esc(v.kda)}
+                </div>
+                <div style="display:flex; align-items:center; gap:6px; font-size:0.7rem;" class="mono">
+                  ${kRatio != null ? `<strong style="color:${kdaColor};">${kRatio} KDA</strong>` : ''}
+                  ${v.csPerMin ? `<span class="text-muted">${v.csPerMin} CS/m</span>` : ''}
+                </div>
+              </div>
+
+              <div class="dpm-loadout-col">
+                <div class="dpm-spells-runes">
+                  ${(v.spells || [])[0]?.icon ? `<img src="${esc(v.spells[0].icon)}" title="${esc(v.spells[0].name || '')}" />` : '<span></span>'}
+                  ${(v.spells || [])[1]?.icon ? `<img src="${esc(v.spells[1].icon)}" title="${esc(v.spells[1].name || '')}" />` : '<span></span>'}
+                  ${v.primaryKeystone?.icon ? `<img src="${esc(v.primaryKeystone.icon)}" title="${esc(v.primaryKeystone.name || '')}" />` : '<span></span>'}
+                  ${v.secondaryTree?.icon ? `<img src="${esc(v.secondaryTree.icon)}" title="${esc(v.secondaryTree.name || '')}" />` : '<span></span>'}
+                </div>
+                <div class="dpm-items-grid">
+                  ${itemsPadded.map((it, idx) => it
+                    ? `<div class="dpm-item-slot" style="${idx === 6 ? 'border-color:rgba(245,158,11,0.45);' : ''}"><img src="${esc(it.icon)}" title="${esc(it.name || '')}" onerror="this.style.opacity='0.2'" /></div>`
+                    : `<div class="dpm-item-slot"></div>`
+                  ).join('')}
+                </div>
+              </div>
+
+              <div class="dpm-score-col">
+                ${renderScoreRingSvg(v.carryScore ?? 72, v.rankBadge || '', ringTone, 48, v.scoreBreakdown)}
+                <button type="button" class="mu-expand-btn" data-mu-expand-vod="${esc(v.id)}" title="Ver build, timeline y scoreboard">
+                  <span class="dpm-expand-chevron">▼</span>
+                </button>
+              </div>
+            </div>
+            ${isExpanded ? renderMatchupExpandedDrawer(v) : ''}
+          </div>
+        `;
+      }).join(''))}
+    </div>
+  `;
+
+  // Event bindings
+  document.getElementById('muPickChampBtn')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    mu.pickerSide = mu.pickerSide === 'champ' ? null : 'champ';
+    mu.pickerQuery = '';
+    renderMatchupsTab();
+    document.getElementById('muPopSearchInput')?.focus();
+  });
+  document.getElementById('muPickVsBtn')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    mu.pickerSide = mu.pickerSide === 'vs' ? null : 'vs';
+    mu.pickerQuery = '';
+    renderMatchupsTab();
+    document.getElementById('muPopSearchInput')?.focus();
+  });
+  document.getElementById('muClosePopoverBtn')?.addEventListener('click', () => {
+    mu.pickerSide = null;
+    renderMatchupsTab();
+  });
+  document.getElementById('muPopSearchInput')?.addEventListener('input', (e) => {
+    mu.pickerQuery = e.target.value;
+    const grid = root.querySelector('.mu-pop-grid');
+    if (!grid) return;
+    const q = mu.pickerQuery.trim().toLowerCase();
+    const list = allChamps.filter(c => !q || c.name.toLowerCase().includes(q) || c.ddKey.toLowerCase().includes(q));
+    grid.innerHTML = `${mu.pickerSide === 'vs' ? `
+      <div class="mu-pop-item" data-mu-pick-name="">
+        <div style="width:34px; height:34px; border-radius:6px; background:#111827; display:flex; align-items:center; justify-content:center; font-weight:900; color:#94a3b8; border:1px solid rgba(255,255,255,0.14);">?</div>
+        <span>Todos</span>
+      </div>` : ''}${list.slice(0, 72).map(ch => `
+      <div class="mu-pop-item" data-mu-pick-name="${esc(ch.ddKey)}">
+        <img src="${esc(ch.icon)}" alt="${esc(ch.name)}" loading="lazy" />
+        <span>${esc(ch.name)}</span>
+      </div>`).join('')}`;
+    grid.querySelectorAll('[data-mu-pick-name]').forEach(el => {
+      el.addEventListener('click', () => {
+        const picked = el.dataset.muPickName || '';
+        if (mu.pickerSide === 'champ' && picked) mu.champion = picked;
+        else if (mu.pickerSide === 'vs') mu.vsChampion = picked;
+        mu.pickerSide = null;
+        loadMatchupVods(false);
+      });
+    });
+  });
+  root.querySelectorAll('[data-mu-pick-name]').forEach(el => {
+    el.addEventListener('click', () => {
+      const picked = el.dataset.muPickName || '';
+      if (mu.pickerSide === 'champ' && picked) mu.champion = picked;
+      else if (mu.pickerSide === 'vs') mu.vsChampion = picked;
+      mu.pickerSide = null;
+      loadMatchupVods(false);
+    });
+  });
+
+  document.getElementById('muSwapBtn')?.addEventListener('click', () => {
+    if (!mu.vsChampion) return;
+    const oldC = mu.champion;
+    mu.champion = mu.vsChampion;
+    mu.vsChampion = oldC;
+    loadMatchupVods(false);
+  });
+  document.getElementById('muClearVsBtn')?.addEventListener('click', () => {
+    mu.vsChampion = '';
+    loadMatchupVods(false);
+  });
+
+  root.querySelectorAll('[data-mu-role]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      mu.role = btn.dataset.muRole || 'ALL';
+      loadMatchupVods(false);
+    });
+  });
+  root.querySelectorAll('[data-mu-mode]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      mu.mode = btn.dataset.muMode || 'playing';
+      loadMatchupVods(false);
+    });
+  });
+  document.getElementById('muRegionSel')?.addEventListener('change', (e) => {
+    mu.region = e.target.value || 'ALL';
+    loadMatchupVods(false);
+  });
+  root.querySelectorAll('[data-mu-source]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      mu.source = btn.dataset.muSource || 'ALL';
+      const nextList = getFilteredMatchupVods();
+      if (!nextList.some(v => v.id === mu.selectedVodId)) {
+        mu.selectedVodId = nextList[0]?.id || null;
+        mu.seekSec = 0;
+        mu.autoplayOnSeek = false;
+      }
+      renderMatchupsTab();
+    });
+  });
+  document.getElementById('muRefreshBtn')?.addEventListener('click', () => loadMatchupVods(true));
+
+  root.querySelectorAll('[data-mu-quick-sec]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!activeVod) return;
+      mu.seekSec = Number(btn.dataset.muQuickSec || 0);
+      mu.autoplayOnSeek = true;
+      const frame = document.getElementById('muMainIframe');
+      if (frame) frame.src = buildMatchupEmbedUrl(activeVod, mu.seekSec, true);
+      root.querySelectorAll('[data-mu-quick-sec]').forEach(b => b.classList.toggle('active', b === btn));
+    });
+  });
+
+  root.querySelectorAll('[data-mu-expand-vod]').forEach(btn => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const id = btn.dataset.muExpandVod;
+      mu.expandedVodIds[id] = !mu.expandedVodIds[id];
+      renderMatchupsTab();
+    });
+  });
+
+  root.querySelectorAll('[data-mu-select-vod]').forEach(row => {
+    row.addEventListener('click', () => {
+      const id = row.dataset.muSelectVod;
+      mu.selectedVodId = id;
+      mu.seekSec = 0;
+      mu.autoplayOnSeek = true;
+      renderMatchupsTab();
+      const playerCard = root.querySelector('.mu-player-card');
+      playerCard?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  });
+
+  root.querySelectorAll('[data-mu-seek-vod]').forEach(btn => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      mu.selectedVodId = btn.dataset.muSeekVod;
+      mu.seekSec = Number(btn.dataset.muSec || 0);
+      mu.autoplayOnSeek = true;
+      renderMatchupsTab();
+      const playerCard = root.querySelector('.mu-player-card');
+      playerCard?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  });
+
+  root.querySelectorAll('[data-mu-open-hub]').forEach(el => {
+    el.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (el.dataset.muOpenHub) openCreatorHub(el.dataset.muOpenHub);
+    });
+  });
+
+  root.querySelectorAll('[data-mu-open-prof]').forEach(btn => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const rid = btn.dataset.muOpenProf;
+      const reg = btn.dataset.muReg || 'euw';
+      if (rid && rid.includes('#')) {
+        switchTab('kpis');
+        openSummonerProfile(rid, reg);
+      }
+    });
+  });
 }
 
 // ==================== TAB 5: GEMINI COACH CONSOLE ====================
@@ -3449,16 +3409,15 @@ function switchTab(tabId) {
   state.selectedTab = tabId;
   document.querySelectorAll('#mainTabs .tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tabId));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === `tab-${tabId}`));
-  if (tabId === 'builds' && state.staticData) {
-    const champ = state.staticData.championsMath[state.selectedMathChamp];
-    setTimeout(() => { drawAsThresholdChart(champ); drawScalingCurveChart(champ); }, 30);
-  } else if (tabId === 'overlays') {
+  if (tabId === 'overlays') {
     refreshOverlaysPreview();
   }
   if (tabId === 'kpis') {
     setTimeout(() => drawLpSparklineCanvas(), 30);
   } else if (tabId === 'kpi') {
     loadAndRenderKpiAnalysis();
+  } else if (tabId === 'matchups') {
+    ensureMatchupsLoaded();
   }
 }
 
@@ -3771,96 +3730,12 @@ function bindGlobalEvents() {
     openSummonerProfile(state.homeRiotId, state.homeRegion);
   });
 
-  // First back range
-  document.getElementById('fbGoldRange').addEventListener('input', e => {
-    state.fbGold = Number(e.target.value);
-    renderFirstBackCarts();
-  });
-
-  // GW Mode buttons
-  document.querySelectorAll('#gwModeBtns .route-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      state.gwMode = btn.dataset.gw;
-      document.querySelectorAll('#gwModeBtns .route-btn').forEach(b => b.classList.toggle('active', b === btn));
-      renderEhpBars(state.staticData.championsMath[state.selectedMathChamp]);
-    });
-  });
-
-  // AS Mode buttons
-  document.querySelectorAll('#asToggleBtns .route-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      state.asMode = btn.dataset.asm;
-      document.querySelectorAll('#asToggleBtns .route-btn').forEach(b => b.classList.toggle('active', b === btn));
-      drawAsThresholdChart(state.staticData.championsMath[state.selectedMathChamp]);
-    });
-  });
-
-  // Scaling metric buttons
-  document.querySelectorAll('#scalingMetricBtns .route-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      state.scalingMetric = btn.dataset.sm;
-      document.querySelectorAll('#scalingMetricBtns .route-btn').forEach(b => b.classList.toggle('active', b === btn));
-      drawScalingCurveChart(state.staticData.championsMath[state.selectedMathChamp]);
-    });
-  });
-
-  // 5v5 Optimizer events
-  document.getElementById('optMyChamp').addEventListener('change', () => render5v5MathematicalMatrix());
-  document.getElementById('champSearchInput').addEventListener('input', () => renderOptimizerTab());
-
-  document.querySelectorAll('[data-preset]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const p = btn.dataset.preset;
-      if (p === 'cc') {
-        state.enemyComp = [
-          { role: 'TOP', name: 'Ornn', ddKey: 'Ornn', id: 516 },
-          { role: 'JGL', name: 'Sejuani', ddKey: 'Sejuani', id: 113 },
-          { role: 'MID', name: 'Lissandra', ddKey: 'Lissandra', id: 127 },
-          { role: 'ADC', name: 'Ashe', ddKey: 'Ashe', id: 22 },
-          { role: 'SUP', name: 'Nautilus', ddKey: 'Nautilus', id: 111 }
-        ];
-      } else if (p === 'heal') {
-        state.enemyComp = [
-          { role: 'TOP', name: 'Aatrox', ddKey: 'Aatrox', id: 266 },
-          { role: 'JGL', name: 'Briar', ddKey: 'Briar', id: 233 },
-          { role: 'MID', name: 'Sylas', ddKey: 'Sylas', id: 517 },
-          { role: 'ADC', name: 'Samira', ddKey: 'Samira', id: 360 },
-          { role: 'SUP', name: 'Soraka', ddKey: 'Soraka', id: 16 }
-        ];
-      } else if (p === 'ap') {
-        state.enemyComp = [
-          { role: 'TOP', name: 'Gwen', ddKey: 'Gwen', id: 887 },
-          { role: 'JGL', name: 'Evelynn', ddKey: 'Evelynn', id: 28 },
-          { role: 'MID', name: 'Syndra', ddKey: 'Syndra', id: 134 },
-          { role: 'ADC', name: 'Kai\'Sa', ddKey: 'Kaisa', id: 145 },
-          { role: 'SUP', name: 'Karma', ddKey: 'Karma', id: 43 }
-        ];
-      }
-      renderOptimizerTab();
-    });
-  });
-
-  document.getElementById('askGeminiCompBtn').addEventListener('click', () => {
-    const myChamp = document.getElementById('optMyChamp').value;
-    const enemies = state.enemyComp.map(e => `${e.role}: ${e.name}`).join(', ');
-    switchTab('coach');
-    document.getElementById('coachProtocolSelect').value = 'build';
-    document.getElementById('coachChampSelect').value = myChamp;
-    toggleMatchupFields();
-    sendCoachQuery({
-      protocol: 'build',
-      champion: myChamp,
-      message: `Composición enemiga exacta: [${enemies}]. Dame la tabla comparativa óptima de orden de compra, botas T3, cuándo meter Cortacuras/Penetración y condición de entrada en 5v5.`
-    });
-  });
-
-  // Microgame champion switcher
-  document.querySelectorAll('#microChampBtns .route-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      state.microChamp = btn.dataset.mc;
-      document.querySelectorAll('#microChampBtns .route-btn').forEach(b => b.classList.toggle('active', b === btn));
-      renderPlaybookTab();
-    });
+  // Close Matchups champ picker popover when clicking outside
+  document.addEventListener('click', (e) => {
+    if (state.matchups?.pickerSide && !e.target.closest?.('.mu-vs-picker-wrap')) {
+      state.matchups.pickerSide = null;
+      renderMatchupsTab();
+    }
   });
 
   // CSV Audit button (legacy optional guard)

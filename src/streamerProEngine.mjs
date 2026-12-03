@@ -1554,6 +1554,65 @@ export async function fetchTwitchVodsForChannel(twitchLogin) {
   return job;
 }
 
+export async function searchTwitchVodCreators(query, limit = 8) {
+  const q = String(query || '').trim();
+  if (q.length < 2) return [];
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2200);
+  try {
+    const res = await fetch(TWITCH_GQL_URL, {
+      method: 'POST',
+      headers: {
+        'Client-Id': TWITCH_PUBLIC_CLIENT_ID,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        query: `query {
+          searchFor(userQuery: ${JSON.stringify(q)}, platform: "web") {
+            videos {
+              items {
+                id
+                title
+                lengthSeconds
+                createdAt
+                game { name }
+                owner { login displayName profileImageURL(width: 150) }
+              }
+            }
+          }
+        }`
+      }),
+      signal: controller.signal
+    });
+    if (!res.ok) return [];
+    const json = await res.json();
+    const items = json?.data?.searchFor?.videos?.items || [];
+    const seen = new Set();
+    const out = [];
+    for (const v of items) {
+      if (v?.game?.name && !/league of legends/i.test(v.game.name)) continue;
+      const login = String(v?.owner?.login || '').trim().toLowerCase();
+      if (!login || seen.has(login)) continue;
+      seen.add(login);
+      out.push({
+        login,
+        displayName: v?.owner?.displayName || login,
+        avatarUrl: v?.owner?.profileImageURL || '',
+        vodId: String(v.id || ''),
+        vodTitle: String(v.title || ''),
+        createdAt: v.createdAt || '',
+        lengthSeconds: Number(v.lengthSeconds || 0)
+      });
+      if (out.length >= limit) break;
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function searchDeepLolCreators(query, { fast = false } = {}) {
   const q = String(query || '').trim();
   if (q.length < 2) return [];

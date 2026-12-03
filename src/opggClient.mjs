@@ -62,19 +62,19 @@ const SLIM_MATCHES_FIELDS = [
 ];
 
 const TIER_ORDER = ['IRON', 'BRONZE', 'SILVER', 'GOLD', 'PLATINUM', 'EMERALD', 'DIAMOND', 'MASTER', 'GRANDMASTER', 'CHALLENGER'];
-const TIER_ES = {
+export const TIER_ES = {
   IRON: 'HIERRO', BRONZE: 'BRONCE', SILVER: 'PLATA', GOLD: 'ORO',
   PLATINUM: 'PLATINO', EMERALD: 'ESMERALDA', DIAMOND: 'DIAMANTE',
   MASTER: 'MASTER', GRANDMASTER: 'GRAN MAESTRO', CHALLENGER: 'CHALLENGER'
 };
-const TIER_COLORS = {
+export const TIER_COLORS = {
   IRON: '#71717a', BRONZE: '#b45309', SILVER: '#94a3b8', GOLD: '#f59e0b',
   PLATINUM: '#22d3ee', EMERALD: '#34d399', DIAMOND: '#60a5fa',
   MASTER: '#c084fc', GRANDMASTER: '#f87171', CHALLENGER: '#fbbf24'
 };
 const ROLE_SORT_INDEX = { TOP: 0, JGL: 1, MID: 2, ADC: 3, SUP: 4, FLEX: 5 };
 
-function medalUrl(tier) {
+export function medalUrl(tier) {
   const t = String(tier || 'emerald').toLowerCase();
   if (!TIER_ORDER.map(x => x.toLowerCase()).includes(t)) {
     return 'https://opgg-static.akamaized.net/images/medals_new/default_unranked.svg';
@@ -90,7 +90,7 @@ function divToIdx(div) {
   return 0;
 }
 
-function divToRoman(div) {
+export function divToRoman(div) {
   const n = Number(div);
   if (n === 1 || String(div).toUpperCase() === 'I') return 'I';
   if (n === 2 || String(div).toUpperCase() === 'II') return 'II';
@@ -1584,7 +1584,7 @@ const MULTIKILL_LABELS = {
   5: 'Penta Kill',
 };
 
-async function fetchOpggWebGamesPage(region, summonerInternalId, { limit = 20, endedAt = null, gameType = 'TOTAL' } = {}) {
+export async function fetchOpggWebGamesPage(region, summonerInternalId, { limit = 20, endedAt = null, gameType = 'TOTAL' } = {}) {
   if (!summonerInternalId) return null;
   const reg = String(region || 'euw').toLowerCase();
   const base = `https://lol-api-summoner.op.gg/api/${encodeURIComponent(reg)}/summoners/${encodeURIComponent(summonerInternalId)}/games`;
@@ -1668,7 +1668,7 @@ function buildOpggMatchScoreContext(rawParticipants, rawTeams, fallbackMode = 'M
   return { teamTotals, getScoreContextFor };
 }
 
-function normalizeOpggWebFullGame(g, targetRiotId, targetPuuid, catalog, mayhemItemsById = {}) {
+export function normalizeOpggWebFullGame(g, targetRiotId, targetPuuid, catalog, mayhemItemsById = {}) {
   if (!g || g.is_remake) return null;
   const durSec = Number(g.game_length_second || 0);
   if (isExcludedCustomOrPracticeMatch({

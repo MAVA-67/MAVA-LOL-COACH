@@ -25,6 +25,7 @@ import {
   getLatestLobbyScout
 } from './src/loadingScoutEngine.mjs';
 import { computeKpiConstellation } from './src/profileKpiEngine.mjs';
+import { getMatchupVods } from './src/matchupVodsEngine.mjs';
 
 const overlayStateTracker = {
   lastGameTimeSec: 0,
@@ -336,6 +337,19 @@ const server = http.createServer(async (req, res) => {
       const position = url.searchParams.get('position') || 'mid';
       const meta = await getChampionMeta(champion, position);
       return sendJson(res, 200, meta);
+    }
+
+    // API: High-Elo Matchups VOD Explorer (Twitch + YouTube)
+    if (req.method === 'GET' && pathname === '/api/matchup-vods') {
+      const champion = url.searchParams.get('champion') || 'Yasuo';
+      const vsChampion = url.searchParams.get('vs') || '';
+      const mode = url.searchParams.get('mode') || 'playing';
+      const role = url.searchParams.get('role') || 'ALL';
+      const region = url.searchParams.get('region') || 'ALL';
+      const source = url.searchParams.get('source') || 'ALL';
+      const refresh = url.searchParams.get('refresh') === '1';
+      const result = await getMatchupVods({ champion, vsChampion, mode, role, region, source, forceRefresh: refresh });
+      return sendJson(res, 200, result);
     }
 
     // API: Gemini Config Get/Set
