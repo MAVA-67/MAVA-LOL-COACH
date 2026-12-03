@@ -1,6 +1,28 @@
 const root = document.getElementById('ovRoot');
 
 let isDragging = false;
+let lastRenderedHtml = '';
+let lastRenderedEditMode = false;
+let hasActiveCdTimers = false;
+
+function clearOverlayDom() {
+  hasActiveCdTimers = false;
+  if (lastRenderedHtml !== '') {
+    lastRenderedHtml = '';
+    lastRenderedEditMode = false;
+    root.innerHTML = '';
+  }
+}
+
+function commitOverlayHtml(nextHtml, editMode) {
+  const em = Boolean(editMode);
+  if (nextHtml === lastRenderedHtml && em === lastRenderedEditMode) return false;
+  lastRenderedHtml = nextHtml;
+  lastRenderedEditMode = em;
+  hasActiveCdTimers = /data-cd-exp="[1-9]/.test(nextHtml);
+  root.innerHTML = nextHtml;
+  return true;
+}
 
 function esc(s) {
   return String(s ?? '')
@@ -139,13 +161,13 @@ function renderLoadingPlayerCard(p, colIdx, colStep, isEnemy) {
 function renderOverlay(payload) {
   if (isDragging) return;
   if (!payload || !payload.state || !payload.config) {
-    root.innerHTML = '';
+    clearOverlayDom();
     return;
   }
 
   const { state, config, tabHeld, editMode } = payload;
   if (!config.enabled || (!state.inGame && !state.isLoadingScreen && !state.isPreview && !editMode)) {
-    root.innerHTML = '';
+    clearOverlayDom();
     return;
   }
 
@@ -208,7 +230,7 @@ function renderOverlay(payload) {
       }
     }
 
-    root.innerHTML = parts.join('');
+    if (!commitOverlayHtml(parts.join(''), editMode)) return;
     if (editMode) {
       document.getElementById('ovSaveLockBtn')?.addEventListener('click', () => {
         window.mavaOverlay?.exitEditMode();
@@ -559,7 +581,7 @@ function renderOverlay(payload) {
     `);
   }
 
-  root.innerHTML = parts.join('');
+  if (!commitOverlayHtml(parts.join(''), editMode)) return;
 
   if (editMode) {
     document.getElementById('ovSaveLockBtn')?.addEventListener('click', () => {
@@ -679,12 +701,15 @@ document.addEventListener('mousemove', ev => {
 
 // Smooth 250ms client-side ticking for countdown displays without disturbing clicks
 setInterval(() => {
+  if (!hasActiveCdTimers) return;
   const now = Date.now();
+  let stillActive = 0;
   root.querySelectorAll('[data-cd-exp]').forEach(span => {
     const exp = Number(span.dataset.cdExp || 0);
     if (!exp) return;
     const rem = Math.max(0, Math.ceil((exp - now) / 1000));
     if (rem > 0) {
+      stillActive++;
       span.textContent = fmtCd(rem);
     } else {
       span.dataset.cdExp = '0';
@@ -693,6 +718,7 @@ setInterval(() => {
       if (parentCard) parentCard.classList.remove('on-cd', 'is-down');
     }
   });
+  if (stillActive === 0) hasActiveCdTimers = false;
 }, 250);
 
 if (window.mavaOverlay) {

@@ -3926,7 +3926,8 @@ async function pollLiveLolClient() {
   try {
     const riotId = document.getElementById('riotIdInput')?.value.trim() || 'MAVA#NKP';
     const region = document.getElementById('regionSelect')?.value || 'euw';
-    const data = await fetch(`/api/live/state?riotId=${encodeURIComponent(riotId)}&region=${encodeURIComponent(region)}`).then(r => r.json());
+    const liteParam = (document.hidden || (state.liveDraft?.prevLolPhase === 'InProgress' && state.activeTab !== 'live')) ? '&inGameLite=1' : '';
+    const data = await fetch(`/api/live/state?riotId=${encodeURIComponent(riotId)}&region=${encodeURIComponent(region)}${liteParam}`).then(r => r.json());
     if (!data?.client) return;
 
     state.liveDraft.lcuClient = data.client;

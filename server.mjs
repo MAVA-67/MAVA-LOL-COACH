@@ -7,7 +7,7 @@ import { getSummonerBundle, getMatchDetail, getChampionMeta, getDDragonCatalog, 
 import { resolveProStreamerProfileBySlug, lookupStreamerByRiotId, toCompactBadge } from './src/streamerProEngine.mjs';
 import { ITEMS_DB, CHAMPIONS_MATH, TACTICAL_PLAYBOOK, ENEMY_ARCHETYPES } from './src/lolMathData.mjs';
 import { getCoachConfig, setCoachConfig, askGeminiCoach } from './src/geminiCoach.mjs';
-import { getLiveClientSnapshot, getOverlayLiveContext, readLolHudConfig, importBuildToLolClient, importRunesToLolClient, applySummonerSpellsInChampSelect, performChampSelectActionInLolClient } from './src/lcuBridge.mjs';
+import { getLiveClientSnapshot, getOverlayLiveContext, getLcuPhaseFast, readLolHudConfig, importBuildToLolClient, importRunesToLolClient, applySummonerSpellsInChampSelect, performChampSelectActionInLolClient } from './src/lcuBridge.mjs';
 import { getChampionRoleRates } from './src/rolePredictor.mjs';
 import { evaluateLiveDraft } from './src/liveDraftEngine.mjs';
 import { computeDiamondCsBenchmark, computeSkillLevelUpPlan, computeTabGoldDiff, computeJungleWardAdvisor, computeAdaptiveInGameBuild, computeLiveCooldownBoard, buildSimulatedInGamePreviewData } from './src/overlayEngine.mjs';
@@ -45,9 +45,15 @@ const overlayStateTracker = {
   },
   mayhemOcr: {
     phrases: [],
+    phrasesKey: '',
     updatedAt: 0,
     emptyStreak: 0
   },
+  mayhemMatchCache: {
+    key: '',
+    cards: []
+  },
+  scoutTriggeredAt: 0,
   mayhemAutoDetectedByOcr: false,
   preview: {
     active: false,
@@ -393,11 +399,23 @@ const server = http.createServer(async (req, res) => {
 
     // API: Real-Time League Client (LCU + Port 2999 Live Game) Poll
     if (req.method === 'GET' && pathname === '/api/live/state') {
+      if (url.searchParams.get('phaseOnly') === '1') {
+        const phase = await getLcuPhaseFast();
+        return sendJson(res, 200, { client: { lcuConnected: phase !== 'Offline', phase }, evaluation: null });
+      }
       const [catalog, roleRates] = await Promise.all([
         getDDragonCatalog(),
         getChampionRoleRates()
       ]);
       const snapshot = await getLiveClientSnapshot(catalog, roleRates);
+      if (url.searchParams.get('inGameLite') === '1' && snapshot.phase !== 'ChampSelect') {
+        if (snapshot.inGame) {
+          delete snapshot.inGame.rawActivePlayer;
+          delete snapshot.inGame.rawAllPlayers;
+          delete snapshot.inGame.rawEvents;
+        }
+        return sendJson(res, 200, { client: snapshot, evaluation: null });
+      }
       let summonerBundle = null;
       try {
         const riotId = url.searchParams.get('riotId') || 'MAVA#NKP';
@@ -576,11 +594,25 @@ const server = http.createServer(async (req, res) => {
           overlayStateTracker.lastJunglerSeenAtSec = null;
           overlayStateTracker.cooldownState = { activeTimers: {}, runePrefs: {} };
           overlayStateTracker.mayhemAutoDetectedByOcr = false;
+          overlayStateTracker.mayhemOcr = { phrases: [], phrasesKey: '', updatedAt: 0, emptyStreak: 0 };
+          overlayStateTracker.mayhemMatchCache = { key: '', cards: [] };
+          overlayStateTracker.scoutTriggeredAt = 0;
         }
         overlayStateTracker.lastGameTimeSec = gameTimeSec;
 
         const freshOcr = (Date.now() - overlayStateTracker.mayhemOcr.updatedAt) < 7500;
         const champLookup = String(me.rawChampionName || '').split('_').pop() || me.championName || 'Yasuo';
+        const matchMayhemCached = (guide, staticCat) => {
+          if (!freshOcr || !overlayStateTracker.mayhemOcr.phrases.length) return [];
+          const cacheKey = `${champLookup}|${overlayStateTracker.mayhemOcr.updatedAt}|${overlayStateTracker.mayhemOcr.phrasesKey || ''}`;
+          if (cacheKey && overlayStateTracker.mayhemMatchCache.key === cacheKey) {
+            return overlayStateTracker.mayhemMatchCache.cards;
+          }
+          const matched = matchMayhemAugmentCards(overlayStateTracker.mayhemOcr.phrases, guide, staticCat);
+          overlayStateTracker.mayhemMatchCache = { key: cacheKey, cards: matched };
+          return matched;
+        };
+
         let preGuide = null;
         let preStaticCat = null;
         let preMatchedCards = [];
@@ -590,7 +622,7 @@ const server = http.createServer(async (req, res) => {
               getMayhemChampionGuide(champLookup, catalog),
               getMayhemStaticCatalog().catch(() => null)
             ]);
-            preMatchedCards = matchMayhemAugmentCards(overlayStateTracker.mayhemOcr.phrases, preGuide, preStaticCat);
+            preMatchedCards = matchMayhemCached(preGuide, preStaticCat);
             if (preMatchedCards.length >= 2 || (preMatchedCards.length === 1 && preMatchedCards[0].confidence >= 0.88)) {
               overlayStateTracker.mayhemAutoDetectedByOcr = true;
             }
@@ -620,17 +652,21 @@ const server = http.createServer(async (req, res) => {
         }
         const effectiveLeague = resolveEffectiveCsLeague(reqTargetLeague);
 
-        // Keep 10-player lobby scout warmed in background for the companion UI (hidden on HUD once spawned)
+        // Keep 10-player lobby scout warmed in background (throttled while in-game once resolved)
         if (ctx.allies.length || ctx.enemies.length) {
-          triggerOrGetLobbyScout({
-            allies: ctx.allies,
-            enemies: ctx.enemies,
-            myTeamSide: ctx.myTeamSide || 'BLUE',
-            region: ctx.region || 'euw',
-            gameMode,
-            queueId: ctx.queueId || 0,
-            ddragonCatalog: catalog
-          });
+          const curScout = getLatestLobbyScout();
+          if (!curScout?.done && (Date.now() - overlayStateTracker.scoutTriggeredAt) > 3500) {
+            overlayStateTracker.scoutTriggeredAt = Date.now();
+            triggerOrGetLobbyScout({
+              allies: ctx.allies,
+              enemies: ctx.enemies,
+              myTeamSide: ctx.myTeamSide || 'BLUE',
+              region: ctx.region || 'euw',
+              gameMode,
+              queueId: ctx.queueId || 0,
+              ddragonCatalog: catalog
+            });
+          }
         }
 
         let ward = { active: false, urgent: false };
@@ -682,9 +718,8 @@ const server = http.createServer(async (req, res) => {
         let mayhem = null;
         if (isMayhemMode) {
           const guide = preGuide || await getMayhemChampionGuide(champLookup, catalog);
-          const staticCat = preStaticCat || await getMayhemStaticCatalog().catch(() => null);
           const matchedCards = freshOcr
-            ? (preMatchedCards.length ? preMatchedCards : matchMayhemAugmentCards(overlayStateTracker.mayhemOcr.phrases, guide, staticCat))
+            ? (preMatchedCards.length ? preMatchedCards : matchMayhemCached(guide, preStaticCat))
             : [];
           const offeredCards = (matchedCards.length >= 2 || (matchedCards.length === 1 && (matchedCards[0].confidence >= 0.88 || isDead || gameTimeSec < 210)))
             ? matchedCards
@@ -704,17 +739,19 @@ const server = http.createServer(async (req, res) => {
           getChampionUltCdsCatalog(),
           warmChampionRunesMeta(allPlayers, 900).catch(() => getCachedChampionRunesMetaMap())
         ]);
-        const adaptiveBuild = computeAdaptiveInGameBuild({
-          championName: me.championName || 'Yasuo',
-          level: Number(ap.level || me.level || 1),
-          currentGold: Number(ap.currentGold || 0),
-          myItems: me.items || [],
-          allPlayers,
-          activePlayer: ap,
-          itemCatalog: catalog.items,
-          ddragonVersion: catalog.version,
-          draftBuildContext: getDraftBuildContext(me.championName || 'Yasuo')
-        });
+        const adaptiveBuild = isMayhemMode
+          ? null
+          : computeAdaptiveInGameBuild({
+              championName: me.championName || 'Yasuo',
+              level: Number(ap.level || me.level || 1),
+              currentGold: Number(ap.currentGold || 0),
+              myItems: me.items || [],
+              allPlayers,
+              activePlayer: ap,
+              itemCatalog: catalog.items,
+              ddragonVersion: catalog.version,
+              draftBuildContext: getDraftBuildContext(me.championName || 'Yasuo')
+            });
         const cooldownBoard = computeLiveCooldownBoard({
           allPlayers,
           activePlayer: ap,
@@ -949,13 +986,16 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/mayhem/ocr') {
       const body = await readJsonBody(req);
       if (body?.clear) {
-        overlayStateTracker.mayhemOcr = { phrases: [], updatedAt: Date.now(), emptyStreak: 0 };
+        overlayStateTracker.mayhemOcr = { phrases: [], phrasesKey: '', updatedAt: Date.now(), emptyStreak: 0 };
+        overlayStateTracker.mayhemMatchCache = { key: '', cards: [] };
         return sendJson(res, 200, { ok: true, count: 0 });
       }
       const phrases = Array.isArray(body?.phrases) ? body.phrases : [];
       if (phrases.length > 0) {
+        const phrasesKey = phrases.map(p => `${p?.text || ''}@${Math.round(Number(p?.fx ?? 0.5) * 100)}`).join('|');
         overlayStateTracker.mayhemOcr = {
           phrases,
+          phrasesKey,
           updatedAt: Date.now(),
           emptyStreak: 0
         };
@@ -963,7 +1003,8 @@ const server = http.createServer(async (req, res) => {
         const cur = overlayStateTracker.mayhemOcr;
         const streak = Number(cur.emptyStreak || 0) + 1;
         if (streak >= 2 || (Date.now() - Number(cur.updatedAt || 0)) > 1600) {
-          overlayStateTracker.mayhemOcr = { phrases: [], updatedAt: Date.now(), emptyStreak: streak };
+          overlayStateTracker.mayhemOcr = { phrases: [], phrasesKey: '', updatedAt: Date.now(), emptyStreak: streak };
+          overlayStateTracker.mayhemMatchCache = { key: '', cards: [] };
         } else {
           cur.emptyStreak = streak;
         }

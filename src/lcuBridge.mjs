@@ -37,9 +37,14 @@ export function findLolDirectory() {
   return null;
 }
 
-// Read live League of Legends HUD scale, scoreboard mirror, and resolution from Config/
+// Read live League of Legends HUD scale, scoreboard mirror, and resolution from Config/ (cached by mtime + 4s TTL)
+let _hudCfgCache = { ts: 0, cfgMtime: -1, psMtime: -1, out: null };
 export function readLolHudConfig() {
   const lolDir = findLolDirectory();
+  const now = Date.now();
+  if (_hudCfgCache.out && (now - _hudCfgCache.ts) < 4000) {
+    return _hudCfgCache.out;
+  }
   const out = {
     globalScale: 0.5,
     mirroredScoreboard: false,
@@ -47,17 +52,25 @@ export function readLolHudConfig() {
     height: 1080,
     windowMode: 2
   };
-  if (!lolDir) return out;
+  if (!lolDir) {
+    _hudCfgCache = { ts: now, cfgMtime: -1, psMtime: -1, out };
+    return out;
+  }
 
   let cfgMtime = 0;
   let psMtime = 0;
   const cfgPath = path.join(lolDir, 'Config', 'game.cfg');
   const psPath = path.join(lolDir, 'Config', 'PersistedSettings.json');
+  try { cfgMtime = fs.existsSync(cfgPath) ? fs.statSync(cfgPath).mtimeMs : 0; } catch { cfgMtime = 0; }
+  try { psMtime = fs.existsSync(psPath) ? fs.statSync(psPath).mtimeMs : 0; } catch { psMtime = 0; }
+  if (_hudCfgCache.out && _hudCfgCache.cfgMtime === cfgMtime && _hudCfgCache.psMtime === psMtime) {
+    _hudCfgCache.ts = now;
+    return _hudCfgCache.out;
+  }
 
   const applyGameCfg = () => {
     try {
-      if (!fs.existsSync(cfgPath)) return;
-      cfgMtime = fs.statSync(cfgPath).mtimeMs;
+      if (!cfgMtime) return;
       const txt = fs.readFileSync(cfgPath, 'utf8');
       const mScale = txt.match(/^\s*GlobalScale\s*=\s*([0-9.]+)/m);
       const mW = txt.match(/^\s*Width\s*=\s*(\d+)/m);
@@ -72,8 +85,7 @@ export function readLolHudConfig() {
 
   const applyPersisted = () => {
     try {
-      if (!fs.existsSync(psPath)) return;
-      psMtime = fs.statSync(psPath).mtimeMs;
+      if (!psMtime) return;
       const json = JSON.parse(fs.readFileSync(psPath, 'utf8'));
       for (const fileSec of (json?.files || [])) {
         for (const sec of (fileSec?.sections || [])) {
@@ -99,19 +111,32 @@ export function readLolHudConfig() {
     applyGameCfg();
   }
 
+  _hudCfgCache = { ts: now, cfgMtime, psMtime, out };
   return out;
 }
 
+let _lockfileCache = { ts: 0, value: null };
 export function readLockfile() {
+  const now = Date.now();
+  if (now - _lockfileCache.ts < 2500) return _lockfileCache.value;
   const lolDir = findLolDirectory();
-  if (!lolDir) return null;
+  if (!lolDir) {
+    _lockfileCache = { ts: now, value: null };
+    return null;
+  }
   const lockPath = path.join(lolDir, 'lockfile');
   try {
-    if (!fs.existsSync(lockPath)) return null;
+    if (!fs.existsSync(lockPath)) {
+      _lockfileCache = { ts: now, value: null };
+      return null;
+    }
     const raw = fs.readFileSync(lockPath, 'utf8').trim();
     const [processName, pid, port, password, protocol] = raw.split(':');
-    if (!port || !password) return null;
-    return {
+    if (!port || !password) {
+      _lockfileCache = { ts: now, value: null };
+      return null;
+    }
+    const lock = {
       lolDir,
       processName,
       pid: Number(pid),
@@ -119,8 +144,22 @@ export function readLockfile() {
       password,
       protocol: protocol || 'https'
     };
+    _lockfileCache = { ts: now, value: lock };
+    return lock;
   } catch {
+    _lockfileCache = { ts: now, value: null };
     return null;
+  }
+}
+
+export async function getLcuPhaseFast() {
+  const lock = readLockfile();
+  if (!lock) return 'Offline';
+  try {
+    const phase = await lcuRequest(lock, 'GET', '/lol-gameflow/v1/gameflow-phase', null, 550);
+    return phase || 'None';
+  } catch {
+    return 'Offline';
   }
 }
 
@@ -318,18 +357,13 @@ async function resolveLcuPlayerExtras(lock, puuid, summonerId, championId) {
   return { riotId, masteryPoints, masteryLevel };
 }
 
-export async function getOverlayLiveContext(catalog) {
-  const lock = readLockfile();
-  const [liveData, phase, currentSummoner] = await Promise.all([
-    fetchLiveInGameData(750),
-    lock ? lcuRequest(lock, 'GET', '/lol-gameflow/v1/gameflow-phase', null, 800).catch(() => 'None') : Promise.resolve('Offline'),
-    lock ? lcuRequest(lock, 'GET', '/lol-summoner/v1/current-summoner', null, 800).catch(() => null) : Promise.resolve(null)
-  ]);
+let _overlayInGameMetaCache = null;
 
+export async function getOverlayLiveContext(catalog) {
+  const liveData = await fetchLiveInGameData(750);
   const events = Array.isArray(liveData?.events?.Events) ? liveData.events.Events : [];
   const hasGameStartEvent = events.some(e => e?.EventName === 'GameStart');
   const gameTimeSec = Number(liveData?.gameData?.gameTime || 0);
-  const lcuInMatchPhase = ['GameStart', 'InProgress', 'Reconnect'].includes(phase);
 
   const isMatchStarted = Boolean(
     liveData &&
@@ -338,11 +372,45 @@ export async function getOverlayLiveContext(catalog) {
     hasGameStartEvent &&
     gameTimeSec >= 1.5
   );
+
+  // Fast path during an active match: skip LCU TLS + 10-player mastery polls for 12s per refresh window
+  if (isMatchStarted && _overlayInGameMetaCache) {
+    const matchKey = `${liveData.gameData?.gameMode || ''}|${liveData.gameData?.mapNumber || 0}|${liveData.activePlayer?.riotId || liveData.activePlayer?.summonerName || ''}|${liveData.allPlayers.length}`;
+    const c = _overlayInGameMetaCache;
+    if (c.matchKey === matchKey && gameTimeSec >= c.lastGameTimeSec - 10 && (Date.now() - c.ts) < 12_000) {
+      c.lastGameTimeSec = gameTimeSec;
+      return {
+        isLoadingScreen: false,
+        isMatchStarted: true,
+        phase: c.phase,
+        liveData,
+        gameMode: c.gameMode,
+        queueId: c.queueId,
+        isMayhem: c.isMayhem,
+        isAram: c.isAram,
+        region: c.region,
+        myTeamSide: c.myTeamSide,
+        allies: c.allies,
+        enemies: c.enemies,
+        blueTeam: c.blueTeam,
+        redTeam: c.redTeam
+      };
+    }
+  }
+
+  const lock = readLockfile();
+  const [phase, currentSummoner] = await Promise.all([
+    lock ? lcuRequest(lock, 'GET', '/lol-gameflow/v1/gameflow-phase', null, 800).catch(() => 'None') : Promise.resolve('Offline'),
+    lock ? lcuRequest(lock, 'GET', '/lol-summoner/v1/current-summoner', null, 800).catch(() => null) : Promise.resolve(null)
+  ]);
+
+  const lcuInMatchPhase = ['GameStart', 'InProgress', 'Reconnect'].includes(phase);
   const isLoadingScreen = !isMatchStarted && Boolean(
     lcuInMatchPhase || (liveData && Array.isArray(liveData.allPlayers) && liveData.allPlayers.length > 0)
   );
 
   if (!isLoadingScreen && !isMatchStarted) {
+    _overlayInGameMetaCache = null;
     return {
       isLoadingScreen: false,
       isMatchStarted: false,
@@ -505,6 +573,28 @@ export async function getOverlayLiveContext(catalog) {
 
   const alliesSorted = sortTeam(allies);
   const enemiesSorted = sortTeam(enemies);
+  const blueTeam = myTeamSide === 'BLUE' ? alliesSorted : enemiesSorted;
+  const redTeam = myTeamSide === 'RED' ? alliesSorted : enemiesSorted;
+
+  if (isMatchStarted && liveData?.allPlayers?.length) {
+    const matchKey = `${liveData.gameData?.gameMode || ''}|${liveData.gameData?.mapNumber || 0}|${liveData.activePlayer?.riotId || liveData.activePlayer?.summonerName || ''}|${liveData.allPlayers.length}`;
+    _overlayInGameMetaCache = {
+      ts: Date.now(),
+      lastGameTimeSec: gameTimeSec,
+      matchKey,
+      phase,
+      gameMode,
+      queueId,
+      isMayhem,
+      isAram,
+      region,
+      myTeamSide,
+      allies: alliesSorted,
+      enemies: enemiesSorted,
+      blueTeam,
+      redTeam
+    };
+  }
 
   return {
     isLoadingScreen,
@@ -519,8 +609,8 @@ export async function getOverlayLiveContext(catalog) {
     myTeamSide,
     allies: alliesSorted,
     enemies: enemiesSorted,
-    blueTeam: myTeamSide === 'BLUE' ? alliesSorted : enemiesSorted,
-    redTeam: myTeamSide === 'RED' ? alliesSorted : enemiesSorted
+    blueTeam,
+    redTeam
   };
 }
 

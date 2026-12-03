@@ -137,6 +137,7 @@ export async function getMayhemStaticCatalog() {
 
   const augmentsById = new Map();
   const augmentsList = [];
+  const byCompact = new Map();
   const seenIds = new Set();
   const pushAugEntry = (id, esObj, enObj) => {
     if (!id || seenIds.has(id)) return;
@@ -161,6 +162,8 @@ export async function getMayhemStaticCatalog() {
     };
     augmentsById.set(id, entry);
     augmentsList.push(entry);
+    if (nEn.compact && !byCompact.has(nEn.compact)) byCompact.set(nEn.compact, { aug: entry, matchedLang: 'en' });
+    if (nEs.compact && !byCompact.has(nEs.compact)) byCompact.set(nEs.compact, { aug: entry, matchedLang: 'es' });
   };
 
   for (const a of Array.isArray(augEsRaw) ? augEsRaw : []) {
@@ -185,7 +188,7 @@ export async function getMayhemStaticCatalog() {
     });
   }
 
-  const built = { augmentsById, augmentsList, itemsById };
+  const built = { augmentsById, augmentsList, byCompact, itemsById };
   memCache.set('static_catalog_built', { ts: Date.now(), data: built });
   return built;
 }
@@ -670,6 +673,11 @@ export async function getMayhemChampionGuide(champInput, ddragonCatalog) {
     const builds = pickDistinctTop3Builds(rawDetails, champ, champWinRate, staticCatalog, ddragonCatalog);
 
     const augById = new Map(augments.map(a => [a.id, a]));
+    const augByCompact = new Map();
+    for (const a of augments) {
+      if (a.normCompactEn && !augByCompact.has(a.normCompactEn)) augByCompact.set(a.normCompactEn, { aug: a, matchedLang: 'en' });
+      if (a.normCompactEs && !augByCompact.has(a.normCompactEs)) augByCompact.set(a.normCompactEs, { aug: a, matchedLang: 'es' });
+    }
     const combos = (rawDetails?.augmentCombinations || []).slice(0, 8).map(c => ({
       rank: Number(c.rank || 0),
       winRatePct: Number((Number(c.winRate || 0) * 100).toFixed(1)),
@@ -695,6 +703,8 @@ export async function getMayhemChampionGuide(champInput, ddragonCatalog) {
         games: Number(champStats.sampleCount || row?.sampleCount || 0)
       },
       augments,
+      augById,
+      augByCompact,
       combos,
       builds,
       combinedItemSet: buildMayhemCombinedItemSet(champ, builds)
@@ -708,21 +718,26 @@ export async function getMayhemChampionGuide(champInput, ddragonCatalog) {
   }
 }
 
+let _levDp = new Int32Array(256);
+
 function levenshtein(a, b) {
   if (a === b) return 0;
   const m = a.length;
   const n = b.length;
   if (!m) return n;
   if (!n) return m;
-  const dp = Array.from({ length: n + 1 }, (_, j) => j);
+  if (n + 1 > _levDp.length) _levDp = new Int32Array(n + 32);
+  const dp = _levDp;
+  for (let j = 0; j <= n; j++) dp[j] = j;
   for (let i = 1; i <= m; i++) {
     let prev = dp[0];
     dp[0] = i;
+    const ca = a.charCodeAt(i - 1);
     for (let j = 1; j <= n; j++) {
       const tmp = dp[j];
-      dp[j] = a[i - 1] === b[j - 1]
+      dp[j] = ca === b.charCodeAt(j - 1)
         ? prev
-        : 1 + Math.min(prev, dp[j], dp[j - 1]);
+        : 1 + (prev < dp[j] ? (prev < dp[j - 1] ? prev : dp[j - 1]) : (dp[j] < dp[j - 1] ? dp[j] : dp[j - 1]));
       prev = tmp;
     }
   }
@@ -850,7 +865,9 @@ export function matchMayhemAugmentCards(phrases = [], guide, staticCatalog = nul
     }
   }
 
-  const guideById = new Map(guideAugs.map(a => [a.id, a]));
+  const guideById = guide?.augById instanceof Map ? guide.augById : new Map(guideAugs.map(a => [a.id, a]));
+  const guideByCompact = guide?.augByCompact instanceof Map ? guide.augByCompact : null;
+  const staticByCompact = staticCatalog?.byCompact instanceof Map ? staticCatalog.byCompact : null;
   const extraStaticAugs = staticAugs.filter(a => !guideById.has(a.id));
   const champTags = guide?.champion?.tags || [];
 
@@ -861,23 +878,41 @@ export function matchMayhemAugmentCards(phrases = [], guide, staticCatalog = nul
     let bestConf = 0;
     let bestLang = 'es';
 
-    for (const aug of guideAugs) {
-      const m = scoreAugmentMatch(cand.compact, aug);
-      if (m.score >= minConf && m.score > bestConf) {
-        bestConf = m.score;
-        bestAug = aug;
-        bestLang = m.matchedLang;
+    // O(1) exact compact lookup before running fuzzy Levenshtein scans
+    const exactGuide = guideByCompact?.get(cand.compact);
+    if (exactGuide) {
+      bestAug = exactGuide.aug;
+      bestConf = 1.0;
+      bestLang = exactGuide.matchedLang;
+    } else if (staticByCompact) {
+      const exactStatic = staticByCompact.get(cand.compact);
+      if (exactStatic) {
+        const mapped = guideById.get(exactStatic.aug.id);
+        bestAug = mapped || gradeFallbackStaticAugment(exactStatic.aug, champTags);
+        bestConf = 1.0;
+        bestLang = exactStatic.matchedLang;
       }
     }
 
-    // Check remaining CDragon EN/ES catalog (covers all ~600 Cherry/Mayhem augments even if absent from champion subset)
-    if (bestConf < 0.94 && extraStaticAugs.length) {
-      for (const sAug of extraStaticAugs) {
-        const m = scoreAugmentMatch(cand.compact, sAug);
-        if (m.score >= Math.max(minConf, 0.82) && m.score > bestConf) {
+    if (bestConf < 1.0) {
+      for (const aug of guideAugs) {
+        const m = scoreAugmentMatch(cand.compact, aug);
+        if (m.score >= minConf && m.score > bestConf) {
           bestConf = m.score;
-          bestAug = gradeFallbackStaticAugment(sAug, champTags);
+          bestAug = aug;
           bestLang = m.matchedLang;
+        }
+      }
+
+      // Check remaining CDragon EN/ES catalog (covers all ~600 Cherry/Mayhem augments even if absent from champion subset)
+      if (bestConf < 0.94 && extraStaticAugs.length) {
+        for (const sAug of extraStaticAugs) {
+          const m = scoreAugmentMatch(cand.compact, sAug);
+          if (m.score >= Math.max(minConf, 0.82) && m.score > bestConf) {
+            bestConf = m.score;
+            bestAug = gradeFallbackStaticAugment(sAug, champTags);
+            bestLang = m.matchedLang;
+          }
         }
       }
     }

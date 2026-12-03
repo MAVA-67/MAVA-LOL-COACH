@@ -335,13 +335,61 @@ function setOverlayEditMode(enable) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('overlay:edit-mode-changed', overlayEditMode);
   }
-  pushOverlayState();
+  pushOverlayState(true);
   rebuildTrayMenu();
   return overlayEditMode;
 }
 
-function pushOverlayState() {
+let lastAppliedOverlayBounds = null;
+let lastOverlayPushSig = '';
+
+function sameRectBounds(a, b) {
+  return Boolean(a && b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height);
+}
+
+function buildOverlaySig(st, cfg, tabActive, editMode) {
+  if (!st || !cfg?.enabled) return 'off';
+  const cards = (st.mayhem?.offeredCards || []).map(c => `${c.id}:${c.tier}:${Math.round((c.fx || 0) * 100)}`).join(',');
+  const buildsKey = (tabActive || editMode) ? (st.mayhem?.builds || []).map(b => `${b.archetypeKey}:${b.winRatePct}`).join(',') : '';
+  const cdAllys = (cfg.showAllyUlts !== false ? (st.cooldownBoard?.allyTeammateUlts || []) : [])
+    .map(u => `${u.ult?.timerKey}:${u.ult?.active ? u.ult.expiresAtMs : (u.ult?.unlocked ? u.ult.cdSec : -1)}`)
+    .join(',');
+  const cdEnemies = (tabActive || editMode) && cfg.showEnemyCooldownsTab !== false
+    ? (st.cooldownBoard?.enemies || [])
+        .map(e => `${e.championName}:${e.level}:${e.spellD?.expiresAtMs || 0}:${e.spellF?.expiresAtMs || 0}:${e.ult?.expiresAtMs || 0}:${(e.autoRuneTags || []).length}`)
+        .join(',')
+    : '';
+  const csKey = !st.mayhem?.activeMode && cfg.showCsBenchmark !== false && st.csBenchmark
+    ? `${st.csBenchmark.cs}:${st.csBenchmark.status}:${st.csBenchmark.vsEnemyCsDiff}`
+    : '';
+  const tabKey = (tabActive || editMode) && cfg.showTabGold !== false && st.tabGold
+    ? `${st.tabGold.myTeamGold}:${st.tabGold.enemyTeamGold}`
+    : '';
+  const spKey = !st.mayhem?.activeMode && cfg.showSkillHighlight && st.skillPlan?.hasPendingPoint
+    ? `${st.skillPlan.recommendedKey}`
+    : '';
+  const adKey = !st.mayhem?.activeMode && cfg.showAdaptiveBuildHud !== false && st.adaptiveBuild?.nextBuy
+    ? `${st.adaptiveBuild.nextBuy.name}:${st.adaptiveBuild.nextBuy.readyNow ? 1 : 0}:${st.adaptiveBuild.nextBuy.goldNeeded}`
+    : '';
+  const lsKey = (st.isLoadingScreen || st.previewLoadingSim)
+    ? `${st.loadingScout?.loadedCount || 0}:${st.loadingScout?.done ? 1 : 0}`
+    : '';
+  const wardKey = !st.mayhem?.activeMode && cfg.showJungleWard && st.wardAdvisor?.active ? st.wardAdvisor.title : '';
+  return [
+    st.inGame ? 1 : 0, st.isLoadingScreen ? 1 : 0, st.isPreview ? 1 : 0, st.previewTabHeld ? 1 : 0,
+    st.mayhem?.activeMode ? 1 : 0, tabActive ? 1 : 0, editMode ? 1 : 0,
+    cfg.opacity, cfg.autoHudSync, cfg.mayhemScale, cfg.mayhemOffsetX, cfg.mayhemCardOffsetY,
+    cfg.mayhemBuildsX, cfg.mayhemBuildsY, cfg.showMayhemAugments, cfg.showMayhemBuildsHud,
+    cards, buildsKey, cdAllys, cdEnemies, csKey, tabKey, spKey, adKey, lsKey, wardKey
+  ].join('|');
+}
+
+function pushOverlayState(force = false) {
   if (!overlayWindow || overlayWindow.isDestroyed() || !lastOverlayPayload) return;
+  const tabActive = Boolean(tabHeldState || oToggleState || lastOverlayPayload.previewTabHeld);
+  const sig = buildOverlaySig(lastOverlayPayload, overlayConfig, tabActive, overlayEditMode);
+  if (!force && sig === lastOverlayPushSig) return;
+  lastOverlayPushSig = sig;
   overlayWindow.webContents.send('overlay:state', {
     state: lastOverlayPayload,
     config: overlayConfig,
@@ -403,7 +451,7 @@ while ($true) {
     [Console]::Out.Flush()
     $prevLine = $line
   }
-  Start-Sleep -Milliseconds 55
+  Start-Sleep -Milliseconds 80
 }
 `;
   try {
@@ -433,13 +481,16 @@ while ($true) {
           if (!same) {
             lolWindowBounds = dip;
             if (overlayWindow && !overlayWindow.isDestroyed() && overlayWindow.isVisible() && (lastOverlayPayload?.inGame || lastOverlayPayload?.isLoadingScreen)) {
-              overlayWindow.setBounds(dip);
+              if (!sameRectBounds(lastAppliedOverlayBounds, dip)) {
+                lastAppliedOverlayBounds = dip;
+                overlayWindow.setBounds(dip);
+              }
             }
             changed = true;
           }
         }
       }
-      if (changed) pushOverlayState();
+      if (changed) pushOverlayState(true);
     });
     tabWatcherProc.on('exit', () => {
       tabWatcherProc = null;
@@ -470,17 +521,46 @@ $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsR
 $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime]
 $null = [Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Foundation, ContentType = WindowsRuntime]
 
-Add-Type -TypeDefinition @"
+Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"
 using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
 using System.Runtime.InteropServices;
+
+public class OcrFrameResult {
+  public bool Changed;
+  public bool SkipBright;
+  public double DarkFrac;
+  public double Scale;
+  public int ScaledW;
+  public int ScaledH;
+  public byte[] HcBmpBytes;
+}
+
 public static class MayhemWinProbe {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+
+  private static Bitmap _capBmp;
+  private static Graphics _capG;
+  private static Bitmap _ocrBmp;
+  private static Graphics _ocrG;
+  private static Bitmap _hcBmp;
+  private static int _lastCw = 0, _lastCh = 0, _lastNw = 0, _lastNh = 0;
+  private static byte[] _capBuf;
+  private static byte[] _hcBuf;
+  private static byte[] _prevSig;
+  private static readonly byte[] _curSig = new byte[48 * 14];
+  private static readonly MemoryStream _bmpStream = new MemoryStream(1024 * 1024);
+
   public static void ThresholdBgrBuffer(byte[] buf, int len) {
     for (int i = 0; i < len - 2; i += 3) {
       int b = buf[i], g = buf[i + 1], r = buf[i + 2];
@@ -490,6 +570,128 @@ public static class MayhemWinProbe {
         buf[i] = 255; buf[i + 1] = 255; buf[i + 2] = 255;
       }
     }
+  }
+
+  public static int[] ProbeClientRect(IntPtr hwnd) {
+    if (hwnd == IntPtr.Zero || IsIconic(hwnd)) return null;
+    RECT rc;
+    POINT pt = new POINT { X = 0, Y = 0 };
+    if (!GetClientRect(hwnd, out rc) || !ClientToScreen(hwnd, ref pt)) return null;
+    int cw = rc.Right - rc.Left;
+    int ch = rc.Bottom - rc.Top;
+    if (cw < 400 || ch < 300) return null;
+    return new int[] { pt.X, pt.Y, cw, ch };
+  }
+
+  public static OcrFrameResult PrepareOcrFrame(int sx, int sy, int cropW, int cropH, bool cardsOpen, int idleTicks) {
+    if (_capBmp == null || _lastCw != cropW || _lastCh != cropH) {
+      if (_capG != null) _capG.Dispose();
+      if (_capBmp != null) _capBmp.Dispose();
+      _capBmp = new Bitmap(cropW, cropH, PixelFormat.Format24bppRgb);
+      _capG = Graphics.FromImage(_capBmp);
+      _lastCw = cropW; _lastCh = cropH;
+      _prevSig = null;
+    }
+
+    try {
+      _capG.CopyFromScreen(sx, sy, 0, 0, new Size(cropW, cropH), CopyPixelOperation.SourceCopy);
+    } catch {
+      return new OcrFrameResult();
+    }
+    return ProcessBitmapFrame(_capBmp, cropW, cropH, cardsOpen, idleTicks);
+  }
+
+  public static OcrFrameResult ProcessBitmapFrame(Bitmap bmp, int cropW, int cropH, bool cardsOpen, int idleTicks) {
+    OcrFrameResult res = new OcrFrameResult();
+    if (bmp == null) return res;
+    Rectangle capRect = new Rectangle(0, 0, cropW, cropH);
+    BitmapData capBd = bmp.LockBits(capRect, ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+    int capStride = Math.Abs(capBd.Stride);
+    int capLen = capStride * cropH;
+    if (_capBuf == null || _capBuf.Length < capLen) _capBuf = new byte[capLen];
+    Marshal.Copy(capBd.Scan0, _capBuf, 0, capLen);
+    bmp.UnlockBits(capBd);
+
+    const int cols = 48, rows = 14;
+    long sad = 0;
+    int darkCnt = 0;
+    int sigIdx = 0;
+    for (int r = 0; r < rows; r++) {
+      int py = (int)(((r + 0.5) * cropH) / rows);
+      int rowOff = py * capStride;
+      for (int c = 0; c < cols; c++) {
+        int px = (int)(((c + 0.5) * cropW) / cols);
+        int off = rowOff + px * 3;
+        byte bb = _capBuf[off], gg = _capBuf[off + 1], rr = _capBuf[off + 2];
+        byte lum = (byte)((rr + gg + bb) / 3);
+        _curSig[sigIdx] = lum;
+        if (_prevSig != null) sad += Math.Abs(lum - _prevSig[sigIdx]);
+        if (rr < 54 && gg < 60 && bb < 78) darkCnt++;
+        sigIdx++;
+      }
+    }
+
+    double avgDiff = _prevSig != null ? (sad / (double)(cols * rows)) : 999.0;
+    res.DarkFrac = darkCnt / (double)(cols * rows);
+
+    if (_prevSig != null) {
+      if (cardsOpen && avgDiff <= 8.5 && idleTicks < 18) { res.Changed = false; return res; }
+      if (!cardsOpen && avgDiff <= 6.5 && idleTicks < 12) { res.Changed = false; return res; }
+    }
+
+    if (_prevSig == null) _prevSig = new byte[cols * rows];
+    Buffer.BlockCopy(_curSig, 0, _prevSig, 0, cols * rows);
+    res.Changed = true;
+
+    if (!cardsOpen && res.DarkFrac < 0.05) {
+      res.SkipBright = true;
+      return res;
+    }
+
+    double scale = Math.Max(1.25, Math.Min(1.70, 500.0 / Math.Max(1, cropH)));
+    int nw = (int)(cropW * scale);
+    int nh = (int)(cropH * scale);
+    res.Scale = scale;
+    res.ScaledW = nw;
+    res.ScaledH = nh;
+
+    if (_ocrBmp == null || _lastNw != nw || _lastNh != nh) {
+      if (_ocrG != null) _ocrG.Dispose();
+      if (_ocrBmp != null) _ocrBmp.Dispose();
+      if (_hcBmp != null) _hcBmp.Dispose();
+      _ocrBmp = new Bitmap(nw, nh, PixelFormat.Format24bppRgb);
+      _ocrG = Graphics.FromImage(_ocrBmp);
+      _ocrG.InterpolationMode = InterpolationMode.Bilinear;
+      _hcBmp = new Bitmap(nw, nh, PixelFormat.Format24bppRgb);
+      _lastNw = nw; _lastNh = nh;
+    }
+
+    _ocrG.DrawImage(bmp, 0, 0, nw, nh);
+
+    Rectangle ocrRect = new Rectangle(0, 0, nw, nh);
+    BitmapData srcBd = _ocrBmp.LockBits(ocrRect, ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+    int hcLen = Math.Abs(srcBd.Stride) * nh;
+    if (_hcBuf == null || _hcBuf.Length < hcLen) _hcBuf = new byte[hcLen];
+    Marshal.Copy(srcBd.Scan0, _hcBuf, 0, hcLen);
+    _ocrBmp.UnlockBits(srcBd);
+
+    ThresholdBgrBuffer(_hcBuf, hcLen);
+
+    BitmapData hcBd = _hcBmp.LockBits(ocrRect, ImageLockMode.WriteOnly, PixelFormat.Format24bppRgb);
+    Marshal.Copy(_hcBuf, 0, hcBd.Scan0, hcLen);
+    _hcBmp.UnlockBits(hcBd);
+
+    _bmpStream.SetLength(0);
+    _hcBmp.Save(_bmpStream, ImageFormat.Bmp);
+    res.HcBmpBytes = _bmpStream.ToArray();
+    return res;
+  }
+
+  public static byte[] EncodeRawBmpBytes() {
+    if (_ocrBmp == null) return null;
+    _bmpStream.SetLength(0);
+    _ocrBmp.Save(_bmpStream, ImageFormat.Bmp);
+    return _bmpStream.ToArray();
   }
 }
 "@
@@ -520,36 +722,34 @@ if (-not $eng) {
 }
 if (-not $eng) { exit 0 }
 
-function Get-BandSig([System.Drawing.Bitmap]$bmp) {
-  $cols = 48; $rows = 12
-  $sb = New-Object System.Text.StringBuilder
-  for ($r = 0; $r -lt $rows; $r++) {
-    $py = [int](($r + 0.5) * $bmp.Height / $rows)
-    for ($c = 0; $c -lt $cols; $c++) {
-      $px = [int](($c + 0.5) * $bmp.Width / $cols)
-      $col = $bmp.GetPixel($px, $py)
-      $lum = [int](($col.R + $col.G + $col.B) / 48)
-      $null = $sb.Append($lum.ToString('x'))
-    }
+function Invoke-OcrPassBytes([byte[]]$bytes) {
+  if (-not $bytes -or $bytes.Length -eq 0) { return $null }
+  $ras = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+  $dec = $null
+  $sbmp = $null
+  try {
+    $outStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForWrite($ras)
+    $outStream.Write($bytes, 0, $bytes.Length)
+    $outStream.Flush()
+    $ras.Seek(0)
+    $dec = Await-WinRT ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)) ([Windows.Graphics.Imaging.BitmapDecoder])
+    $sbmp = Await-WinRT ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    return (Await-WinRT ($eng.RecognizeAsync($sbmp)) ([Windows.Media.Ocr.OcrResult]))
+  } finally {
+    if ($sbmp -is [System.IDisposable]) { $sbmp.Dispose() }
+    if ($dec -is [System.IDisposable]) { $dec.Dispose() }
+    $ras.Dispose()
   }
-  return $sb.ToString()
 }
 
 function Invoke-OcrPass([System.Drawing.Bitmap]$img) {
   $ms = New-Object System.IO.MemoryStream
-  $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Bmp)
-  $bytes = $ms.ToArray()
-  $ms.Dispose()
-  $ras = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
-  $outStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForWrite($ras)
-  $outStream.Write($bytes, 0, $bytes.Length)
-  $outStream.Flush()
-  $ras.Seek(0)
-  $dec = Await-WinRT ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)) ([Windows.Graphics.Imaging.BitmapDecoder])
-  $sbmp = Await-WinRT ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-  $res = Await-WinRT ($eng.RecognizeAsync($sbmp)) ([Windows.Media.Ocr.OcrResult])
-  $ras.Dispose()
-  return $res
+  try {
+    $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Bmp)
+    return (Invoke-OcrPassBytes ($ms.ToArray()))
+  } finally {
+    $ms.Dispose()
+  }
 }
 
 function Extract-LinePhrases($ocrRes, [double]$scale, [int]$cw, [int]$ch, [int]$nw) {
@@ -599,83 +799,73 @@ function Extract-LinePhrases($ocrRes, [double]$scale, [int]$cw, [int]$ch, [int]$
   return $phrases
 }
 
-$prevSig = ""
-$reuseCount = 0
+$idleTicks = 0
+$cardsOpen = $false
+$emptySentCount = 2
 
 while ($true) {
-  Start-Sleep -Milliseconds 420
+  $sleepMs = if ($cardsOpen) { 460 } else { 420 }
+  Start-Sleep -Milliseconds $sleepMs
+
   $hwnd = [MayhemWinProbe]::FindWindow($null, "League of Legends (TM) Client")
   if ($hwnd -eq [IntPtr]::Zero) {
     $proc = Get-Process -Name "League of Legends" -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
     if ($proc) { $hwnd = $proc.MainWindowHandle }
   }
   if ($hwnd -eq [IntPtr]::Zero -or [MayhemWinProbe]::IsIconic($hwnd)) { continue }
-  $rc = New-Object MayhemWinProbe+RECT
-  $pt = New-Object MayhemWinProbe+POINT
-  $pt.X = 0; $pt.Y = 0
-  if (-not ([MayhemWinProbe]::GetClientRect($hwnd, [ref]$rc) -and [MayhemWinProbe]::ClientToScreen($hwnd, [ref]$pt))) { continue }
-  $cw = $rc.Right - $rc.Left
-  $ch = $rc.Bottom - $rc.Top
-  if ($cw -lt 400 -or $ch -lt 300) { continue }
+  if ([MayhemWinProbe]::GetForegroundWindow() -ne $hwnd) { Start-Sleep -Milliseconds 250; continue }
 
-  $cropX = [int]($pt.X + $cw * 0.08)
-  $cropY = [int]($pt.Y + $ch * 0.20)
+  $rectArr = [MayhemWinProbe]::ProbeClientRect($hwnd)
+  if (-not $rectArr) { continue }
+  $cw = $rectArr[2]; $ch = $rectArr[3]
+  $cropX = [int]($rectArr[0] + $cw * 0.08)
+  $cropY = [int]($rectArr[1] + $ch * 0.20)
   $cropW = [int]($cw * 0.84)
   $cropH = [int]($ch * 0.48)
 
-  $bmp = New-Object System.Drawing.Bitmap($cropW, $cropH)
-  try {
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.CopyFromScreen($cropX, $cropY, 0, 0, (New-Object System.Drawing.Size($cropW, $cropH)))
-    $g.Dispose()
+  $frame = [MayhemWinProbe]::PrepareOcrFrame($cropX, $cropY, $cropW, $cropH, $cardsOpen, $idleTicks)
+  if (-not $frame.Changed) {
+    $idleTicks++
+    continue
+  }
+  $idleTicks = 0
 
-    $sig = Get-BandSig $bmp
-    if ($sig -eq $prevSig -and $reuseCount -lt 6) {
-      $reuseCount++
-      continue
-    }
-    $prevSig = $sig
-    $reuseCount = 0
-
-    $scale = [Math]::Max(1.4, [Math]::Min(2.0, 560.0 / [Math]::Max(1, $cropH)))
-    $nw = [int]($cropW * $scale)
-    $nh = [int]($cropH * $scale)
-    $ocrBmp = New-Object System.Drawing.Bitmap($nw, $nh, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
-    $sg = [System.Drawing.Graphics]::FromImage($ocrBmp)
-    $sg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-    $sg.DrawImage($bmp, 0, 0, $nw, $nh)
-    $sg.Dispose()
-
-    $hcBmp = New-Object System.Drawing.Bitmap($ocrBmp)
-    try {
-      $rect = New-Object System.Drawing.Rectangle(0, 0, $nw, $nh)
-      $bd = $hcBmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadWrite, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
-      $len = [Math]::Abs($bd.Stride) * $nh
-      $buf = New-Object byte[] $len
-      [System.Runtime.InteropServices.Marshal]::Copy($bd.Scan0, $buf, 0, $len)
-      [MayhemWinProbe]::ThresholdBgrBuffer($buf, $len)
-      [System.Runtime.InteropServices.Marshal]::Copy($buf, 0, $bd.Scan0, $len)
-      $hcBmp.UnlockBits($bd)
-
-      $ocrRes = Invoke-OcrPass $hcBmp
-      $phrases = Extract-LinePhrases $ocrRes $scale $cw $ch $nw
-      if ($phrases.Count -lt 2) {
-        $rawRes = Invoke-OcrPass $ocrBmp
-        $rawPhrases = Extract-LinePhrases $rawRes $scale $cw $ch $nw
-        if ($rawPhrases.Count -gt $phrases.Count) {
-          foreach ($rp in $rawPhrases) { $null = $phrases.Add($rp) }
-        }
-      }
-
-      $payload = [PSCustomObject]@{ phrases = @($phrases) } | ConvertTo-Json -Compress -Depth 3
-      [Console]::Out.WriteLine($payload)
+  if ($frame.SkipBright) {
+    $cardsOpen = $false
+    if ($emptySentCount -lt 2) {
+      $emptySentCount++
+      [Console]::Out.WriteLine('{"phrases":[]}')
       [Console]::Out.Flush()
-    } finally {
-      $hcBmp.Dispose()
-      $ocrBmp.Dispose()
     }
-  } finally {
-    $bmp.Dispose()
+    continue
+  }
+
+  $ocrRes = Invoke-OcrPassBytes $frame.HcBmpBytes
+  $phrases = Extract-LinePhrases $ocrRes $frame.Scale $cw $ch $frame.ScaledW
+  if ($phrases.Count -lt 2 -and $frame.DarkFrac -ge 0.14) {
+    $rawBytes = [MayhemWinProbe]::EncodeRawBmpBytes()
+    if ($rawBytes) {
+      $rawRes = Invoke-OcrPassBytes $rawBytes
+      $rawPhrases = Extract-LinePhrases $rawRes $frame.Scale $cw $ch $frame.ScaledW
+      if ($rawPhrases.Count -gt $phrases.Count) {
+        foreach ($rp in $rawPhrases) { $null = $phrases.Add($rp) }
+      }
+    }
+  }
+
+  if ($phrases.Count -gt 0) {
+    $cardsOpen = ($phrases.Count -ge 2)
+    $emptySentCount = 0
+    $payload = [PSCustomObject]@{ phrases = @($phrases) } | ConvertTo-Json -Compress -Depth 3
+    [Console]::Out.WriteLine($payload)
+    [Console]::Out.Flush()
+  } else {
+    $cardsOpen = $false
+    if ($emptySentCount -lt 2) {
+      $emptySentCount++
+      [Console]::Out.WriteLine('{"phrases":[]}')
+      [Console]::Out.Flush()
+    }
   }
 }
 `;
@@ -690,6 +880,7 @@ while ($true) {
       if (msg) console.warn('[mayhem-ocr stderr]', msg.slice(0, 300));
     });
     let buf = '';
+    let hadActivePhrases = false;
     mayhemOcrProc.stdout.on('data', async chunk => {
       buf += chunk.toString('utf8');
       const lines = buf.split(/\r?\n/);
@@ -705,7 +896,8 @@ while ($true) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ phrases })
         });
-        if (phrases.length > 0) {
+        if (phrases.length > 0 || hadActivePhrases) {
+          hadActivePhrases = phrases.length > 0;
           const targetLeague = encodeURIComponent(overlayConfig.csTargetLeague || 'AUTO');
           const forceFlag = overlayConfig.forceMayhemMode ? '&forceMayhem=1' : '';
           const stRes = await fetch(`http://127.0.0.1:${PORT}/api/overlays/state?targetLeague=${targetLeague}${forceFlag}`);
@@ -771,7 +963,10 @@ async function createOverlayWindow() {
 }
 
 function startOverlayPollLoop() {
+  let pollBusy = false;
   setInterval(async () => {
+    if (pollBusy) return;
+    pollBusy = true;
     try {
       const targetLeague = encodeURIComponent(overlayConfig.csTargetLeague || 'AUTO');
       const forceFlag = overlayConfig.forceMayhemMode ? '&forceMayhem=1' : '';
@@ -796,30 +991,37 @@ function startOverlayPollLoop() {
           const targetBounds = ((st.inGame || st.isLoadingScreen) && lolWindowBounds) ? lolWindowBounds : screen.getPrimaryDisplay().bounds;
           const shouldIgnore = !overlayEditMode && !overlayInteractiveHover;
           if (!overlayWindow.isVisible()) {
+            lastAppliedOverlayBounds = targetBounds;
             overlayWindow.setBounds(targetBounds);
             overlayWindow.setAlwaysOnTop(true, 'screen-saver');
             overlayWindow.setIgnoreMouseEvents(shouldIgnore, shouldIgnore ? { forward: true } : undefined);
             overlayWindow.showInactive();
-          } else if ((st.inGame || st.isLoadingScreen) && lolWindowBounds) {
+          } else if ((st.inGame || st.isLoadingScreen) && lolWindowBounds && !sameRectBounds(lastAppliedOverlayBounds, targetBounds)) {
+            lastAppliedOverlayBounds = targetBounds;
             overlayWindow.setBounds(targetBounds);
           }
           startTabKeyWatcher();
           pushOverlayState();
         } else {
           overlayInteractiveHover = false;
+          lastAppliedOverlayBounds = null;
+          lastOverlayPushSig = '';
           if (overlayWindow.isVisible()) overlayWindow.hide();
           stopTabKeyWatcher();
         }
       }
     } catch { /* ignore */ }
-  }, 700);
+    finally {
+      pollBusy = false;
+    }
+  }, 800);
 }
 
 // Background watcher: automatically pops up the Desktop App when League of Legends enters ChampSelect!
 function startChampSelectAutoPopup() {
   setInterval(async () => {
     try {
-      const res = await fetch(`http://127.0.0.1:${PORT}/api/live/state`);
+      const res = await fetch(`http://127.0.0.1:${PORT}/api/live/state?phaseOnly=1`);
       if (!res.ok) return;
       const data = await res.json();
       const phase = data?.client?.phase || 'Offline';
