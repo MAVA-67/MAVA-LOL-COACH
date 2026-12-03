@@ -1,6 +1,7 @@
 // Native Desktop Shell (Itero-Style Companion App) for MAVA#NKP High-Elo LoL Coach
 const { app, BrowserWindow, Tray, Menu, ipcMain, screen, shell, nativeImage } = require('electron');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
@@ -643,7 +644,7 @@ public static class MayhemWinProbe {
     Buffer.BlockCopy(_curSig, 0, _prevSig, 0, cols * rows);
     res.Changed = true;
 
-    if (!cardsOpen && res.DarkFrac < 0.05) {
+    if (!cardsOpen && res.DarkFrac < 0.025) {
       res.SkipBright = true;
       return res;
     }
@@ -870,8 +871,11 @@ while ($true) {
 }
 `;
   try {
-    const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
-    mayhemOcrProc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+    const psDir = (typeof app?.isReady === 'function' && app.isReady()) ? app.getPath('userData') : os.tmpdir();
+    fs.mkdirSync(psDir, { recursive: true });
+    const psPath = path.join(psDir, 'mava-mayhem-ocr.ps1');
+    fs.writeFileSync(psPath, '\uFEFF' + psScript, 'utf8');
+    mayhemOcrProc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', psPath], {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe']
     });
@@ -915,7 +919,8 @@ while ($true) {
       mayhemOcrProc = null;
       mayhemOcrBusy = false;
     });
-  } catch {
+  } catch (err) {
+    console.warn('[mayhem-ocr spawn failed]', err?.message || err);
     mayhemOcrProc = null;
   }
 }
