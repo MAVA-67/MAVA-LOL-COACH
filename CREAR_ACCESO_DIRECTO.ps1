@@ -76,6 +76,8 @@ $targets = @(
     (Join-Path ([Environment]::GetFolderPath('Desktop')) 'MAVA LoL Coach.lnk'),
     (Join-Path ([Environment]::GetFolderPath('Programs')) 'MAVA LoL Coach.lnk')
 )
+$taskbarLnk = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\MAVA LoL Coach.lnk'
+if (Test-Path $taskbarLnk) { $targets += $taskbarLnk }
 
 foreach ($lnkPath in $targets) {
     $parent = Split-Path -Parent $lnkPath
