@@ -46,13 +46,21 @@
             <span class="tab-ico">📊</span>
             <span class="tab-lbl">Perfil</span>
           </button>
-          <button class="tab-btn" data-tab="kpi" title="Analizador KPI & Constelación de Habilidad">
-            <span class="tab-ico">📈</span>
-            <span class="tab-lbl">KPI</span>
-          </button>
           <button class="tab-btn" data-tab="matchups" title="Matchups & VODs High-Elo (Twitch + YouTube)">
             <span class="tab-ico">🎬</span>
             <span class="tab-lbl">Matchups</span>
+          </button>
+          <button class="tab-btn" data-tab="ladder" title="Clasificación SoloQ, Global y Ránking OTP">
+            <span class="tab-ico">🏆</span>
+            <span class="tab-lbl">Clasif.</span>
+          </button>
+          <button class="tab-btn" data-tab="clips" title="Clips y Replays Automáticos con Timeline de Kills (Ascent.gg)">
+            <span class="tab-ico">🎥</span>
+            <span class="tab-lbl">Clips</span>
+          </button>
+          <button class="tab-btn" data-tab="music" title="YouTube Music Integrado (Bajo Consumo)">
+            <span class="tab-ico">🎵</span>
+            <span class="tab-lbl">Música</span>
           </button>
           <button class="tab-btn" data-tab="overlays" title="Overlays In-Game (Itero / Blitz)">
             <span class="tab-ico">🪟</span>
@@ -296,16 +304,24 @@
           </div>
         </section>
 
-        <!-- TAB 1B: ANALIZADOR KPI (CONSTELACIÓN 8 CATEGORÍAS · GENERAL / CAMPEÓN / LÍNEA) -->
-        <section id="tab-kpi" class="tab-panel">
-          <div id="kpiConstellationRoot">
-            <div class="panel-card text-muted">Cargando analizador KPI de constelación...</div>
-          </div>
-        </section>
-
     <!-- TAB 4: MATCHUPS HIGH-ELO (TWITCH + YOUTUBE TIPO DPM.LOL) -->
     <section id="tab-matchups" class="tab-panel">
       <div id="matchupsRoot" class="mu-page-wrap"></div>
+    </section>
+
+    <!-- TAB 4B: CLASIFICACIÓN SOLOQ / GLOBAL / OTPS (ESTILO DPM.LOL) -->
+    <section id="tab-ladder" class="tab-panel">
+      <div id="ladderRoot" class="ldr-page-wrap"></div>
+    </section>
+
+    <!-- TAB 4C: CLIPS & REPLAYS AUTOMÁTICOS (ESTILO ASCENT.GG) -->
+    <section id="tab-clips" class="tab-panel">
+      <div id="clipsRoot" class="clp-page-wrap"></div>
+    </section>
+
+    <!-- TAB 4D: YOUTUBE MUSIC OPTIMIZADO -->
+    <section id="tab-music" class="tab-panel ytm-tab-panel">
+      <div id="musicRoot" class="ytm-page-wrap"></div>
     </section>
 
     <!-- TAB 5: COACH GEMINI TÁCTICO -->
@@ -824,6 +840,8 @@
     </section>
       </main>
     </div>
+    <div id="ytGlobalAudioHost" class="ytm-global-audio-host"><div id="ytGlobalPlayerMount"></div></div>
+    <div id="ytmMiniDock" class="ytm-mini-dock" hidden></div>
   </div>
 
   <!-- MODAL CONEXIÓN GEMINI API KEY -->

@@ -30,13 +30,6 @@ const state = {
   dpmDrawerTabs: {},
   dpmMatchDetailCache: {},
   creatorHubProfile: null,
-  kpiFilters: {
-    role: 'ALL',
-    champion: 'ALL',
-    targetElo: 'EMERALD',
-    activeSubTab: 'overview',
-  },
-  kpiAnalysis: null,
   champMetaCache: {},
   // 5v5 Optimizer state
   optMyChamp: 'yasuo',
@@ -67,6 +60,65 @@ const state = {
     pickerSide: null,
     pickerQuery: '',
     error: null
+  },
+  ladder: {
+    tab: 'soloq',
+    region: 'euw',
+    otpRegion: 'global',
+    role: 'ALL',
+    proOnly: false,
+    champion: '',
+    sortBy: 'rank',
+    search: '',
+    page: 1,
+    pickerOpen: false,
+    pickerQuery: '',
+    loading: false,
+    cache: {},
+    data: null,
+    error: null
+  },
+  perf: {
+    lastLivePollSig: '',
+    overlaysInitDone: false
+  },
+  clips: {
+    status: null,
+    items: [],
+    selectedId: null,
+    filter: 'all',
+    search: '',
+    settingsOpen: false,
+    loading: false,
+    busyMsg: '',
+    pollTimer: null
+  },
+  music: {
+    inited: false,
+    bridgeBound: false,
+    player: null,
+    playerReady: false,
+    apiLoadingPromise: null,
+    query: '',
+    searching: false,
+    searchResults: [],
+    queue: [],
+    queueIndex: -1,
+    activeTrack: null,
+    playing: false,
+    currentTime: 0,
+    duration: 0,
+    volume: Number(localStorage.getItem('mavaMusicVol') || 75),
+    muted: false,
+    shuffle: false,
+    repeat: 'list', // 'off' | 'list' | 'track'
+    autoRadio: true,
+    pipVisible: false,
+    rightView: 'search', // 'search' | 'queue'
+    statusNote: '',
+    config: { globalHotkeys: true, overlayMini: true },
+    tickTimer: null,
+    fallbackTriedIds: new Set()
   },
   liveDraft: {
     simulatorActive: false,
@@ -196,6 +248,7 @@ function renderMarkdown(md) {
 // ==================== INITIALIZATION ====================
 async function init() {
   bindGlobalEvents();
+  bindYtmDesktopBridge();
   try {
     const staticRes = await fetch('/api/static-data').then(r => r.json());
     state.staticData = staticRes;
@@ -212,7 +265,6 @@ async function init() {
 
   initOverlaysTab();
   initMayhemTab();
-  initKpiTab();
   pollLiveLolClient();
   setInterval(pollLiveLolClient, 2500);
   await loadSummonerData(false);
@@ -447,7 +499,6 @@ async function loadSummonerData(forceRefresh = false, hintMeta = null, opts = {}
       renderDpmProfileTab();
     }
     syncSearchBarState(`${cacheHit.data.summoner.gameName}#${cacheHit.data.summoner.tagLine}`, cacheHit.data.summoner.region);
-    if (state.selectedTab === 'kpi') loadAndRenderKpiAnalysis();
     if (!silent && btn) {
       btn.disabled = false;
       btn.textContent = '↻ Sincronizar OP.GG';
@@ -475,9 +526,6 @@ async function loadSummonerData(forceRefresh = false, hintMeta = null, opts = {}
     renderSidebarProfile();
     renderDpmProfileTab();
     syncSearchBarState(`${data.summoner.gameName}#${data.summoner.tagLine}`, data.summoner.region);
-    if (state.selectedTab === 'kpi') {
-      loadAndRenderKpiAnalysis();
-    }
   } catch (err) {
     if (reqId !== state.profileReqSeq || silent) return;
     const root = document.getElementById('dpmProfileRoot');
@@ -787,13 +835,6 @@ function openSummonerProfile(riotId, region, hintMeta = null) {
   state.dpmQueueFilter = 'ALL';
   state.dpmChampFilter = 'ALL';
   state.dpmFlexExpanded = false;
-  state.kpiFilters = {
-    role: 'ALL',
-    champion: 'ALL',
-    targetElo: state.kpiFilters.targetElo || 'EMERALD',
-    activeSubTab: 'overview',
-  };
-  state.kpiAnalysis = null;
   switchTab('kpis');
   const mainEl = document.querySelector('.app-main');
   if (mainEl) mainEl.scrollTop = 0;
@@ -958,9 +999,9 @@ function renderCreatorHubView(root) {
             </div>
 
             <div style="display:flex; align-items:center; justify-content:space-between; padding-top:8px; border-top:1px solid rgba(255,255,255,0.06);">
-              <div style="display:flex; align-items:center; gap:6px;">
-                ${acc.tierImage ? `<img src="${esc(acc.tierImage)}" style="width:22px; height:22px; object-fit:contain;" alt="" />` : ''}
-                <span class="mono" style="font-size:0.74rem; font-weight:800; color:${acc.tierColor || '#e2e8f0'};">${esc(acc.rankLabel || 'Unranked')}</span>
+              <div style="display:flex; align-items:center; gap:7px;">
+                ${acc.tierImage ? `<img src="${esc(acc.tierImage)}" style="width:28px; height:28px; object-fit:contain;" alt="" />` : ''}
+                <span class="mono" style="font-size:0.78rem; font-weight:800; color:${getTierColor(acc.tier, acc.tierColor) || '#e2e8f0'};">${esc(acc.rankLabel || 'Unranked')}</span>
               </div>
               ${(acc.wins + acc.losses) > 0 ? `<span class="mono" style="font-size:0.66rem; color:var(--text-muted);">${acc.wins}W-${acc.losses}L (${acc.winRate}%)</span>` : `<span class="mono" style="font-size:0.65rem; color:${roleColor};">Abrir ›</span>`}
             </div>
@@ -1023,11 +1064,22 @@ function lpValToTierName(val, cutoffs = getActiveRankCutoffs()) {
   return names[Math.min(6, Math.max(0, Math.floor(val / 400)))];
 }
 
+const TIER_COLORS_CLIENT = {
+  IRON: '#9ca3af', BRONZE: '#d97706', SILVER: '#cbd5e1', GOLD: '#f59e0b',
+  PLATINUM: '#22d3ee', EMERALD: '#34d399', DIAMOND: '#60a5fa',
+  MASTER: '#c084fc', GRANDMASTER: '#f87171', CHALLENGER: '#facc15'
+};
+
+function getTierColor(tier, fallback = '#facc15') {
+  const key = String(tier || '').trim().toUpperCase().replace(/\s+(I|II|III|IV|[1-4])$/, '').trim();
+  return TIER_COLORS_CLIENT[key] || fallback || '#facc15';
+}
+
 function lpValToTierColor(val, cutoffs = getActiveRankCutoffs()) {
-  if (val >= cutoffs.chTotal) return '#fde047';
+  if (val >= cutoffs.chTotal) return '#facc15';
   if (val >= cutoffs.gmTotal) return '#f87171';
   if (val >= 2800) return '#c084fc';
-  const cols = ['#71717a', '#b45309', '#94a3b8', '#f59e0b', '#22d3ee', '#34d399', '#60a5fa'];
+  const cols = ['#9ca3af', '#d97706', '#cbd5e1', '#f59e0b', '#22d3ee', '#34d399', '#60a5fa'];
   return cols[Math.min(6, Math.max(0, Math.floor(val / 400)))];
 }
 
@@ -1064,7 +1116,7 @@ function drawLpSparklineCanvas() {
     maxY = minY + 200;
   }
 
-  const pad = { l: 32, r: 16, t: 16, b: 14 };
+  const pad = { l: 38, r: 16, t: 16, b: 14 };
   const plotW = w - pad.l - pad.r;
   const plotH = h - pad.t - pad.b;
 
@@ -1077,13 +1129,13 @@ function drawLpSparklineCanvas() {
 
   const drawRailMedal = (yPos, tierName, fallbackCol, allowDuplicate = false) => {
     if (!allowDuplicate && tierIconDrawn.has(tierName)) return;
-    const cy = Math.min(h - pad.b - 6, Math.max(pad.t + 6, yPos));
-    if (drawnMedalYs.some(yy => Math.abs(yy - cy) < 17)) return;
+    const cy = Math.min(h - pad.b - 8, Math.max(pad.t + 8, yPos));
+    if (drawnMedalYs.some(yy => Math.abs(yy - cy) < 22)) return;
     tierIconDrawn.add(tierName);
     drawnMedalYs.push(cy);
     const medalImg = getTierMedalImage(tierName, () => drawLpSparklineCanvas());
     if (medalImg.complete && medalImg.naturalWidth > 0) {
-      ctx.drawImage(medalImg, 4, cy - 10, 20, 20);
+      ctx.drawImage(medalImg, 4, cy - 13, 26, 26);
     } else {
       ctx.fillStyle = fallbackCol;
       ctx.font = 'bold 9px monospace';
@@ -1124,7 +1176,7 @@ function drawLpSparklineCanvas() {
     drawRailMedal(y, tierKey, textCol);
   };
 
-  drawCutoffLine(cutoffs.chTotal, 'challenger', `Chall ${cutoffs.chLp} LP`, 'rgba(253, 224, 71, 0.45)', '#fde047');
+  drawCutoffLine(cutoffs.chTotal, 'challenger', `Chall ${cutoffs.chLp} LP`, 'rgba(250, 204, 21, 0.5)', '#facc15');
   drawCutoffLine(cutoffs.gmTotal, 'grandmaster', `GM ${cutoffs.gmLp} LP`, 'rgba(248, 113, 113, 0.45)', '#f87171');
 
   // Priority 2: Standard division/tier boundaries up to Master (0..2800)
@@ -1199,7 +1251,7 @@ function drawLpSparklineCanvas() {
       if (pts[i].tierName !== pts[i - 1].tierName) {
         const crossImg = getTierMedalImage(pts[i].tierName, () => drawLpSparklineCanvas());
         if (crossImg.complete && crossImg.naturalWidth > 0) {
-          ctx.drawImage(crossImg, pts[i].x - 7, pts[i].y - 7, 14, 14);
+          ctx.drawImage(crossImg, pts[i].x - 9, pts[i].y - 9, 18, 18);
         }
       }
     }
@@ -1214,8 +1266,8 @@ function drawLpSparklineCanvas() {
   if (endMedal.complete && endMedal.naturalWidth > 0) {
     ctx.save();
     ctx.shadowColor = endColor || '#34d399';
-    ctx.shadowBlur = 8;
-    ctx.drawImage(endMedal, last.x - 11, last.y - 11, 22, 22);
+    ctx.shadowBlur = 9;
+    ctx.drawImage(endMedal, last.x - 13, last.y - 13, 26, 26);
     ctx.restore();
   } else {
     ctx.fillStyle = endColor || '#34d399';
@@ -1601,7 +1653,6 @@ function renderDpmProfileTab() {
         ${creator ? `<button id="dpmViewCreatorAccountsBtn" class="btn" style="border-color:${creator.isPro ? 'rgba(251,191,36,0.55); color:#fde68a;' : 'rgba(192,132,252,0.55); color:#e9d5ff;'}">👥 Cuentas de ${esc(creator.name)}</button>` : ''}
         ${!isHomeProfile ? `<button id="dpmBackHomeBtn" class="btn btn-primary">⬅ Volver a mi perfil (${esc(state.homeRiotId)})</button>` : ''}
         <button id="dpmSyncBtn" class="btn ${isHomeProfile ? 'btn-primary' : ''}">↻ Actualizar</button>
-        <button id="dpmGoKpiBtn" class="btn">📈 Analizar KPIs →</button>
         <a href="${esc(b.opggUrl)}" target="_blank" rel="noopener" class="btn">OP.GG ↗</a>
       </div>
     </div>
@@ -1617,9 +1668,9 @@ function renderDpmProfileTab() {
                 <span class="mono" style="color:${solo.tierColor || 'var(--emerald)'};">${esc(solo.tierEs || solo.tier)}</span>
               </div>
               <div class="dpm-rank-top">
-                ${solo.tierImage ? `<img class="dpm-rank-emblem-lg" src="${esc(solo.tierImage)}" alt="${esc(solo.tier)}" />` : ''}
+                ${solo.tierImage ? `<img class="dpm-rank-emblem-lg" src="${esc(solo.tierImage)}" style="filter:drop-shadow(0 0 12px ${getTierColor(solo.tier, solo.tierColor)}55);" alt="${esc(solo.tier)}" />` : ''}
                 <div style="text-align:right;">
-                  <div class="mono" style="font-size:1.08rem; font-weight:900; color:${solo.tierColor || '#34d399'};">${esc(solo.tier)} ${esc(solo.division)} - ${solo.lp} LP</div>
+                  <div class="mono" style="font-size:1.08rem; font-weight:900; color:${getTierColor(solo.tier, solo.tierColor)};">${esc(solo.tier)} ${esc(solo.division)} - ${solo.lp} LP</div>
                   <div class="mono" style="font-size:0.78rem; font-weight:700; color:var(--text-muted);">${solo.wins}W - ${solo.losses}L (${Math.round(solo.winRate)}%)</div>
                 </div>
               </div>
@@ -1951,7 +2002,6 @@ function renderDpmProfileTab() {
   });
   document.getElementById('dpmBackHomeBtn')?.addEventListener('click', () => openSummonerProfile(state.homeRiotId, state.homeRegion));
   document.getElementById('dpmSyncBtn')?.addEventListener('click', () => loadSummonerData(true));
-  document.getElementById('dpmGoKpiBtn')?.addEventListener('click', () => switchTab('kpi'));
   document.getElementById('dpmPredictGeminiBtn')?.addEventListener('click', () => {
     const p = b.aiRankPrediction;
     switchTab('coach');
@@ -2370,348 +2420,6 @@ function sendMatchToCoach(m) {
   });
 }
 
-// ==================== TAB 1B: KPI SKILL CONSTELLATION ====================
-function initKpiTab() {
-  if (state.summonerBundle) {
-    loadAndRenderKpiAnalysis();
-  }
-}
-
-async function loadAndRenderKpiAnalysis() {
-  const root = document.getElementById('kpiConstellationRoot');
-  if (!root) return;
-  const riotId = document.getElementById('riotIdInput')?.value?.trim() || 'MAVA#NKP';
-  const region = document.getElementById('regionSelect')?.value || 'euw';
-  const f = state.kpiFilters;
-
-  try {
-    const url = `/api/kpi-analysis?riotId=${encodeURIComponent(riotId)}&region=${encodeURIComponent(region)}&champion=${encodeURIComponent(f.champion)}&role=${encodeURIComponent(f.role)}&targetElo=${encodeURIComponent(f.targetElo)}`;
-    const data = await fetch(url).then((r) => r.json());
-    if (data.error) throw new Error(data.error);
-    state.kpiAnalysis = data;
-    renderKpiConstellationTab();
-  } catch (err) {
-    root.innerHTML = `<div class="panel-card" style="color:var(--crimson);">Error cargando analizador KPI: ${esc(err.message)}</div>`;
-  }
-}
-
-function renderKpiSvgConstellation(analysis) {
-  const cats = analysis.categories || [];
-  if (!cats.length) return '';
-  const w = 560;
-  const h = 390;
-  const cx = 280;
-  const cy = 195;
-  const radius = 128;
-
-  // Compute radial coordinates for each of the 8 categories
-  const nodes = cats.map((c, idx) => {
-    const angle = (-Math.PI / 2) + (idx / cats.length) * Math.PI * 2;
-    const x = cx + Math.cos(angle) * radius;
-    const y = cy + Math.sin(angle) * radius;
-    const subs = (c.submetrics || []).map((sub, sIdx) => {
-      const subAngle = angle + (sIdx - 1.5) * 0.32;
-      const sr = 42;
-      return {
-        ...sub,
-        sx: x + Math.cos(subAngle) * sr,
-        sy: y + Math.sin(subAngle) * sr,
-      };
-    });
-    return { ...c, angle, x, y, subs };
-  });
-
-  const paths = nodes.map((n) => {
-    const ctrlX = (cx + n.x) / 2 + (n.y - cy) * 0.14;
-    const ctrlY = (cy + n.y) / 2 - (n.x - cx) * 0.14;
-    return `
-      <path d="M ${cx} ${cy} Q ${ctrlX.toFixed(1)} ${ctrlY.toFixed(1)} ${n.x.toFixed(1)} ${n.y.toFixed(1)}"
-        fill="none" stroke="${n.color}" stroke-opacity="0.48" stroke-width="2" />
-      ${n.subs.map((s) => `
-        <line x1="${n.x.toFixed(1)}" y1="${n.y.toFixed(1)}" x2="${s.sx.toFixed(1)}" y2="${s.sy.toFixed(1)}"
-          stroke="${n.color}" stroke-opacity="0.32" stroke-width="1.2" />
-      `).join('')}
-    `;
-  }).join('');
-
-  const subCircles = nodes.flatMap((n) => n.subs.map((s) => {
-    const dotCol = s.status === 'strong' ? '#34d399' : s.status === 'weak' ? '#ff385c' : n.color;
-    return `
-      <g class="kpi-node-group" data-cat-jump="${esc(n.id)}">
-        <title>${esc(n.label)} · ${esc(s.label)}: ${esc(s.valueText)} (Obj: ${esc(s.targetText)} · Score ${s.score}/100)</title>
-        <circle cx="${s.sx.toFixed(1)}" cy="${s.sy.toFixed(1)}" r="10.5" fill="#09090e" stroke="${dotCol}" stroke-width="1.6" />
-        <text x="${s.sx.toFixed(1)}" y="${(s.sy + 3.2).toFixed(1)}" text-anchor="middle" fill="#f3f4f6" font-size="8" font-weight="800" font-family="JetBrains Mono, monospace">${s.score}</text>
-      </g>
-    `;
-  })).join('');
-
-  const catHubs = nodes.map((n) => `
-    <g class="kpi-node-group" data-cat-jump="${esc(n.id)}">
-      <title>${esc(n.label)}: ${n.score}/100 — Haz clic para ver sus 4 métricas</title>
-      <rect x="${(n.x - 19).toFixed(1)}" y="${(n.y - 19).toFixed(1)}" width="38" height="38" rx="10"
-        fill="#0b0b12" stroke="${n.color}" stroke-width="2.2" />
-      <text x="${n.x.toFixed(1)}" y="${(n.y - 1).toFixed(1)}" text-anchor="middle" font-size="13">${n.icon}</text>
-      <text x="${n.x.toFixed(1)}" y="${(n.y + 13).toFixed(1)}" text-anchor="middle" fill="${n.color}" font-size="10" font-weight="900" font-family="JetBrains Mono, monospace">${n.score}</text>
-    </g>
-  `).join('');
-
-  return `
-    <svg class="kpi-constellation-svg" viewBox="0 0 ${w} ${h}">
-      <circle cx="${cx}" cy="${cy}" r="145" fill="none" stroke="rgba(255,30,66,0.08)" stroke-dasharray="4 5" />
-      <circle cx="${cx}" cy="${cy}" r="88" fill="none" stroke="rgba(255,255,255,0.05)" />
-      ${paths}
-      ${subCircles}
-      ${catHubs}
-      <g>
-        <rect x="${cx - 34}" y="${cy - 34}" width="68" height="68" rx="15" fill="#0d0d13" stroke="#ff1e42" stroke-width="2.4" />
-        <text x="${cx}" y="${cy + 5}" text-anchor="middle" fill="#ffffff" font-size="22" font-weight="900" font-family="JetBrains Mono, monospace">${analysis.overallScore}</text>
-        <text x="${cx}" y="${cy + 21}" text-anchor="middle" fill="#9ca3af" font-size="8" font-weight="800" letter-spacing="1">OVERALL</text>
-      </g>
-    </svg>
-  `;
-}
-
-function renderKpiConstellationTab() {
-  const root = document.getElementById('kpiConstellationRoot');
-  const d = state.kpiAnalysis;
-  if (!root || !d) return;
-
-  const f = state.kpiFilters;
-  const rc = d.roleCounts || {};
-  const roles = [
-    { key: 'ALL', label: `🌐 General (${rc.ALL ?? d.games ?? 0})`, count: rc.ALL ?? d.games ?? 0 },
-    { key: 'TOP', label: `TOP (${rc.TOP ?? 0})`, count: rc.TOP ?? 0 },
-    { key: 'JGL', label: `JGL (${rc.JGL ?? 0})`, count: rc.JGL ?? 0 },
-    { key: 'MID', label: `MID (${rc.MID ?? 0})`, count: rc.MID ?? 0 },
-    { key: 'ADC', label: `ADC (${rc.ADC ?? 0})`, count: rc.ADC ?? 0 },
-    { key: 'SUP', label: `SUP (${rc.SUP ?? 0})`, count: rc.SUP ?? 0 },
-  ];
-  const currentRiotId = `${d.summoner?.gameName || 'MAVA'}#${d.summoner?.tagLine || 'NKP'}`;
-  const isHomeProfile = currentRiotId.toLowerCase() === state.homeRiotId.toLowerCase();
-  const champs = d.availableChampions || state.summonerBundle?.allChampionsList || [];
-  const activeAvatar = f.champion !== 'ALL'
-    ? (champs.find((c) => c.name.toLowerCase() === f.champion.toLowerCase())?.icon || d.summoner?.profileIcon)
-    : d.summoner?.profileIcon;
-
-  const eloColor = f.targetElo === 'MASTER' ? '#a855f7' : f.targetElo === 'DIAMOND' ? '#38bdf8' : '#34d399';
-  const improveId = d.skillToImprove?.id;
-  const cats = d.categories || [];
-  const subTabs = [{ id: 'overview', label: '✦ OVERVIEW' }, ...cats.map((c) => ({ id: c.id, label: `${c.icon} ${c.label}` }))];
-
-  let bodyHtml = '';
-  if (!d.hasData) {
-    bodyHtml = `
-      <div class="panel-card" style="padding:22px; text-align:center; border-color:rgba(255,30,66,0.35);">
-        <div style="font-size:1.05rem; font-weight:900; color:#fff; margin-bottom:6px;">
-          0 partidas encontradas en ${esc(f.role === 'ALL' ? 'este perfil' : f.role)} ${f.champion !== 'ALL' ? `con ${esc(f.champion)}` : ''}
-        </div>
-        <div class="text-muted" style="font-size:0.8rem; margin-bottom:12px;">
-          Tus KPIs son 100% reales de tu perfil (${esc(currentRiotId)}): no se muestran estadísticas inventadas ni mezcladas de otras líneas.
-        </div>
-        <button id="kpiResetToGeneralBtn" class="btn btn-primary btn-xs">Volver a 🌐 General</button>
-      </div>
-    `;
-  } else if (f.activeSubTab === 'overview') {
-    const regularCats = cats.filter((c) => c.id !== improveId);
-    const orderedCards = [...regularCats, ...(d.skillToImprove ? [d.skillToImprove] : [])];
-
-    bodyHtml = `
-      <div class="kpi-overview-grid">
-        <div class="kpi-cards-2col">
-          ${orderedCards.map((c) => {
-            const isWorst = c.id === improveId;
-            const ringTone = c.score >= 72 ? 'cyan' : c.score >= 50 ? 'amber' : 'crimson';
-            return `
-              <div class="kpi-cat-card ${isWorst ? 'improve-focus' : ''}" data-cat-jump="${esc(c.id)}">
-                <div class="kpi-cat-head">
-                  <span>${c.icon} ${esc(c.label)}</span>
-                  ${isWorst ? `<span class="kpi-improve-pill">SKILL TO IMPROVE</span>` : ''}
-                </div>
-                <div class="kpi-cat-body">
-                  <div class="kpi-vs-badges">
-                    <img src="${esc(activeAvatar || '')}" alt="Player" />
-                    <span>vs</span>
-                    <span class="mono" style="color:${eloColor}; font-weight:900;">${esc(d.targetEloLabel)}</span>
-                  </div>
-                  ${renderScoreRingSvg(c.score, '', ringTone, 54)}
-                </div>
-              </div>
-            `;
-          }).join('')}
-        </div>
-
-        <div class="kpi-constellation-panel">
-          <div style="width:100%; display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-            <span style="font-size:0.72rem; font-weight:800; color:var(--text-muted); letter-spacing:0.06em;">CONSTELACIÓN DE RENDIMIENTO (${esc(f.champion === 'ALL' ? 'PERFIL GLOBAL' : f.champion.toUpperCase())} · ${esc(f.role === 'ALL' ? 'TODAS LAS LÍNEAS' : f.role)})</span>
-            <span class="badge mono" style="border-color:var(--neon-red); color:#ff6b81;">Haz clic en cualquier nodo</span>
-          </div>
-          ${renderKpiSvgConstellation(d)}
-        </div>
-      </div>
-    `;
-  } else {
-    const activeCat = cats.find((c) => c.id === f.activeSubTab) || cats[0];
-    const ringTone = activeCat.score >= 72 ? 'cyan' : activeCat.score >= 50 ? 'amber' : 'crimson';
-    bodyHtml = `
-      <div class="panel-card" style="display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap; border-color:rgba(255,30,66,0.35);">
-        <div style="display:flex; align-items:center; gap:12px;">
-          ${renderScoreRingSvg(activeCat.score, '', ringTone, 64)}
-          <div>
-            <div style="font-size:1.1rem; font-weight:900;">${activeCat.icon} ${esc(activeCat.label)}</div>
-            <div style="font-size:0.78rem; color:var(--text-muted);">Comparativa directa contra benchmark <strong>${esc(d.targetEloLabel)}</strong> en ${d.games} partidas</div>
-          </div>
-        </div>
-        <button class="btn btn-xs" id="kpiBackOverviewBtn">← Volver al Overview</button>
-      </div>
-
-      <div class="kpi-drill-grid">
-        ${(activeCat.submetrics || []).map((s) => {
-          const barColor = s.status === 'strong' ? 'var(--emerald)' : s.status === 'weak' ? 'var(--neon-red)' : 'var(--gold)';
-          return `
-            <div class="kpi-submetric-card">
-              <div style="display:flex; justify-content:space-between; align-items:baseline;">
-                <strong style="font-size:0.8rem;">${esc(s.label)}</strong>
-                <span class="mono" style="font-weight:900; color:${barColor};">${s.score}/100</span>
-              </div>
-              <div class="kpi-submetric-bar">
-                <div class="kpi-submetric-fill" style="width:${s.score}%; background:${barColor};"></div>
-              </div>
-              <div class="mono" style="display:flex; justify-content:space-between; font-size:0.73rem;">
-                <span>Actual: <strong style="color:#fff;">${esc(s.valueText)}</strong></span>
-                <span class="text-muted">Meta ${esc(d.targetEloLabel)}: ${esc(s.targetText)}</span>
-              </div>
-            </div>
-          `;
-        }).join('')}
-      </div>
-    `;
-  }
-
-  root.innerHTML = `
-    <div class="kpi-topbar">
-      <div class="kpi-role-bar" id="kpiRoleBar">
-        ${roles.map((r) => `<button class="kpi-role-btn ${f.role === r.key ? 'active' : ''} ${r.count === 0 && r.key !== 'ALL' ? 'empty' : ''}" data-kpi-role="${r.key}">${esc(r.label)}</button>`).join('')}
-      </div>
-
-      <div class="kpi-filter-controls">
-        ${!isHomeProfile ? `<button id="kpiBackHomeBtn" class="btn btn-primary btn-xs">⬅ Volver a ${esc(state.homeRiotId)}</button>` : ''}
-        <div class="mono" style="font-size:0.76rem; padding:4px 10px; background:#07070a; border:1px solid var(--border); border-radius:7px;">
-          <strong>${d.games}</strong> Partidas (${d.sampleSource === 'recent_role_matches' ? 'Historial rol' : 'Season Ranked'}) · <strong style="color:${d.winRate >= 50 ? 'var(--emerald)' : 'var(--crimson)'};">${d.winRate}%</strong> WR · <strong>${d.kda}</strong> KDA
-        </div>
-        <select id="kpiChampSelect" class="input-dark" style="min-width:155px;">
-          <option value="ALL">Todos los Campeones</option>
-          ${champs.map((c) => `<option value="${esc(c.name)}" ${f.champion.toLowerCase() === c.name.toLowerCase() ? 'selected' : ''}>${esc(c.name)} (${c.games}G)</option>`).join('')}
-        </select>
-        <select id="kpiEloSelect" class="input-dark">
-          <option value="EMERALD" ${f.targetElo === 'EMERALD' ? 'selected' : ''}>VS ESMERALDA</option>
-          <option value="DIAMOND" ${f.targetElo === 'DIAMOND' ? 'selected' : ''}>VS DIAMANTE</option>
-          <option value="MASTER" ${f.targetElo === 'MASTER' ? 'selected' : ''}>VS MASTER+</option>
-        </select>
-      </div>
-    </div>
-
-    <div class="kpi-subtabs" id="kpiSubTabsBar">
-      ${subTabs.map((t) => `<button class="kpi-subtab ${f.activeSubTab === t.id ? 'active' : ''}" data-kpi-sub="${esc(t.id)}">${esc(t.label)}</button>`).join('')}
-    </div>
-
-    ${bodyHtml}
-
-    <div class="kpi-insights-grid">
-      <div class="kpi-insight-card green">
-        <div style="font-size:0.78rem; font-weight:900; color:var(--emerald);">✔ PUNTOS FUERTES</div>
-        <div class="kpi-insight-list">
-          ${(d.strengths || []).map((st) => `
-            <div class="kpi-insight-item">
-              <div style="display:flex; justify-content:space-between; gap:6px;">
-                <strong style="color:#d1fae5;">${esc(st.title)}</strong>
-                <span class="mono" style="color:var(--emerald); font-weight:800;">${st.score}</span>
-              </div>
-              <div class="text-muted" style="font-size:0.71rem; margin-top:2px;">${esc(st.detail)}</div>
-            </div>
-          `).join('')}
-        </div>
-      </div>
-
-      <div class="kpi-insight-card red">
-        <div style="font-size:0.78rem; font-weight:900; color:#ff4d6d;">✖ PUNTOS FLOJOS</div>
-        <div class="kpi-insight-list">
-          ${(d.weaknesses || []).map((wk) => `
-            <div class="kpi-insight-item">
-              <div style="display:flex; justify-content:space-between; gap:6px;">
-                <strong style="color:#fecdd3;">${esc(wk.title)}</strong>
-                <span class="mono" style="color:var(--neon-red); font-weight:800;">${wk.score}</span>
-              </div>
-              <div class="text-muted" style="font-size:0.71rem; margin-top:2px;">${esc(wk.detail)}</div>
-            </div>
-          `).join('')}
-        </div>
-      </div>
-
-      <div class="kpi-insight-card gold">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <span style="font-size:0.78rem; font-weight:900; color:var(--gold);">🎯 QUÉ MEJORAR</span>
-          <button id="kpiAskGeminiBtn" class="btn btn-primary btn-xs">🧠 Plan Coach IA</button>
-        </div>
-        <div class="kpi-insight-list">
-          ${(d.improvementPlan || []).map((tip, i) => `
-            <div class="kpi-insight-item">
-              <strong style="color:var(--gold);">#${i + 1}</strong> ${esc(tip)}
-            </div>
-          `).join('')}
-        </div>
-      </div>
-    </div>
-  `;
-
-  // Bind KPI tab controls
-  document.getElementById('kpiBackHomeBtn')?.addEventListener('click', () => openSummonerProfile(state.homeRiotId, state.homeRegion));
-  document.getElementById('kpiResetToGeneralBtn')?.addEventListener('click', () => {
-    state.kpiFilters.role = 'ALL';
-    state.kpiFilters.champion = 'ALL';
-    loadAndRenderKpiAnalysis();
-  });
-  root.querySelectorAll('[data-kpi-role]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.kpiFilters.role = btn.dataset.kpiRole;
-      loadAndRenderKpiAnalysis();
-    });
-  });
-  document.getElementById('kpiChampSelect')?.addEventListener('change', (e) => {
-    state.kpiFilters.champion = e.target.value;
-    loadAndRenderKpiAnalysis();
-  });
-  document.getElementById('kpiEloSelect')?.addEventListener('change', (e) => {
-    state.kpiFilters.targetElo = e.target.value;
-    loadAndRenderKpiAnalysis();
-  });
-  root.querySelectorAll('[data-kpi-sub]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.kpiFilters.activeSubTab = btn.dataset.kpiSub;
-      renderKpiConstellationTab();
-    });
-  });
-  root.querySelectorAll('[data-cat-jump]').forEach((el) => {
-    el.addEventListener('click', () => {
-      state.kpiFilters.activeSubTab = el.dataset.catJump;
-      renderKpiConstellationTab();
-    });
-  });
-  document.getElementById('kpiBackOverviewBtn')?.addEventListener('click', () => {
-    state.kpiFilters.activeSubTab = 'overview';
-    renderKpiConstellationTab();
-  });
-  document.getElementById('kpiAskGeminiBtn')?.addEventListener('click', () => {
-    switchTab('coach');
-    document.getElementById('coachProtocolSelect').value = 'kpi';
-    toggleMatchupFields();
-    sendCoachQuery({
-      protocol: 'kpi',
-      champion: f.champion !== 'ALL' ? f.champion.toLowerCase() : 'yasuo',
-      message: `Analiza mi constelación KPI (Overall ${d.overallScore}/100 vs ${d.targetEloLabel}, filtro Campeón: ${f.champion}, Línea: ${f.role}). Mis puntos flojos son: ${(d.weaknesses || []).map((w) => `${w.title} (${w.detail})`).join('; ')}. Dame 3 objetivos concretos para mi próxima sesión.`,
-    });
-  });
-}
-
 // ==================== TAB 4: MATCHUPS HIGH-ELO (DPM.LOL STYLE) ====================
 function formatMuTwitchParam(totalSec) {
   const s = Math.max(0, Math.round(Number(totalSec || 0)));
@@ -3010,8 +2718,8 @@ function renderMatchupsTab() {
           <div style="display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap;">
             <span class="mu-plat-ico ${activeVod.provider === 'twitch' ? 'is-twitch' : 'is-youtube'}">${activeVod.provider === 'twitch' ? '📺' : '▶'}</span>
             <strong class="${activeVod.creator ? creatorTextCls(activeVod.creator) : ''}" style="font-size:0.9rem; cursor:${activeVod.creatorSlug ? 'pointer' : 'default'};" ${activeVod.creatorSlug ? `data-mu-open-hub="${esc(activeVod.creatorSlug)}"` : ''}>${esc(activeVod.playerName)}</strong>
-            ${activeVod.tierImage ? `<img src="${esc(activeVod.tierImage)}" style="width:20px; height:20px; object-fit:contain;" title="${esc(activeVod.tierEs)}" />` : ''}
-            <span class="mono" style="font-size:0.7rem; color:${activeVod.tierColor || '#fbbf24'}; font-weight:800;">${esc(activeVod.tierEs)}${activeVod.lp ? ` · ${activeVod.lp} LP` : ''}</span>
+            ${activeVod.tierImage ? `<img src="${esc(activeVod.tierImage)}" style="width:28px; height:28px; object-fit:contain; filter:drop-shadow(0 0 8px ${getTierColor(activeVod.tier, activeVod.tierColor)}55);" title="${esc(activeVod.tierEs)}" />` : ''}
+            <span class="mono" style="font-size:0.76rem; color:${getTierColor(activeVod.tier, activeVod.tierColor)}; font-weight:900;">${esc(activeVod.tierEs)}${activeVod.lp ? ` · ${activeVod.lp} LP` : ''}</span>
             <span style="font-size:0.75rem; color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:440px;">${esc(activeVod.title)}</span>
           </div>
           <div style="display:flex; gap:6px; align-items:center;">
@@ -3137,7 +2845,8 @@ function renderMatchupsTab() {
                 <span class="mu-plat-ico ${v.provider === 'twitch' ? 'is-twitch' : 'is-youtube'}" title="${v.provider === 'twitch' ? 'Twitch VOD' : 'YouTube VOD'}">${v.provider === 'twitch' ? '📺' : '▶'}</span>
                 <div style="min-width:0; display:flex; align-items:center; gap:6px;">
                   <span class="${v.creator ? creatorTextCls(v.creator) : ''}" style="font-size:0.82rem; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" ${v.creatorSlug ? `data-mu-open-hub="${esc(v.creatorSlug)}"` : ''}>${esc(v.playerName)}</span>
-                  ${v.tierImage ? `<img src="${esc(v.tierImage)}" style="width:18px; height:18px; object-fit:contain; flex-shrink:0;" title="${esc(v.tierEs)}${v.lp ? ` (${v.lp} LP)` : ''}" />` : ''}
+                  ${v.tierImage ? `<img src="${esc(v.tierImage)}" style="width:26px; height:26px; object-fit:contain; flex-shrink:0;" title="${esc(v.tierEs)}${v.lp ? ` (${v.lp} LP)` : ''}" />` : ''}
+                  ${v.lp ? `<span class="mono" style="font-size:0.7rem; font-weight:800; color:${getTierColor(v.tier, v.tierColor)}; flex-shrink:0;">${v.lp} LP</span>` : ''}
                 </div>
               </div>
 
@@ -3420,22 +3129,1947 @@ async function sendCoachQuery(override = null) {
   }
 }
 
+// ==================== TAB 4B: CLASIFICACIÓN (SOLOQ · GLOBAL · OTPS) ====================
+const LDR_REGIONS = [
+  { id: 'global', label: '🌍 GLOBAL (Major Regions)' },
+  { id: 'euw', label: 'EUW' },
+  { id: 'kr', label: 'KR' },
+  { id: 'na', label: 'NA' },
+  { id: 'eune', label: 'EUNE' },
+  { id: 'tw', label: 'TW' },
+  { id: 'br', label: 'BR' },
+  { id: 'lan', label: 'LAN' },
+  { id: 'las', label: 'LAS' },
+  { id: 'jp', label: 'JP' },
+  { id: 'tr', label: 'TR' },
+  { id: 'oce', label: 'OCE' }
+];
+
+function getLdrActiveRegion() {
+  return state.ladder.tab === 'otps' ? state.ladder.otpRegion : state.ladder.region;
+}
+
+function setLdrActiveRegion(reg) {
+  if (state.ladder.tab === 'otps') state.ladder.otpRegion = reg;
+  else state.ladder.region = reg;
+}
+
+function ensureLadderLoaded() {
+  if (!state.ladder.data && !state.ladder.loading) {
+    loadLadderData(false);
+  }
+}
+
+async function loadLadderData(forceRefresh = false) {
+  const ld = state.ladder;
+  const activeReg = getLdrActiveRegion();
+  const cKey = ld.tab === 'otps'
+    ? `otps:${activeReg}:${ld.champion || 'ALL'}:${ld.role}:${ld.sortBy}`
+    : `soloq:${activeReg}:${ld.role}:${ld.proOnly ? 1 : 0}:p${ld.page}`;
+
+  if (!forceRefresh && ld.cache[cKey] && (Date.now() - ld.cache[cKey].ts) < 240_000) {
+    ld.data = ld.cache[cKey].data;
+    ld.loading = false;
+    ld.error = null;
+    renderLadderTab();
+    return;
+  }
+
+  ld.loading = true;
+  ld.error = null;
+  renderLadderTab();
+
+  try {
+    const qs = new URLSearchParams({
+      tab: ld.tab,
+      region: activeReg,
+      role: ld.role,
+      ...(ld.tab === 'soloq' ? { proOnly: ld.proOnly ? '1' : '0', page: String(ld.page || 1) } : {}),
+      ...(ld.tab === 'otps' ? { champion: ld.champion || '', sortBy: ld.sortBy || 'rank' } : {}),
+      ...(forceRefresh ? { refresh: '1' } : {})
+    });
+    const res = await fetch(`/api/ladder?${qs.toString()}`);
+    const json = await res.json();
+    if (!res.ok) throw new Error(json?.error || `HTTP ${res.status}`);
+    ld.data = json;
+    ld.cache[cKey] = { ts: Date.now(), data: json };
+  } catch (err) {
+    ld.error = err.message || 'Error cargando clasificación';
+  } finally {
+    ld.loading = false;
+    renderLadderTab();
+  }
+}
+
+function filterLadderPlayersClient(players = []) {
+  const q = String(state.ladder.search || '').trim().toLowerCase();
+  if (!q) return players;
+  return players.filter(p =>
+    p.riotId?.toLowerCase().includes(q)
+    || p.proTeam?.name?.toLowerCase().includes(q)
+    || p.proTeam?.acronym?.toLowerCase().includes(q)
+    || p.champion?.name?.toLowerCase().includes(q)
+    || p.server?.toLowerCase().includes(q)
+    || p.topChampions?.some(c => c.name?.toLowerCase().includes(q))
+  );
+}
+
+function renderLadderPodiumAndTableHtml() {
+  const ld = state.ladder;
+  const d = ld.data;
+  const activeReg = getLdrActiveRegion();
+  const isOtp = ld.tab === 'otps';
+
+  if (ld.error) {
+    return `<div class="panel-card" style="color:#fca5a5; border-color:rgba(239,68,68,0.45);">⚠ ${esc(ld.error)}</div>`;
+  }
+  if (ld.loading && !d?.players?.length) {
+    return `
+      <div class="panel-card mono" style="padding:30px; text-align:center; color:var(--text-muted);">
+        Cargando clasificación ${isOtp ? 'de OTPs' : 'SoloQ'} (${esc(activeReg.toUpperCase())})...
+      </div>
+    `;
+  }
+
+  const allPlayers = filterLadderPlayersClient(d?.players || []);
+  if (!allPlayers.length) {
+    return `
+      <div class="panel-card mono" style="padding:26px; text-align:center; color:var(--text-muted);">
+        Sin jugadores para estos filtros. Prueba quitar la búsqueda o cambiar de rol/región.
+      </div>
+    `;
+  }
+
+  const cutoffsHtml = !isOtp && d?.cutoffs ? (
+    activeReg === 'global' && d.globalCutoffs ? `
+      <div class="ldr-cutoff-grid">
+        <div class="ldr-cutoff-card">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <img src="https://opgg-static.akamaized.net/images/medals_new/challenger.png" alt="Challenger" />
+            <span class="mono" style="font-size:0.74rem; font-weight:800; color:#cbd5e1;">CHALLENGER CUT-OFFS</span>
+          </div>
+          <span class="mono" style="font-size:0.78rem; font-weight:800; color:#facc15;">
+            EUW ${d.globalCutoffs.euw?.challCutoffLp || 2480} · KR ${d.globalCutoffs.kr?.challCutoffLp || 1882} · NA ${d.globalCutoffs.na?.challCutoffLp || 1999} LP
+          </span>
+        </div>
+        <div class="ldr-cutoff-card">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <img src="https://opgg-static.akamaized.net/images/medals_new/grandmaster.png" alt="GM" />
+            <span class="mono" style="font-size:0.74rem; font-weight:800; color:#cbd5e1;">GRANDMASTER CUT-OFFS</span>
+          </div>
+          <span class="mono" style="font-size:0.78rem; font-weight:800; color:#f87171;">
+            EUW ${d.globalCutoffs.euw?.gmCutoffLp || 1870} · KR ${d.globalCutoffs.kr?.gmCutoffLp || 1378} · NA ${d.globalCutoffs.na?.gmCutoffLp || 1378} LP
+          </span>
+        </div>
+      </div>
+    ` : `
+      <div class="ldr-cutoff-grid">
+        <div class="ldr-cutoff-card">
+          <span class="mono" style="font-size:0.75rem; font-weight:800; color:#cbd5e1;">CHALLENGER CUT-OFF</span>
+          <div style="display:flex; align-items:center; gap:10px;">
+            <img src="https://opgg-static.akamaized.net/images/medals_new/challenger.png" alt="Challenger" style="filter:drop-shadow(0 0 8px rgba(250,204,21,0.45));" />
+            <strong class="mono" style="font-size:1.18rem; color:#facc15;">${d.cutoffs.challCutoffLp} <span style="font-size:0.74rem; opacity:0.82;">LP</span></strong>
+          </div>
+        </div>
+        <div class="ldr-cutoff-card">
+          <span class="mono" style="font-size:0.75rem; font-weight:800; color:#cbd5e1;">GRANDMASTER CUT-OFF</span>
+          <div style="display:flex; align-items:center; gap:10px;">
+            <img src="https://opgg-static.akamaized.net/images/medals_new/grandmaster.png" alt="GM" style="filter:drop-shadow(0 0 8px rgba(248,113,113,0.45));" />
+            <strong class="mono" style="font-size:1.18rem; color:#f87171;">${d.cutoffs.gmCutoffLp} <span style="font-size:0.74rem; opacity:0.82;">LP</span></strong>
+          </div>
+        </div>
+      </div>
+    `
+  ) : '';
+
+  const top3 = allPlayers.slice(0, 3);
+  const rest = allPlayers.slice(3);
+
+  const podiumHtml = `
+    <div class="ldr-podium-grid">
+      ${top3.map((p, idx) => {
+        const pos = idx + 1;
+        const posColor = pos === 1 ? '#fbbf24' : pos === 2 ? '#93c5fd' : '#fb923c';
+        const nameCls = p.creator ? creatorTextCls(p.creator) : '';
+        const tierCol = getTierColor(p.tier, p.tierColor);
+        if (isOtp) {
+          return `
+            <div class="ldr-podium-card pos-${pos}" data-ldr-open-prof="${esc(p.riotId)}" data-ldr-reg="${esc(p.regionCode)}" data-ldr-icon="${esc(p.profileIcon)}" data-ldr-tier="${esc(p.tierEs)}">
+              <div class="ldr-podium-head">
+                <div style="display:flex; align-items:center; gap:7px; min-width:0;">
+                  <strong class="mono" style="font-size:1.25rem; color:${posColor};">${p.rank}</strong>
+                  <span class="ldr-srv-badge mono">${esc(p.server)}</span>
+                  <div class="ldr-podium-id">
+                    <img class="ldr-podium-avatar" src="${esc(p.profileIcon || 'https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon29.jpg')}" alt="" />
+                    <div style="min-width:0;">
+                      <div class="${nameCls}" style="font-size:0.9rem; font-weight:800; color:#f8fafc; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(p.gameName)}</div>
+                      <div class="mono" style="font-size:0.68rem; color:#64748b;">#${esc(p.tagLine)}</div>
+                    </div>
+                  </div>
+                </div>
+                ${p.champion ? `
+                  <div class="ldr-otp-champ-box" title="${esc(p.champion.name)} · ${p.playRate}% de sus partidas">
+                    <img src="${esc(p.champion.icon)}" alt="${esc(p.champion.name)}" />
+                    <span class="ldr-otp-play-tag mono">${p.playRate}%</span>
+                  </div>
+                ` : ''}
+              </div>
+
+              <div class="ldr-podium-lp">
+                <div class="ldr-podium-lp-main mono" style="color:${tierCol}; text-shadow:0 0 18px ${tierCol}33;">
+                  ${p.tierImage ? `<img src="${esc(p.tierImage)}" alt="${esc(p.tier)}" style="filter:drop-shadow(0 0 10px ${tierCol}55);" />` : ''}
+                  <span>${p.lp} <span style="font-size:0.95rem; opacity:0.82;">LP</span></span>
+                </div>
+                ${ld.sortBy === 'otp_score' ? `<span class="badge badge-gold mono" style="font-size:0.64rem;">⭐ OTP Score ${p.otpScore.toLocaleString('es-ES')}</span>` : ''}
+              </div>
+
+              <div class="ldr-podium-foot mono">
+                <div class="ldr-champ-minis">
+                  ${p.champion ? `<img src="${esc(p.champion.icon)}" title="${esc(p.champion.name)}" />` : ''}
+                  ${(p.otherChampions || []).slice(0, 2).map(oc => `<img src="${esc(oc.icon)}" title="${esc(oc.name)} (${oc.play}p)" style="opacity:0.75;" />`).join('')}
+                </div>
+                <div style="text-align:center;"><strong style="color:#60a5fa;">${p.kda}</strong><div style="font-size:0.6rem;color:#64748b;">KDA</div></div>
+                <div style="text-align:center;"><strong style="color:${p.champWinRate >= 55 ? '#34d399' : '#f1f5f9'};">${p.champWinRate}%</strong><div style="font-size:0.6rem;color:#64748b;">WR</div></div>
+                <div style="text-align:right;"><strong>${p.champPlay}</strong><div style="font-size:0.6rem;color:#64748b;">partidas</div></div>
+              </div>
+            </div>
+          `;
+        }
+        return `
+          <div class="ldr-podium-card pos-${pos}" data-ldr-open-prof="${esc(p.riotId)}" data-ldr-reg="${esc(p.regionCode)}" data-ldr-icon="${esc(p.profileIcon)}" data-ldr-tier="${esc(p.tierEs)}">
+            <div class="ldr-podium-head">
+              <div style="display:flex; align-items:center; gap:9px; min-width:0;">
+                <strong class="mono" style="font-size:1.3rem; color:${posColor};">${p.rank}</strong>
+                <div class="ldr-podium-id">
+                  <img class="ldr-podium-avatar" src="${esc(p.profileIcon || 'https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon29.jpg')}" alt="" />
+                  <div style="min-width:0;">
+                    <div style="display:flex; align-items:center; gap:5px;">
+                      <span class="${nameCls}" style="font-size:0.92rem; font-weight:800; color:#f8fafc; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(p.gameName)}</span>
+                      ${activeReg === 'global' ? `<span class="ldr-srv-badge mono">${esc(p.server)}</span>` : ''}
+                    </div>
+                    <div class="mono" style="font-size:0.68rem; color:#64748b;">#${esc(p.tagLine)}${p.proTeam?.acronym ? ` · <strong style="color:#fbbf24;">${esc(p.proTeam.acronym)}</strong>` : ''}</div>
+                  </div>
+                </div>
+              </div>
+              <div class="mono" style="text-align:right; flex-shrink:0;">
+                <div style="font-size:0.72rem; font-weight:800; color:#cbd5e1;">${esc(p.mainRole)}</div>
+                <div style="font-size:0.64rem; color:#64748b;">${p.rolePct}%</div>
+              </div>
+            </div>
+
+            <div class="ldr-podium-lp">
+              <div class="ldr-podium-lp-main mono" style="color:${tierCol}; text-shadow:0 0 18px ${tierCol}33;">
+                ${p.tierImage ? `<img src="${esc(p.tierImage)}" alt="${esc(p.tier)}" style="filter:drop-shadow(0 0 10px ${tierCol}55);" />` : ''}
+                <span>${p.lp} <span style="font-size:0.95rem; opacity:0.82;">LP</span></span>
+              </div>
+              <div class="mono" style="font-size:0.76rem; color:#94a3b8;">
+                <strong>${p.wins}W</strong> - <strong>${p.losses}L</strong> (${p.winRate}%)
+              </div>
+            </div>
+
+            <div class="ldr-podium-foot mono">
+              <div><strong style="font-size:0.86rem;color:#f1f5f9;">${p.totalGames}</strong><div style="font-size:0.6rem;color:#64748b;">partidas</div></div>
+              <div class="ldr-champ-minis">
+                ${(p.topChampions || []).map(c => `<img src="${esc(c.icon)}" title="${esc(c.name)} (${c.play}p · ${c.winRate}% WR)" />`).join('')}
+              </div>
+              <div style="text-align:right;"><strong style="font-size:0.86rem;color:#60a5fa;">${p.kda}</strong><div style="font-size:0.6rem;color:#64748b;">kda</div></div>
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+
+  const tableHtml = rest.length ? `
+    <div class="ldr-table">
+      ${isOtp ? `
+        <div class="ldr-table-head is-otp">
+          <span>#</span>
+          <span>Región</span>
+          <span>Jugador</span>
+          <span>Rango</span>
+          <span>Campeón · Uso</span>
+          <span class="ldr-hide-sm" style="text-align:center;">Partidas</span>
+          <span style="text-align:center;">KDA</span>
+          <span style="text-align:right;">WR</span>
+        </div>
+        ${rest.map(p => {
+          const nameCls = p.creator ? creatorTextCls(p.creator) : '';
+          const tierCol = getTierColor(p.tier, p.tierColor);
+          return `
+            <div class="ldr-row is-otp" data-ldr-open-prof="${esc(p.riotId)}" data-ldr-reg="${esc(p.regionCode)}" data-ldr-icon="${esc(p.profileIcon)}" data-ldr-tier="${esc(p.tierEs)}">
+              <strong class="mono" style="color:#94a3b8;">${p.rank}</strong>
+              <span class="ldr-srv-badge mono">${esc(p.server)}</span>
+              <div style="display:flex; align-items:center; gap:9px; min-width:0;">
+                <img src="${esc(p.profileIcon || 'https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon29.jpg')}" style="width:32px; height:32px; border-radius:7px; flex-shrink:0;" alt="" loading="lazy" />
+                <div style="min-width:0;">
+                  <div class="${nameCls}" style="font-size:0.84rem; font-weight:800; color:#f1f5f9; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(p.gameName)}</div>
+                  <div class="mono" style="font-size:0.66rem; color:#64748b;">#${esc(p.tagLine)}</div>
+                </div>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px;">
+                ${p.tierImage ? `<img class="ldr-row-medal" src="${esc(p.tierImage)}" style="filter:drop-shadow(0 0 6px ${tierCol}44);" alt="${esc(p.tier)}" />` : ''}
+                <strong class="mono" style="font-size:0.94rem; font-weight:900; color:${tierCol};">${p.lp} <span style="font-size:0.72rem; opacity:0.8;">LP</span></strong>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px;">
+                ${p.champion ? `<img src="${esc(p.champion.icon)}" style="width:28px; height:28px; border-radius:6px;" title="${esc(p.champion.name)}" loading="lazy" />` : ''}
+                <div>
+                  <div class="mono" style="font-size:0.82rem; font-weight:800; color:#f8fafc;">${p.playRate}%</div>
+                  <div style="font-size:0.62rem; color:#64748b;">${ld.sortBy === 'otp_score' ? `⭐ ${p.otpScore.toLocaleString('es-ES')}` : 'play rate'}</div>
+                </div>
+              </div>
+              <div class="mono ldr-hide-sm" style="text-align:center;">
+                <div style="font-size:0.82rem; font-weight:800;">${p.champPlay}</div>
+                <div style="font-size:0.6rem; color:#64748b;">partidas</div>
+              </div>
+              <div class="mono" style="text-align:center;">
+                <div style="font-size:0.82rem; font-weight:800; color:#60a5fa;">${p.kda}</div>
+                <div style="font-size:0.6rem; color:#64748b;">KDA</div>
+              </div>
+              <div class="mono" style="text-align:right;">
+                <div style="font-size:0.84rem; font-weight:800; color:${p.champWinRate >= 55 ? '#34d399' : '#f1f5f9'};">${p.champWinRate}%</div>
+                <div style="font-size:0.6rem; color:#64748b;">WR</div>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      ` : `
+        <div class="ldr-table-head">
+          <span>#</span>
+          <span>Jugador</span>
+          <span class="ldr-hide-sm" style="text-align:center;">Rol</span>
+          <span>Rango</span>
+          <span class="ldr-hide-sm">Winrate</span>
+          <span style="text-align:center;">KDA</span>
+          <span class="ldr-hide-sm" style="text-align:right;">Mejores campeones</span>
+        </div>
+        ${rest.map(p => {
+          const nameCls = p.creator ? creatorTextCls(p.creator) : '';
+          const tierCol = getTierColor(p.tier, p.tierColor);
+          return `
+            <div class="ldr-row" data-ldr-open-prof="${esc(p.riotId)}" data-ldr-reg="${esc(p.regionCode)}" data-ldr-icon="${esc(p.profileIcon)}" data-ldr-tier="${esc(p.tierEs)}">
+              <strong class="mono" style="color:#94a3b8;">${p.rank}</strong>
+              <div style="display:flex; align-items:center; gap:9px; min-width:0;">
+                <img src="${esc(p.profileIcon || 'https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon29.jpg')}" style="width:32px; height:32px; border-radius:7px; flex-shrink:0;" alt="" loading="lazy" />
+                <div style="min-width:0;">
+                  <div style="display:flex; align-items:center; gap:5px;">
+                    <span class="${nameCls}" style="font-size:0.84rem; font-weight:800; color:#f1f5f9; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(p.gameName)}</span>
+                    ${activeReg === 'global' ? `<span class="ldr-srv-badge mono">${esc(p.server)}</span>` : ''}
+                  </div>
+                  <div class="mono" style="font-size:0.65rem; color:#64748b;">#${esc(p.tagLine)}${p.proTeam?.acronym ? ` · <strong style="color:#fbbf24;">${esc(p.proTeam.acronym)}</strong>` : ''}</div>
+                </div>
+              </div>
+              <div class="mono ldr-hide-sm" style="text-align:center;">
+                <div style="font-size:0.74rem; font-weight:800; color:#cbd5e1;">${esc(p.mainRole)}</div>
+                <div style="font-size:0.62rem; color:#64748b;">${p.rolePct}%</div>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px;">
+                ${p.tierImage ? `<img class="ldr-row-medal" src="${esc(p.tierImage)}" style="filter:drop-shadow(0 0 6px ${tierCol}44);" alt="${esc(p.tier)}" />` : ''}
+                <strong class="mono" style="font-size:0.94rem; font-weight:900; color:${tierCol};">${p.lp} <span style="font-size:0.72rem; opacity:0.8;">LP</span></strong>
+              </div>
+              <div class="ldr-wr-wrap ldr-hide-sm">
+                <div class="ldr-wr-track">
+                  <div class="ldr-wr-fill" style="width:${Math.min(100, Math.max(0, p.winRate))}%;"></div>
+                  <span class="ldr-wr-text mono">${p.wins}W - ${p.losses}L</span>
+                </div>
+                <span class="ldr-wr-pct mono">${p.winRate}%</span>
+              </div>
+              <div class="mono" style="text-align:center; font-size:0.84rem; font-weight:800; color:#cbd5e1;">${p.kda}</div>
+              <div class="ldr-champ-minis ldr-hide-sm" style="justify-content:flex-end;">
+                ${(p.topChampions || []).map(c => `<img src="${esc(c.icon)}" title="${esc(c.name)} (${c.play}p · ${c.winRate}% WR)" loading="lazy" />`).join('')}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      `}
+    </div>
+  ` : '';
+
+  return `${cutoffsHtml}${podiumHtml}${tableHtml}`;
+}
+
+function bindLadderRowEvents(container) {
+  if (!container) return;
+  container.querySelectorAll('[data-ldr-open-prof]').forEach(el => {
+    el.addEventListener('mouseenter', () => {
+      prefetchSummonerProfile(el.dataset.ldrOpenProf, el.dataset.ldrReg);
+    });
+    el.addEventListener('click', () => {
+      switchTab('kpis');
+      openSummonerProfile(el.dataset.ldrOpenProf, el.dataset.ldrReg, {
+        icon: el.dataset.ldrIcon || '',
+        tierLabel: el.dataset.ldrTier || ''
+      });
+    });
+  });
+}
+
+function updateLadderBodyOnly() {
+  const body = document.getElementById('ldrContentBody');
+  if (!body) return;
+  body.innerHTML = renderLadderPodiumAndTableHtml();
+  bindLadderRowEvents(body);
+}
+
+function renderLadderTab() {
+  const root = document.getElementById('ladderRoot');
+  if (!root) return;
+  const ld = state.ladder;
+  const d = ld.data;
+  const isOtp = ld.tab === 'otps';
+  const activeReg = getLdrActiveRegion();
+  const roleShares = d?.roleShares || {};
+  const allChamps = state.staticData?.allChampions || [];
+  const selectedChampEntry = ld.champion ? findCatalogChampEntry(ld.champion) : null;
+
+  root.innerHTML = `
+    <div class="ldr-hero-card">
+      <div class="ldr-hero-top">
+        <div style="max-width:740px;">
+          <h2 style="font-size:1.35rem; font-weight:900; color:#fff; margin-bottom:5px;">
+            ${isOtp ? '💎 Ránking de OTPs' : '🏆 Ránking SoloQ'}
+          </h2>
+          ${isOtp ? `
+            <ul style="padding-left:18px; font-size:0.78rem; color:#94a3b8; line-height:1.45;">
+              <li>Un OTP es un jugador que ha jugado con el mismo campeón más del 50% del tiempo (Diamante+ con ≥10 partidas).</li>
+              <li>El modo <strong>Rango</strong> ordena por Elo/LP puro; <strong>Puntuación OTP</strong> premia además el % de dedicación y el volumen de partidas.</li>
+            </ul>
+          ` : `
+            <p style="font-size:0.8rem; color:#94a3b8; line-height:1.45;">
+              Explora los mejores jugadores Challenger y Grandmaster por región o en el ránking Global, sus campeones principales, winrates, KDA y roles. Haz clic en cualquier jugador para abrir su perfil dentro de la app.
+            </p>
+          `}
+        </div>
+        <img src="https://ddragon.leagueoflegends.com/cdn/16.23.1/img/champion/${isOtp ? 'Annie' : 'Orianna'}.png" style="width:60px; height:60px; border-radius:12px; border:1px solid rgba(255,255,255,0.16);" alt="" />
+      </div>
+
+      <div class="ldr-subtabs">
+        <button type="button" class="ldr-subtab ${!isOtp ? 'active' : ''}" data-ldr-subtab="soloq">SoloQ</button>
+        <button type="button" class="ldr-subtab ${isOtp ? 'active' : ''}" data-ldr-subtab="otps">OTPs</button>
+      </div>
+    </div>
+
+    <div class="ldr-controls-bar">
+      <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+        ${['ALL', 'TOP', 'JGL', 'MID', 'ADC', 'SUP'].map(r => `
+          <button type="button" class="ldr-role-btn ${ld.role === r ? 'active' : ''}" data-ldr-role="${r}">
+            <span>${r === 'ALL' ? '✱' : r}</span>
+            ${!isOtp && r !== 'ALL' && roleShares[r] != null ? `<span class="mono" style="font-size:0.58rem; opacity:0.72;">${roleShares[r]}%</span>` : ''}
+          </button>
+        `).join('')}
+      </div>
+
+      <div style="display:flex; align-items:center; gap:8px; flex:1; justify-content:center; min-width:220px; max-width:440px;">
+        ${isOtp ? `
+          <div class="ldr-champ-picker-anchor" style="display:flex; gap:6px; align-items:center; width:100%;">
+            <button type="button" id="ldrChampPickBtn" class="btn" style="flex:1; justify-content:space-between; padding:6px 10px;">
+              <span style="display:flex; align-items:center; gap:7px;">
+                ${selectedChampEntry ? `<img src="${esc(selectedChampEntry.icon)}" style="width:20px; height:20px; border-radius:4px;" alt="" />` : '<span>🔍</span>'}
+                <span>${esc(selectedChampEntry ? selectedChampEntry.name : 'Todos los campeones (OTPs)')}</span>
+              </span>
+              <span style="color:#64748b;">▾</span>
+            </button>
+            ${ld.champion ? `<button type="button" id="ldrChampClearBtn" class="btn btn-xs">✕</button>` : ''}
+            ${ld.pickerOpen ? `
+              <div class="mu-champ-popover" style="left:0; right:auto;">
+                <input id="ldrPopSearchInput" type="text" class="input-dark" placeholder="Busca un campeón..." value="${esc(ld.pickerQuery)}" style="width:100%; font-size:0.78rem;" />
+                <div class="mu-pop-grid" id="ldrPopGrid">
+                  <div class="mu-pop-item" data-ldr-pick-champ="">
+                    <div style="width:34px; height:34px; border-radius:6px; background:#111827; display:flex; align-items:center; justify-content:center; font-weight:900; color:#94a3b8; border:1px solid rgba(255,255,255,0.14);">✱</div>
+                    <span>Todos</span>
+                  </div>
+                  ${allChamps.filter(c => !ld.pickerQuery || c.name.toLowerCase().includes(ld.pickerQuery.toLowerCase()) || c.ddKey.toLowerCase().includes(ld.pickerQuery.toLowerCase())).slice(0, 72).map(ch => `
+                    <div class="mu-pop-item" data-ldr-pick-champ="${esc(ch.ddKey)}">
+                      <img src="${esc(ch.icon)}" alt="${esc(ch.name)}" loading="lazy" />
+                      <span>${esc(ch.name)}</span>
+                    </div>
+                  `).join('')}
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        ` : ''}
+        <input id="ldrSearchInput" type="text" class="input-dark" placeholder="${isOtp ? 'Filtrar jugador...' : 'Filtrar jugador, equipo o campeón...'}" value="${esc(ld.search)}" style="width:100%; font-size:0.78rem; padding:6px 10px;" />
+      </div>
+
+      <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
+        <select id="ldrRegionSel" class="select-dark compact-select mono" style="font-size:0.74rem;">
+          ${LDR_REGIONS.map(r => `<option value="${r.id}" ${activeReg === r.id ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}
+        </select>
+
+        ${isOtp ? `
+          <div class="seg" title="Rango ordena por LP/Elo; Puntuación OTP combina LP + % play rate + volumen de partidas">
+            <button type="button" class="seg-btn ${ld.sortBy === 'rank' ? 'active' : ''}" data-ldr-sort="rank">Rango</button>
+            <button type="button" class="seg-btn ${ld.sortBy === 'otp_score' ? 'active' : ''}" data-ldr-sort="otp_score">Puntuación OTP</button>
+          </div>
+        ` : `
+          <div class="seg">
+            <button type="button" class="seg-btn ${!ld.proOnly ? 'active' : ''}" data-ldr-pro="0">Todos</button>
+            <button type="button" class="seg-btn ${ld.proOnly ? 'active' : ''}" data-ldr-pro="1">🏆 Pro / Stream</button>
+          </div>
+        `}
+
+        <button type="button" class="btn btn-xs" id="ldrRefreshBtn" title="Actualizar clasificación en vivo">↻</button>
+      </div>
+    </div>
+
+    <div id="ldrContentBody" style="display:flex; flex-direction:column; gap:12px;">
+      ${renderLadderPodiumAndTableHtml()}
+    </div>
+  `;
+
+  bindLadderRowEvents(document.getElementById('ldrContentBody'));
+
+  root.querySelectorAll('[data-ldr-subtab]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.ldrSubtab;
+      if (ld.tab === next) return;
+      ld.tab = next;
+      ld.pickerOpen = false;
+      loadLadderData(false);
+    });
+  });
+
+  root.querySelectorAll('[data-ldr-role]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      ld.role = btn.dataset.ldrRole || 'ALL';
+      loadLadderData(false);
+    });
+  });
+
+  document.getElementById('ldrRegionSel')?.addEventListener('change', (e) => {
+    setLdrActiveRegion(e.target.value || 'euw');
+    loadLadderData(false);
+  });
+
+  root.querySelectorAll('[data-ldr-pro]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      ld.proOnly = btn.dataset.ldrPro === '1';
+      loadLadderData(false);
+    });
+  });
+
+  root.querySelectorAll('[data-ldr-sort]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      ld.sortBy = btn.dataset.ldrSort || 'rank';
+      loadLadderData(false);
+    });
+  });
+
+  document.getElementById('ldrRefreshBtn')?.addEventListener('click', () => loadLadderData(true));
+
+  const srchInp = document.getElementById('ldrSearchInput');
+  let ldrFilterTimer = null;
+  srchInp?.addEventListener('input', (e) => {
+    ld.search = e.target.value || '';
+    clearTimeout(ldrFilterTimer);
+    ldrFilterTimer = setTimeout(() => updateLadderBodyOnly(), 45);
+  });
+
+  document.getElementById('ldrChampPickBtn')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    ld.pickerOpen = !ld.pickerOpen;
+    ld.pickerQuery = '';
+    renderLadderTab();
+    document.getElementById('ldrPopSearchInput')?.focus();
+  });
+  document.getElementById('ldrChampClearBtn')?.addEventListener('click', () => {
+    ld.champion = '';
+    loadLadderData(false);
+  });
+  document.getElementById('ldrPopSearchInput')?.addEventListener('input', (e) => {
+    ld.pickerQuery = e.target.value || '';
+    const grid = document.getElementById('ldrPopGrid');
+    if (!grid) return;
+    const q = ld.pickerQuery.toLowerCase().trim();
+    const list = allChamps.filter(c => !q || c.name.toLowerCase().includes(q) || c.ddKey.toLowerCase().includes(q));
+    grid.innerHTML = `<div class="mu-pop-item" data-ldr-pick-champ=""><div style="width:34px; height:34px; border-radius:6px; background:#111827; display:flex; align-items:center; justify-content:center; font-weight:900; color:#94a3b8; border:1px solid rgba(255,255,255,0.14);">✱</div><span>Todos</span></div>${list.slice(0, 72).map(ch => `<div class="mu-pop-item" data-ldr-pick-champ="${esc(ch.ddKey)}"><img src="${esc(ch.icon)}" alt="${esc(ch.name)}" loading="lazy" /><span>${esc(ch.name)}</span></div>`).join('')}`;
+    grid.querySelectorAll('[data-ldr-pick-champ]').forEach(it => {
+      it.addEventListener('click', () => {
+        ld.champion = it.dataset.ldrPickChamp || '';
+        ld.pickerOpen = false;
+        loadLadderData(false);
+      });
+    });
+  });
+  root.querySelectorAll('[data-ldr-pick-champ]').forEach(it => {
+    it.addEventListener('click', () => {
+      ld.champion = it.dataset.ldrPickChamp || '';
+      ld.pickerOpen = false;
+      loadLadderData(false);
+    });
+  });
+}
+
+// ==================== TAB 4C: CLIPS & REPLAYS (ASCENT.GG STYLE) ====================
+function fmtRecDur(sec = 0) {
+  const s = Math.max(0, Math.round(Number(sec || 0)));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+    : `${m}:${String(r).padStart(2, '0')}`;
+}
+
+function fmtBytesGb(bytes = 0) {
+  const b = Number(bytes || 0);
+  if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  return `${Math.max(1, Math.round(b / (1024 * 1024)))} MB`;
+}
+
+async function ensureClipsLoaded(force = false) {
+  await loadClipsData(force);
+}
+
+function scheduleClipsLivePoll() {
+  const cl = state.clips;
+  if (cl.pollTimer) {
+    clearTimeout(cl.pollTimer);
+    cl.pollTimer = null;
+  }
+  if (state.selectedTab !== 'clips') return;
+  const st = cl.status;
+  const needsLiveTick = Boolean(st?.ffmpeg?.installing || st?.active?.recording || st?.active?.finalizing);
+  if (!needsLiveTick) return;
+  cl.pollTimer = setTimeout(async () => {
+    cl.pollTimer = null;
+    if (state.selectedTab !== 'clips') return;
+    const prevRec = Boolean(cl.status?.active?.recording || cl.status?.active?.finalizing);
+    const prevInst = Boolean(cl.status?.ffmpeg?.installing);
+    await refreshClipsStatusOnly();
+    const curRec = Boolean(cl.status?.active?.recording || cl.status?.active?.finalizing);
+    const curInst = Boolean(cl.status?.ffmpeg?.installing);
+    if ((prevRec && !curRec) || (prevInst && !curInst)) {
+      await loadClipsData(true);
+    } else {
+      updateClipsLiveBannerDom();
+      scheduleClipsLivePoll();
+    }
+  }, 900);
+}
+
+async function refreshClipsStatusOnly() {
+  try {
+    const res = await fetch('/api/recorder/status');
+    if (res.ok) state.clips.status = await res.json();
+  } catch { /* ignore */ }
+}
+
+async function loadClipsData(forceSelectNewest = false) {
+  const cl = state.clips;
+  cl.loading = true;
+  if (!cl.status) renderClipsTab();
+  try {
+    const [stRes, listRes] = await Promise.all([
+      fetch('/api/recorder/status'),
+      fetch('/api/recorder/recordings')
+    ]);
+    if (stRes.ok) cl.status = await stRes.json();
+    if (listRes.ok) {
+      const data = await listRes.json();
+      cl.items = Array.isArray(data.items) ? data.items : [];
+      if (forceSelectNewest || !cl.selectedId || !cl.items.some(x => x.id === cl.selectedId)) {
+        cl.selectedId = cl.items[0]?.id || null;
+      }
+    }
+  } catch { /* ignore */ }
+  cl.loading = false;
+  renderClipsTab();
+  scheduleClipsLivePoll();
+}
+
+function updateClipsLiveBannerDom() {
+  const cl = state.clips;
+  const st = cl.status;
+  const pillEl = document.getElementById('clpLiveStatusPill');
+  const progEl = document.getElementById('clpFfmpegStageEl');
+  const fillEl = document.getElementById('clpFfmpegFillEl');
+  if (pillEl && st) {
+    if (st.active?.recording) {
+      pillEl.textContent = `🔴 Grabando (${fmtRecDur(st.active.durationSec)}) · ${st.active.eventsCount || 0} eventos`;
+      pillEl.className = 'badge badge-red mono';
+    } else if (st.active?.finalizing) {
+      pillEl.textContent = '⏳ Finalizando MP4 y timeline...';
+      pillEl.className = 'badge badge-gold mono';
+    } else if (st.ffmpeg?.installed) {
+      pillEl.textContent = `🟢 Listo · ${st.ffmpeg.encoderLabel || 'H.264'}`;
+      pillEl.className = 'badge badge-emerald mono';
+    }
+  }
+  if (progEl && st?.ffmpeg) {
+    progEl.textContent = `${st.ffmpeg.stage || ''} (${st.ffmpeg.progressPct || 0}%)`;
+  }
+  if (fillEl && st?.ffmpeg) {
+    fillEl.style.width = `${Math.min(100, Math.max(0, st.ffmpeg.progressPct || 0))}%`;
+  }
+}
+
+function filteredClipsList() {
+  const cl = state.clips;
+  const q = String(cl.search || '').trim().toLowerCase();
+  return (cl.items || []).filter(it => {
+    if (cl.filter === 'clips' && it.type !== 'clip') return false;
+    if (cl.filter === 'matches' && it.type !== 'match') return false;
+    if (cl.filter === 'starred' && !it.starred) return false;
+    if (q) {
+      const hay = `${it.title || ''} ${it.meta?.champion || ''} ${it.meta?.enemyLaner || ''} ${it.meta?.gameMode || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderClipsListHtml(visibleList, selectedId) {
+  if (!visibleList.length) {
+    return '<div style="padding:20px; text-align:center; font-size:0.76rem; color:#64748b;">Sin resultados con este filtro.</div>';
+  }
+  return visibleList.map(it => {
+    const killsCount = (it.events || []).filter(e => e.kind === 'KILL' || e.kind === 'MULTIKILL').length;
+    const objCount = (it.events || []).filter(e => ['DRAGON', 'BARON', 'HERALD', 'ATAKHAN'].includes(e.kind)).length;
+    const clipMarkCount = (it.events || []).filter(e => e.kind === 'CLIP').length;
+    return `
+      <div class="clp-item-card ${selectedId === it.id ? 'active' : ''}" data-clp-select="${esc(it.id)}">
+        <div class="clp-thumb-box">
+          ${it.thumbPath ? `<img src="/api/recorder/thumb/${encodeURIComponent(it.id)}" alt="" loading="lazy" />` : '<span style="font-size:1.3rem;">🎥</span>'}
+          <span class="clp-dur-tag mono">${fmtRecDur(it.durationSec)}</span>
+        </div>
+        <div style="min-width:0; display:flex; flex-direction:column; justify-content:space-between;">
+          <div style="font-size:0.78rem; font-weight:800; color:#f1f5f9; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+            ${it.starred ? '⭐ ' : ''}${esc(it.title)}
+          </div>
+          <div class="mono" style="font-size:0.66rem; color:#94a3b8;">
+            ${it.meta?.kda ? `${esc(it.meta.kda)} · ` : ''}${fmtBytesGb(it.sizeBytes)}
+          </div>
+          <div class="mono" style="font-size:0.64rem; color:#cbd5e1; display:flex; gap:6px;">
+            <span class="badge ${it.type === 'clip' ? 'badge-gold' : 'badge-cyan'}" style="padding:1px 5px; font-size:0.58rem;">${it.type === 'clip' ? 'CLIP' : 'PARTIDA'}</span>
+            ${killsCount ? `<span>⚔${killsCount}</span>` : ''}
+            ${objCount ? `<span>🐉${objCount}</span>` : ''}
+            ${clipMarkCount ? `<span>⭐${clipMarkCount}</span>` : ''}
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function bindClipsRailSelection() {
+  const listEl = document.getElementById('clpListBox');
+  if (!listEl) return;
+  listEl.querySelectorAll('[data-clp-select]').forEach(card => {
+    card.addEventListener('click', () => {
+      state.clips.selectedId = card.dataset.clpSelect;
+      renderClipsTab();
+    });
+  });
+}
+
+function updateClipsRailOnly() {
+  const listEl = document.getElementById('clpListBox');
+  const cntEl = document.getElementById('clpVisibleCount');
+  if (!listEl) return renderClipsTab();
+  const visible = filteredClipsList();
+  if (cntEl) cntEl.textContent = String(visible.length);
+  listEl.innerHTML = renderClipsListHtml(visible, state.clips.selectedId);
+  bindClipsRailSelection();
+}
+
+function renderClipsTab() {
+  const root = document.getElementById('clipsRoot');
+  if (!root) return;
+  const cl = state.clips;
+  const st = cl.status || {};
+  const cfg = st.config || {};
+  const ff = st.ffmpeg || {};
+  const act = st.active || {};
+  const stor = st.storage || {};
+
+  const visibleList = filteredClipsList();
+  const sel = (cl.items || []).find(x => x.id === cl.selectedId) || visibleList[0] || null;
+  if (sel && cl.selectedId !== sel.id) cl.selectedId = sel.id;
+
+  const badgeCls = act.recording ? 'badge-red' : act.finalizing ? 'badge-gold' : ff.installed ? 'badge-emerald' : 'badge-cyan';
+  const badgeTxt = act.recording
+    ? `🔴 Grabando (${fmtRecDur(act.durationSec)}) · ${act.eventsCount || 0} eventos`
+    : act.finalizing
+      ? '⏳ Finalizando MP4 y timeline...'
+      : ff.installed
+        ? `🟢 Listo · ${ff.encoderLabel || 'H.264'}`
+        : (ff.installing ? `⏳ Descargando FFmpeg ${ff.progressPct || 0}%` : '⚠ FFmpeg no instalado');
+
+  root.innerHTML = `
+    <div class="clp-top-card">
+      <div class="clp-top-row">
+        <div>
+          <div style="display:flex; align-items:center; gap:9px; flex-wrap:wrap;">
+            <h2 style="margin:0; font-size:1.18rem; font-weight:900;">🎥 Clips & Replays Automáticos</h2>
+            <span id="clpLiveStatusPill" class="badge ${badgeCls} mono">${esc(badgeTxt)}</span>
+          </div>
+          <div style="font-size:0.75rem; color:#94a3b8; margin-top:3px;">
+            Graba tus partidas sin pérdida de rendimiento (GPU + Audio LoL), marca Kills/Objetivos en el timeline y pulsa <strong class="mono" style="color:#c084fc;">${esc(cfg.hotkey || 'F9')}</strong> para guardar un clip de los últimos ${cfg.preClipSec || 20}s.
+          </div>
+        </div>
+
+        <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
+          <div class="seg">
+            <button type="button" class="seg-btn ${(cfg.enabled && cfg.mode === 'full') ? 'active' : ''}" data-clp-mode="full">Partida + Timeline</button>
+            <button type="button" class="seg-btn ${(cfg.enabled && cfg.mode === 'clips_only') ? 'active' : ''}" data-clp-mode="clips_only">Solo Highlights</button>
+            <button type="button" class="seg-btn ${(!cfg.enabled || cfg.mode === 'off') ? 'active' : ''}" data-clp-mode="off">Apagado</button>
+          </div>
+          ${act.recording
+            ? `<button type="button" class="btn btn-xs" id="clpManualNowBtn" style="background:rgba(168,85,247,0.22); border-color:rgba(192,132,252,0.7); color:#f3e8ff;">⭐ Clip Ahora (${esc(cfg.hotkey || 'F9')})</button>
+               <button type="button" class="btn btn-xs" id="clpStopNowBtn" style="border-color:rgba(248,113,113,0.7); color:#fecaca;">⏹ Parar</button>`
+            : `<button type="button" class="btn btn-xs" id="clpTest5sBtn" ${!ff.installed || act.finalizing ? 'disabled' : ''}>🎬 Prueba 5s</button>`}
+          <button type="button" class="btn btn-xs" id="clpOpenDirBtn">📂 Carpeta</button>
+          <button type="button" class="btn btn-xs ${cl.settingsOpen ? 'active' : ''}" id="clpSettingsBtn">⚙️ Calidad & Tecla</button>
+        </div>
+      </div>
+
+      ${(!ff.installed || ff.installing) ? `
+        <div style="padding:10px 12px; border-radius:8px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.32);">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:6px;">
+            <span id="clpFfmpegStageEl" class="mono" style="font-size:0.75rem; color:#bae6fd; font-weight:800;">
+              ${ff.installing ? `${esc(ff.stage)} (${ff.progressPct || 0}%)` : (ff.error ? `Error: ${esc(ff.error)}` : 'Motor FFmpeg portátil pendiente (se descarga automático en cada PC fuera de GitHub)')}
+            </span>
+            ${!ff.installing ? `<button type="button" class="btn btn-xs" id="clpInstallFfBtn">⬇ Instalar FFmpeg Ahora</button>` : ''}
+          </div>
+          <div class="clp-ffmpeg-bar"><div id="clpFfmpegFillEl" class="clp-ffmpeg-fill" style="width:${ff.progressPct || 0}%;"></div></div>
+        </div>
+      ` : ''}
+
+      ${cl.busyMsg ? `<div class="mono" style="font-size:0.74rem; color:#67e8f9;">${esc(cl.busyMsg)}</div>` : ''}
+      ${act.lastError ? `<div class="mono" style="font-size:0.74rem; color:#fca5a5;">⚠ ${esc(act.lastError)}</div>` : ''}
+
+      ${cl.settingsOpen ? `
+        <div class="clp-settings-grid">
+          <div class="clp-field">
+            <label>Tecla Clip Instantáneo</label>
+            <select id="clpHotkeySel" class="select-dark compact-select mono">
+              ${['F8', 'F9', 'F10', 'F11', 'INSERT', 'XBUTTON1', 'XBUTTON2'].map(k => `<option value="${k}" ${cfg.hotkey === k ? 'selected' : ''}>${k === 'XBUTTON1' ? 'Ratón Atrás (MB4)' : k === 'XBUTTON2' ? 'Ratón Delante (MB5)' : k}</option>`).join('')}
+            </select>
+          </div>
+          <div class="clp-field">
+            <label>Calidad · FPS</label>
+            <select id="clpQualSel" class="select-dark compact-select mono">
+              <option value="1080p:60:12" ${cfg.resolution === '1080p' && Number(cfg.fps) === 60 ? 'selected' : ''}>1080p · 60 FPS (Recomendado)</option>
+              <option value="1080p:30:8" ${cfg.resolution === '1080p' && Number(cfg.fps) === 30 ? 'selected' : ''}>1080p · 30 FPS (Ligero)</option>
+              <option value="720p:60:7" ${cfg.resolution === '720p' && Number(cfg.fps) === 60 ? 'selected' : ''}>720p · 60 FPS (Ultra Ligero)</option>
+              <option value="native:60:16" ${cfg.resolution === 'native' ? 'selected' : ''}>Nativa · 60 FPS (Máxima)</option>
+            </select>
+          </div>
+          <div class="clp-field">
+            <label>Audio</label>
+            <select id="clpAudioSel" class="select-dark compact-select mono">
+              <option value="game" ${cfg.audioMode === 'game' ? 'selected' : ''}>Solo Audio del LoL (Loopback)</option>
+              <option value="game_mic" ${cfg.audioMode === 'game_mic' ? 'selected' : ''}>Audio LoL + Micrófono</option>
+              <option value="mute" ${cfg.audioMode === 'mute' ? 'selected' : ''}>Sin Audio</option>
+            </select>
+          </div>
+          <div class="clp-field">
+            <label>Fuente de Captura</label>
+            <select id="clpSourceSel" class="select-dark compact-select mono">
+              <option value="lol_window" ${cfg.captureSource === 'lol_window' ? 'selected' : ''}>Solo Ventana LoL (Sin alt-tabs)</option>
+              <option value="screen" ${cfg.captureSource === 'screen' ? 'selected' : ''}>Monitor Completo (Con Overlays)</option>
+            </select>
+          </div>
+          <div class="clp-field">
+            <label>Duración Clip (-Pre / +Post)</label>
+            <select id="clpDurSel" class="select-dark compact-select mono">
+              <option value="15:5" ${Number(cfg.preClipSec) === 15 ? 'selected' : ''}>20s (-15s / +5s)</option>
+              <option value="20:5" ${Number(cfg.preClipSec) === 20 ? 'selected' : ''}>25s (-20s / +5s)</option>
+              <option value="30:8" ${Number(cfg.preClipSec) === 30 ? 'selected' : ''}>38s (-30s / +8s)</option>
+            </select>
+          </div>
+          <div class="clp-field">
+            <label>Espacio Máx (${fmtBytesGb(stor.usedBytes)} usados)</label>
+            <select id="clpMaxGbSel" class="select-dark compact-select mono">
+              ${[10, 25, 50, 100].map(g => `<option value="${g}" ${Number(cfg.maxStorageGb) === g ? 'selected' : ''}>${g} GB máximo</option>`).join('')}
+            </select>
+          </div>
+          <div class="clp-field" style="justify-content:center;">
+            <label style="display:flex; align-items:center; gap:7px; text-transform:none; cursor:pointer; font-size:0.75rem; color:#e2e8f0;">
+              <input type="checkbox" id="clpAutoKillsCheck" ${cfg.autoClipKills ? 'checked' : ''} />
+              Auto-crear Clip en cada Kill / Multikill
+            </label>
+            <label style="display:flex; align-items:center; gap:7px; text-transform:none; cursor:pointer; font-size:0.75rem; color:#e2e8f0; margin-top:4px;">
+              <input type="checkbox" id="clpRecDotCheck" ${cfg.showRecOverlayDot !== false ? 'checked' : ''} />
+              Mostrar punto 🔴 REC en pantalla
+            </label>
+          </div>
+        </div>
+      ` : ''}
+    </div>
+
+    <div class="clp-workspace">
+      <div class="clp-player-card">
+        ${sel ? `
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+            <div>
+              <div style="display:flex; align-items:center; gap:7px;">
+                <span class="badge ${sel.type === 'clip' ? 'badge-gold' : 'badge-cyan'} mono">${sel.type === 'clip' ? 'CLIP' : 'PARTIDA'}</span>
+                <strong style="font-size:0.95rem;">${esc(sel.title)}</strong>
+              </div>
+              <div class="mono" style="font-size:0.7rem; color:#94a3b8; margin-top:2px;">
+                ${sel.meta?.kda ? `KDA ${esc(sel.meta.kda)} · ` : ''}${fmtRecDur(sel.durationSec)} · ${fmtBytesGb(sel.sizeBytes)} · ${(sel.events || []).length} marcadores
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-xs" id="clpCutPlayBtn" title="Recorta -${cfg.preClipSec || 20}s / +${cfg.postClipSec || 5}s desde el segundo actual del reproductor">✂ Guardar Clip desde aquí</button>
+              <button type="button" class="btn btn-xs" id="clpStarSelBtn">${sel.starred ? '⭐ Favorito' : '☆ Favorito'}</button>
+              <button type="button" class="btn btn-xs" id="clpDelSelBtn" style="color:#fca5a5;">🗑 Eliminar</button>
+            </div>
+          </div>
+
+          <div class="clp-video-stage">
+            <video id="clpPlayerVideo" controls playsinline preload="metadata" src="/api/recorder/video/${encodeURIComponent(sel.id)}"></video>
+          </div>
+
+          <div class="clp-timeline-box">
+            <div style="display:flex; align-items:center; justify-content:space-between;">
+              <span class="mono" style="font-size:0.7rem; font-weight:800; color:#cbd5e1;">TIMELINE DE KILLS, OBJETIVOS & CLIPS (clic para saltar -5s)</span>
+              <span id="clpCurTimeLbl" class="mono" style="font-size:0.7rem; color:#38bdf8;">0:00 / ${fmtRecDur(sel.durationSec)}</span>
+            </div>
+            <div class="clp-timeline-track" id="clpTimelineTrack">
+              <div class="clp-timeline-playhead" id="clpPlayhead" style="left:0%;"></div>
+              ${(sel.events || []).map(ev => {
+                const pct = Math.min(98, Math.max(2, (Number(ev.recSec || 0) / Math.max(1, Number(sel.durationSec || 1))) * 100));
+                return `<button type="button" class="clp-pin" data-clp-jump="${ev.recSec}" style="left:${pct.toFixed(2)}%; border-color:${esc(ev.color || '#facc15')};" title="${esc(ev.label)} (${fmtRecDur(ev.recSec)})">${esc(ev.icon || '⚔')}</button>`;
+              }).join('')}
+            </div>
+            <div class="clp-events-chips">
+              ${(sel.events || []).length
+                ? sel.events.map(ev => `
+                    <button type="button" class="clp-ev-chip" data-clp-jump="${ev.recSec}" style="border-color:${esc(ev.color || '#38bdf8')}55;">
+                      <span>${esc(ev.icon || '⚔')}</span>
+                      <span>${esc(ev.label)}</span>
+                      <span class="mono" style="color:#94a3b8;">${fmtRecDur(ev.recSec)}</span>
+                    </button>
+                  `).join('')
+                : `<span style="font-size:0.74rem; color:#64748b;">Esta grabación no tiene marcadores de LoL. Pulsa <strong>✂ Guardar Clip desde aquí</strong> para recortar cualquier momento o usa <strong>${esc(cfg.hotkey || 'F9')}</strong> en partida.</span>`}
+            </div>
+          </div>
+        ` : `
+          <div style="padding:52px 20px; text-align:center; color:#94a3b8;">
+            <div style="font-size:2rem; margin-bottom:8px;">🎥</div>
+            <div style="font-weight:800; font-size:0.98rem; color:#f1f5f9;">Todavía no hay partidas ni clips grabados</div>
+            <div style="font-size:0.78rem; margin-top:5px;">Pulsa <strong>🎬 Prueba 5s</strong> arriba para verificar tu grabadora GPU ahora mismo, o entra en una partida de LoL para grabarla automáticamente.</div>
+          </div>
+        `}
+      </div>
+
+      <div class="clp-rail">
+        <div style="display:flex; align-items:center; justify-content:space-between;">
+          <strong style="font-size:0.86rem;">Biblioteca (<span id="clpVisibleCount">${visibleList.length}</span>)</strong>
+          <span class="mono" style="font-size:0.68rem; color:#94a3b8;">${fmtBytesGb(stor.usedBytes)} / ${cfg.maxStorageGb || 25} GB</span>
+        </div>
+        <input id="clpSearchInput" type="text" class="input-dark" placeholder="Buscar campeón o rival..." value="${esc(cl.search)}" style="width:100%; font-size:0.78rem;" />
+        <div class="seg" style="width:100%;">
+          ${[['all', 'Todos'], ['clips', 'Clips'], ['matches', 'Partidas'], ['starred', '⭐']].map(([k, lbl]) => `
+            <button type="button" class="seg-btn ${cl.filter === k ? 'active' : ''}" data-clp-filter="${k}" style="flex:1;">${lbl}</button>
+          `).join('')}
+        </div>
+
+        <div class="clp-list" id="clpListBox">
+          ${renderClipsListHtml(visibleList, sel?.id)}
+        </div>
+      </div>
+    </div>
+  `;
+
+  // Mode buttons
+  root.querySelectorAll('[data-clp-mode]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const m = btn.dataset.clpMode;
+      const patch = m === 'off' ? { enabled: false, mode: 'off' } : { enabled: true, mode: m };
+      await fetch('/api/recorder/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
+      await loadClipsData(false);
+    });
+  });
+
+  document.getElementById('clpSettingsBtn')?.addEventListener('click', () => {
+    cl.settingsOpen = !cl.settingsOpen;
+    renderClipsTab();
+  });
+
+  document.getElementById('clpInstallFfBtn')?.addEventListener('click', async () => {
+    await fetch('/api/recorder/install-ffmpeg', { method: 'POST' });
+    await refreshClipsStatusOnly();
+    renderClipsTab();
+    scheduleClipsLivePoll();
+  });
+
+  document.getElementById('clpOpenDirBtn')?.addEventListener('click', async () => {
+    await fetch('/api/recorder/open-folder', { method: 'POST' });
+  });
+
+  document.getElementById('clpTest5sBtn')?.addEventListener('click', async () => {
+    cl.busyMsg = '🔴 Grabando prueba de 5 segundos (capturando pantalla y audio)...';
+    renderClipsTab();
+    const r = await fetch('/api/recorder/start-test', { method: 'POST' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) {
+      cl.busyMsg = `⚠ ${d.error || 'No se pudo iniciar la prueba'}`;
+      renderClipsTab();
+      return;
+    }
+    setTimeout(() => { cl.busyMsg = ''; }, 7000);
+    await refreshClipsStatusOnly();
+    renderClipsTab();
+    scheduleClipsLivePoll();
+  });
+
+  document.getElementById('clpManualNowBtn')?.addEventListener('click', async () => {
+    await fetch('/api/recorder/manual-clip', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source: cfg.hotkey || 'F9' }) });
+    await refreshClipsStatusOnly();
+    updateClipsLiveBannerDom();
+  });
+
+  document.getElementById('clpStopNowBtn')?.addEventListener('click', async () => {
+    await fetch('/api/recorder/stop-now', { method: 'POST' });
+    await refreshClipsStatusOnly();
+    renderClipsTab();
+    scheduleClipsLivePoll();
+  });
+
+  const saveCfgPatch = async patch => {
+    await fetch('/api/recorder/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
+    await refreshClipsStatusOnly();
+  };
+  document.getElementById('clpHotkeySel')?.addEventListener('change', e => saveCfgPatch({ hotkey: e.target.value }));
+  document.getElementById('clpQualSel')?.addEventListener('change', e => {
+    const [resolution, fps, bitrateMbps] = e.target.value.split(':');
+    saveCfgPatch({ resolution, fps: Number(fps), bitrateMbps: Number(bitrateMbps) });
+  });
+  document.getElementById('clpAudioSel')?.addEventListener('change', e => saveCfgPatch({ audioMode: e.target.value }));
+  document.getElementById('clpSourceSel')?.addEventListener('change', e => saveCfgPatch({ captureSource: e.target.value }));
+  document.getElementById('clpDurSel')?.addEventListener('change', e => {
+    const [preClipSec, postClipSec] = e.target.value.split(':').map(Number);
+    saveCfgPatch({ preClipSec, postClipSec });
+  });
+  document.getElementById('clpMaxGbSel')?.addEventListener('change', e => saveCfgPatch({ maxStorageGb: Number(e.target.value) }));
+  document.getElementById('clpAutoKillsCheck')?.addEventListener('change', e => saveCfgPatch({ autoClipKills: e.target.checked }));
+  document.getElementById('clpRecDotCheck')?.addEventListener('change', e => saveCfgPatch({ showRecOverlayDot: e.target.checked }));
+
+  root.querySelectorAll('[data-clp-filter]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      cl.filter = btn.dataset.clpFilter;
+      root.querySelectorAll('[data-clp-filter]').forEach(b => b.classList.toggle('active', b === btn));
+      updateClipsRailOnly();
+    });
+  });
+
+  document.getElementById('clpSearchInput')?.addEventListener('input', e => {
+    cl.search = e.target.value || '';
+    updateClipsRailOnly();
+  });
+
+  bindClipsRailSelection();
+
+  const vid = document.getElementById('clpPlayerVideo');
+  const playhead = document.getElementById('clpPlayhead');
+  const curTimeLbl = document.getElementById('clpCurTimeLbl');
+  const track = document.getElementById('clpTimelineTrack');
+
+  if (vid && sel) {
+    vid.addEventListener('timeupdate', () => {
+      const tot = Math.max(1, vid.duration || sel.durationSec || 1);
+      const pct = Math.min(100, Math.max(0, (vid.currentTime / tot) * 100));
+      if (playhead) playhead.style.left = `${pct.toFixed(2)}%`;
+      if (curTimeLbl) curTimeLbl.textContent = `${fmtRecDur(vid.currentTime)} / ${fmtRecDur(tot)}`;
+    });
+
+    track?.addEventListener('click', e => {
+      if (e.target.closest('.clp-pin')) return;
+      const r = track.getBoundingClientRect();
+      const frac = Math.min(1, Math.max(0, (e.clientX - r.left) / Math.max(1, r.width)));
+      const tot = vid.duration || sel.durationSec || 1;
+      vid.currentTime = frac * tot;
+      vid.play().catch(() => {});
+    });
+
+    root.querySelectorAll('[data-clp-jump]').forEach(el => {
+      el.addEventListener('click', e => {
+        e.stopPropagation();
+        const t = Math.max(0, Number(el.dataset.clpJump || 0) - 5);
+        vid.currentTime = t;
+        vid.play().catch(() => {});
+      });
+    });
+
+    document.getElementById('clpCutPlayBtn')?.addEventListener('click', async () => {
+      const pre = Number(cfg.preClipSec || 20);
+      const post = Number(cfg.postClipSec || 5);
+      const cur = vid.currentTime || 0;
+      const startSec = Math.max(0, cur - pre);
+      const endSec = Math.max(startSec + 4, cur + post);
+      cl.busyMsg = '✂ Recortando clip MP4 (en <1s)...';
+      updateClipsLiveBannerDom();
+      const resp = await fetch('/api/recorder/clip-from-match', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          recordingId: sel.id,
+          startSec,
+          endSec,
+          title: `Highlight · ${sel.meta?.champion || 'LoL'} (${fmtRecDur(cur)})`
+        })
+      });
+      const data = await resp.json().catch(() => ({}));
+      cl.busyMsg = data.ok ? `✅ Clip guardado: ${data.clip?.title}` : `⚠ ${data.error || 'Error recortando'}`;
+      await loadClipsData(false);
+    });
+
+    document.getElementById('clpStarSelBtn')?.addEventListener('click', async () => {
+      await fetch(`/api/recorder/recordings/${encodeURIComponent(sel.id)}/star`, { method: 'POST' });
+      await loadClipsData(false);
+    });
+
+    document.getElementById('clpDelSelBtn')?.addEventListener('click', async () => {
+      await fetch(`/api/recorder/recordings/${encodeURIComponent(sel.id)}`, { method: 'DELETE' });
+      cl.selectedId = null;
+      await loadClipsData(false);
+    });
+  }
+}
+
+// ==================== TAB 4D: IN-APP YOUTUBE / YOUTUBE MUSIC PLAYER (ZERO EXTERNAL BROWSER) ====================
+const BUILTIN_MUSIC_LISTS = [
+  { id: 'lol_ranked', name: 'Best Music For Playing LoL Ranked', listId: 'PL3aaaXyZouRle9_spIY_EUU7RCrUjDpa6', icon: '🏆', builtin: true },
+  { id: 'preset_phonk', name: 'Phonk & Tryhard SoloQ Mix', query: 'Best Gaming Phonk Drift Workout Mix', icon: '⚡', builtin: true },
+  { id: 'preset_lol_ost', name: 'League of Legends Worlds & Anthems', query: 'League of Legends Worlds Anthems Playlist', icon: '⚔', builtin: true },
+  { id: 'preset_lofi', name: 'Lofi Hip Hop Beats Chill', query: 'lofi hip hop radio beats chill study', icon: '🎧', builtin: true }
+];
+
+function loadSavedMusicPlaylists() {
+  try {
+    const raw = localStorage.getItem('mavaMusicSavedPlaylistsV2');
+    if (raw) {
+      const custom = JSON.parse(raw);
+      if (Array.isArray(custom)) return [...custom, ...BUILTIN_MUSIC_LISTS];
+    }
+  } catch {}
+  return [...BUILTIN_MUSIC_LISTS];
+}
+
+function persistCustomMusicPlaylist(entry) {
+  try {
+    const raw = localStorage.getItem('mavaMusicSavedPlaylistsV2');
+    const cur = raw ? JSON.parse(raw) : [];
+    const filtered = (Array.isArray(cur) ? cur : []).filter(x => x.id !== entry.id);
+    filtered.unshift(entry);
+    localStorage.setItem('mavaMusicSavedPlaylistsV2', JSON.stringify(filtered.slice(0, 30)));
+  } catch {}
+}
+
+function removeCustomMusicPlaylist(id) {
+  try {
+    const raw = localStorage.getItem('mavaMusicSavedPlaylistsV2');
+    const cur = raw ? JSON.parse(raw) : [];
+    localStorage.setItem('mavaMusicSavedPlaylistsV2', JSON.stringify((Array.isArray(cur) ? cur : []).filter(x => x.id !== id)));
+  } catch {}
+}
+
+function bindYtmDesktopBridge() {
+  if (state.music.bridgeBound) return;
+  state.music.bridgeBound = true;
+  if (window.mavaDesktop?.onMusicHotkey) {
+    window.mavaDesktop.onMusicHotkey(act => {
+      if (act === 'playPause') toggleMusicPlayPause();
+      else if (act === 'next') playNextMusicTrack();
+      else if (act === 'prev') playPrevMusicTrack();
+    });
+  }
+  window.mavaDesktop?.musicGetConfig?.().then(cfg => {
+    if (cfg) {
+      state.music.config = cfg;
+      if (state.selectedTab === 'music') renderMusicTab();
+    }
+  }).catch(() => {});
+}
+
+function ensureYtIframeApi() {
+  if (window.YT?.Player) return Promise.resolve();
+  if (state.music.apiLoadingPromise) return state.music.apiLoadingPromise;
+  state.music.apiLoadingPromise = new Promise((resolve, reject) => {
+    const prevReady = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      if (typeof prevReady === 'function') try { prevReady(); } catch {}
+      resolve();
+    };
+    if (!document.querySelector('script[src*="youtube.com/iframe_api"]')) {
+      const s = document.createElement('script');
+      s.src = 'https://www.youtube.com/iframe_api';
+      s.onerror = () => reject(new Error('No se pudo cargar YouTube Player API'));
+      document.head.appendChild(s);
+    }
+    setTimeout(() => {
+      if (window.YT?.Player) resolve();
+    }, 5000);
+  });
+  return state.music.apiLoadingPromise;
+}
+
+async function ensureMusicPlayerInstance(initialVideoId = '') {
+  await ensureYtIframeApi();
+  if (state.music.player && state.music.playerReady) return state.music.player;
+  if (state.music.player && !state.music.playerReady) {
+    return new Promise(res => setTimeout(() => res(state.music.player), 250));
+  }
+  return new Promise(resolve => {
+    const mountEl = document.getElementById('ytGlobalPlayerMount');
+    if (!mountEl) return resolve(null);
+    state.music.player = new YT.Player('ytGlobalPlayerMount', {
+      width: 224,
+      height: 126,
+      videoId: initialVideoId || undefined,
+      playerVars: {
+        autoplay: 1,
+        controls: 1,
+        rel: 0,
+        modestbranding: 1,
+        playsinline: 1,
+        origin: location.origin
+      },
+      events: {
+        onReady: ev => {
+          state.music.playerReady = true;
+          try {
+            ev.target.setVolume(state.music.volume);
+            if (state.music.muted) ev.target.mute();
+          } catch {}
+          startMusicTickLoop();
+          resolve(ev.target);
+        },
+        onStateChange: ev => {
+          const stCode = ev.data;
+          if (stCode === YT.PlayerState.PLAYING) {
+            state.music.playing = true;
+            state.music.duration = Math.round(ev.target.getDuration() || state.music.activeTrack?.durationSec || 0);
+            state.music.statusNote = '';
+            syncMusicOverlaySnapshot();
+            updateMusicLiveDom();
+          } else if (stCode === YT.PlayerState.PAUSED) {
+            state.music.playing = false;
+            syncMusicOverlaySnapshot();
+            updateMusicLiveDom();
+          } else if (stCode === YT.PlayerState.ENDED) {
+            handleMusicTrackEnded();
+          }
+        },
+        onError: ev => {
+          handleMusicEmbedError(ev.data);
+        }
+      }
+    });
+  });
+}
+
+function startMusicTickLoop() {
+  if (state.music.tickTimer) return;
+  state.music.tickTimer = setInterval(() => {
+    const p = state.music.player;
+    if (!p || !state.music.playerReady || !state.music.playing) return;
+    try {
+      state.music.currentTime = Math.round(p.getCurrentTime() || 0);
+      const d = Math.round(p.getDuration() || 0);
+      if (d > 0) state.music.duration = d;
+      updateMusicLiveDom();
+    } catch {}
+  }, 500);
+}
+
+function syncMusicOverlaySnapshot() {
+  const tr = state.music.activeTrack;
+  window.mavaDesktop?.syncMusicState?.({
+    title: tr?.title || '',
+    artist: tr?.artist || '',
+    artwork: tr?.thumb || '',
+    playing: Boolean(state.music.playing)
+  });
+}
+
+async function handleMusicEmbedError(code) {
+  const tr = state.music.activeTrack;
+  state.music.statusNote = `Pista bloqueada (Error ${code}) — buscando alternativa...`;
+  updateMusicLiveDom();
+  if (tr && !state.music.fallbackTriedIds.has(tr.id)) {
+    state.music.fallbackTriedIds.add(tr.id);
+    try {
+      const q = `${tr.title} ${tr.artist.replace(/YouTube Music/i, '')} audio`.trim();
+      const res = await fetch(`/api/music/search?q=${encodeURIComponent(q)}`).then(r => r.json());
+      const alt = (res.items || []).find(x => x.id !== tr.id && !state.music.fallbackTriedIds.has(x.id));
+      if (alt) {
+        state.music.statusNote = `Reproduciendo alternativa embeddable: ${alt.title}`;
+        await playMusicTrackObject(alt, false);
+        return;
+      }
+    } catch {}
+  }
+  state.music.statusNote = 'Saltando a la siguiente pista disponible...';
+  await playNextMusicTrack();
+}
+
+async function handleMusicTrackEnded() {
+  const m = state.music;
+  if (m.repeat === 'track' && m.activeTrack) {
+    try {
+      m.player?.seekTo(0, true);
+      m.player?.playVideo();
+      return;
+    } catch {}
+  }
+  await playNextMusicTrack();
+}
+
+async function playMusicTrackObject(track, populateRadio = true) {
+  if (!track?.id) return;
+  const m = state.music;
+  m.activeTrack = track;
+  m.currentTime = 0;
+  m.duration = track.durationSec || 0;
+  m.playing = true;
+
+  let idx = m.queue.findIndex(x => x.id === track.id);
+  if (idx === -1) {
+    m.queue.unshift(track);
+    idx = 0;
+  }
+  m.queueIndex = idx;
+
+  const isFirstReady = Boolean(m.player && m.playerReady);
+  const p = await ensureMusicPlayerInstance(track.id);
+  if (p && isFirstReady) {
+    try { p.loadVideoById(track.id); } catch {}
+  } else if (p && m.playerReady) {
+    try { p.loadVideoById(track.id); } catch {}
+  }
+
+  syncMusicOverlaySnapshot();
+  updateMusicLiveDom();
+  if (state.selectedTab === 'music') renderMusicListsDom();
+
+  if (populateRadio && m.autoRadio && m.queue.length - m.queueIndex <= 2) {
+    fetch(`/api/music/radio?videoId=${encodeURIComponent(track.id)}`)
+      .then(r => r.json())
+      .then(d => {
+        const seen = new Set(m.queue.map(x => x.id));
+        const added = (d.items || []).filter(x => !seen.has(x.id));
+        if (added.length) {
+          m.queue.push(...added);
+          if (state.selectedTab === 'music') renderMusicListsDom();
+        }
+      }).catch(() => {});
+  }
+}
+
+function toggleMusicPlayPause() {
+  const p = state.music.player;
+  if (!p || !state.music.playerReady) {
+    if (state.music.queue.length) {
+      playMusicTrackObject(state.music.queue[Math.max(0, state.music.queueIndex)], false);
+    }
+    return;
+  }
+  try {
+    if (state.music.playing) p.pauseVideo();
+    else p.playVideo();
+  } catch {}
+}
+
+async function playNextMusicTrack() {
+  const m = state.music;
+  if (!m.queue.length) return;
+  let nextIdx = m.queueIndex + 1;
+  if (m.shuffle && m.queue.length > 2) {
+    do {
+      nextIdx = Math.floor(Math.random() * m.queue.length);
+    } while (nextIdx === m.queueIndex);
+  }
+  if (nextIdx >= m.queue.length) {
+    if (m.autoRadio && m.activeTrack?.id) {
+      try {
+        const d = await fetch(`/api/music/radio?videoId=${encodeURIComponent(m.activeTrack.id)}`).then(r => r.json());
+        const seen = new Set(m.queue.map(x => x.id));
+        const added = (d.items || []).filter(x => !seen.has(x.id));
+        if (added.length) {
+          m.queue.push(...added);
+          nextIdx = m.queueIndex + 1;
+        }
+      } catch {}
+    }
+    if (nextIdx >= m.queue.length) {
+      if (m.repeat === 'list') nextIdx = 0;
+      else {
+        m.playing = false;
+        updateMusicLiveDom();
+        return;
+      }
+    }
+  }
+  m.queueIndex = nextIdx;
+  await playMusicTrackObject(m.queue[nextIdx], true);
+}
+
+async function playPrevMusicTrack() {
+  const m = state.music;
+  if (m.currentTime > 4 && m.playerReady) {
+    try { m.player.seekTo(0, true); return; } catch {}
+  }
+  if (!m.queue.length) return;
+  const prevIdx = m.queueIndex > 0 ? m.queueIndex - 1 : (m.queue.length - 1);
+  m.queueIndex = prevIdx;
+  await playMusicTrackObject(m.queue[prevIdx], false);
+}
+
+function setMusicVolume(vol) {
+  const v = Math.max(0, Math.min(100, Number(vol ?? 75)));
+  state.music.volume = v;
+  state.music.muted = v === 0;
+  localStorage.setItem('mavaMusicVol', String(v));
+  try {
+    if (state.music.playerReady && state.music.player) {
+      if (v > 0) state.music.player.unMute();
+      state.music.player.setVolume(v);
+    }
+  } catch {}
+  updateMusicLiveDom();
+}
+
+function toggleMusicMute() {
+  state.music.muted = !state.music.muted;
+  try {
+    if (state.music.playerReady && state.music.player) {
+      if (state.music.muted) state.music.player.mute();
+      else {
+        state.music.player.unMute();
+        state.music.player.setVolume(Math.max(15, state.music.volume));
+      }
+    }
+  } catch {}
+  updateMusicLiveDom();
+}
+
+function updateMusicLiveDom() {
+  const m = state.music;
+  const tr = m.activeTrack;
+  const pct = m.duration > 0 ? Math.min(100, Math.max(0, (m.currentTime / m.duration) * 100)) : 0;
+
+  // Mini Dock across all tabs
+  const dock = document.getElementById('ytmMiniDock');
+  if (dock) {
+    dock.hidden = !tr;
+    if (tr && !dock.dataset.mounted) {
+      dock.dataset.mounted = '1';
+      dock.innerHTML = `
+        <div class="ytm-dock-track" id="ytmDockGoTab" title="Abrir pestaña Música">
+          <img id="ytmDockArt" src="" referrerpolicy="no-referrer" alt="" />
+          <div style="min-width:0;">
+            <div id="ytmDockTitle" style="font-size:0.78rem; font-weight:800; color:#f8fafc; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">—</div>
+            <div id="ytmDockArtist" style="font-size:0.66rem; color:#94a3b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">—</div>
+          </div>
+        </div>
+        <div class="ytm-dock-controls">
+          <button type="button" class="btn btn-xs" id="ytmDockPrevBtn" title="Anterior (Ctrl+Alt+←)">⏮</button>
+          <button type="button" class="btn btn-xs" id="ytmDockPlayBtn" title="Play/Pausa (Ctrl+Alt+Espacio)">▶</button>
+          <button type="button" class="btn btn-xs" id="ytmDockNextBtn" title="Siguiente (Ctrl+Alt+→)">⏭</button>
+        </div>
+        <div class="ytm-dock-prog">
+          <span id="ytmDockCurLbl" class="mono" style="font-size:0.66rem; color:#94a3b8;">0:00</span>
+          <div class="ytm-dock-bar" id="ytmDockSeekBar" title="Clic para saltar">
+            <div class="ytm-dock-bar-fill" id="ytmDockBarFill" style="width:0%;"></div>
+          </div>
+          <span id="ytmDockDurLbl" class="mono" style="font-size:0.66rem; color:#94a3b8;">0:00</span>
+        </div>
+        <div class="ytm-dock-vol">
+          <button type="button" class="btn btn-xs" id="ytmDockMuteBtn">🔊</button>
+          <input id="ytmDockVolRange" type="range" min="0" max="100" value="${m.volume}" />
+        </div>
+      `;
+      document.getElementById('ytmDockGoTab')?.addEventListener('click', () => switchTab('music'));
+      document.getElementById('ytmDockPrevBtn')?.addEventListener('click', playPrevMusicTrack);
+      document.getElementById('ytmDockPlayBtn')?.addEventListener('click', toggleMusicPlayPause);
+      document.getElementById('ytmDockNextBtn')?.addEventListener('click', playNextMusicTrack);
+      document.getElementById('ytmDockMuteBtn')?.addEventListener('click', toggleMusicMute);
+      document.getElementById('ytmDockVolRange')?.addEventListener('input', e => setMusicVolume(Number(e.target.value)));
+      document.getElementById('ytmDockSeekBar')?.addEventListener('click', e => {
+        if (!m.duration || !m.playerReady) return;
+        const r = e.currentTarget.getBoundingClientRect();
+        const frac = Math.min(1, Math.max(0, (e.clientX - r.left) / Math.max(1, r.width)));
+        const targetSec = Math.round(frac * m.duration);
+        m.currentTime = targetSec;
+        try { m.player.seekTo(targetSec, true); } catch {}
+        updateMusicLiveDom();
+      });
+    }
+    if (tr) {
+      const a = document.getElementById('ytmDockArt');
+      if (a && tr.thumb) {
+        const fbThumb = tr.fallbackThumb || `https://i.ytimg.com/vi/${tr.id}/hqdefault.jpg`;
+        a.onerror = () => {
+          a.onerror = () => { a.style.display = 'none'; };
+          if (a.src !== fbThumb) a.src = fbThumb;
+          else a.style.display = 'none';
+        };
+        a.style.display = '';
+        if (a.getAttribute('src') !== tr.thumb) a.src = tr.thumb;
+      }
+      const t = document.getElementById('ytmDockTitle');
+      if (t) t.textContent = tr.title;
+      const ar = document.getElementById('ytmDockArtist');
+      if (ar) ar.textContent = tr.artist;
+      const pb = document.getElementById('ytmDockPlayBtn');
+      if (pb) pb.textContent = m.playing ? '⏸' : '▶';
+      const cl = document.getElementById('ytmDockCurLbl');
+      if (cl) cl.textContent = fmtRecDur(m.currentTime);
+      const dl = document.getElementById('ytmDockDurLbl');
+      if (dl) dl.textContent = fmtRecDur(m.duration);
+      const bf = document.getElementById('ytmDockBarFill');
+      if (bf) bf.style.width = `${pct.toFixed(1)}%`;
+      const mb = document.getElementById('ytmDockMuteBtn');
+      if (mb) mb.textContent = m.muted ? '🔇' : '🔊';
+      const vr = document.getElementById('ytmDockVolRange');
+      if (vr && document.activeElement !== vr) vr.value = String(m.volume);
+    }
+  }
+
+  // Hero Player inside Música tab
+  if (state.selectedTab !== 'music') return;
+  const ht = document.getElementById('ytmHeroTitle');
+  const ha = document.getElementById('ytmHeroArtist');
+  const him = document.getElementById('ytmHeroArt');
+  const hfb = document.getElementById('ytmHeroFallback');
+  const hpb = document.getElementById('ytmHeroPlayBtn');
+  const hcl = document.getElementById('ytmHeroCurLbl');
+  const hdl = document.getElementById('ytmHeroDurLbl');
+  const hbf = document.getElementById('ytmHeroBarFill');
+  const hnt = document.getElementById('ytmStatusNote');
+  const hvr = document.getElementById('ytmHeroVolRange');
+  const hmb = document.getElementById('ytmHeroMuteBtn');
+  if (ht) ht.textContent = tr?.title || 'Busca una canción o elige una playlist para reproducir';
+  if (ha) ha.textContent = tr?.artist || 'Todo integrado en la app · 0 lag GPU en LoL';
+  if (him && hfb) {
+    if (tr?.thumb) {
+      const fbThumb = tr.fallbackThumb || `https://i.ytimg.com/vi/${tr.id}/hqdefault.jpg`;
+      him.onerror = () => {
+        him.onerror = () => { him.hidden = true; hfb.hidden = false; };
+        if (him.src !== fbThumb) him.src = fbThumb;
+        else { him.hidden = true; hfb.hidden = false; }
+      };
+      if (him.getAttribute('src') !== tr.thumb) him.src = tr.thumb;
+      him.hidden = false;
+      hfb.hidden = true;
+    } else {
+      him.hidden = true;
+      hfb.hidden = false;
+    }
+  }
+  if (hpb) hpb.textContent = m.playing ? '⏸ Pausa' : '▶ Play';
+  if (hcl) hcl.textContent = fmtRecDur(m.currentTime);
+  if (hdl) hdl.textContent = fmtRecDur(m.duration);
+  if (hbf) hbf.style.width = `${pct.toFixed(1)}%`;
+  if (hnt) { hnt.textContent = m.statusNote || ''; hnt.hidden = !m.statusNote; }
+  if (hmb) hmb.textContent = m.muted ? '🔇' : '🔊';
+  if (hvr && document.activeElement !== hvr) hvr.value = String(m.volume);
+}
+
+async function runMusicSearch(query) {
+  const q = String(query || '').trim();
+  if (!q) return;
+  state.music.query = q;
+  state.music.searching = true;
+  state.music.rightView = 'search';
+  renderMusicListsDom();
+  try {
+    const res = await fetch(`/api/music/search?q=${encodeURIComponent(q)}`).then(r => r.json());
+    state.music.searchResults = Array.isArray(res.items) ? res.items : [];
+  } catch {
+    state.music.searchResults = [];
+  }
+  state.music.searching = false;
+  renderMusicListsDom();
+}
+
+async function loadSavedPlaylistIntoPlayer(pl) {
+  const m = state.music;
+  if (pl.tracks?.length) {
+    m.queue = [...pl.tracks];
+    m.queueIndex = 0;
+    m.rightView = 'queue';
+    renderMusicListsDom();
+    await playMusicTrackObject(m.queue[0], false);
+    return;
+  }
+  if (pl.listId) {
+    m.searching = true;
+    m.statusNote = `Cargando playlist "${pl.name}"...`;
+    updateMusicLiveDom();
+    try {
+      const res = await fetch(`/api/music/playlist?url=${encodeURIComponent(pl.listId)}`).then(r => r.json());
+      if (res.ok && res.items?.length) {
+        m.queue = [...res.items];
+        m.queueIndex = 0;
+        m.rightView = 'queue';
+        m.statusNote = '';
+        m.searching = false;
+        renderMusicListsDom();
+        await playMusicTrackObject(m.queue[0], false);
+        return;
+      }
+    } catch {}
+    m.searching = false;
+    m.statusNote = '';
+    updateMusicLiveDom();
+    return;
+  }
+  if (pl.query) {
+    await runMusicSearch(pl.query);
+    if (m.searchResults.length) {
+      m.queue = [...m.searchResults];
+      m.queueIndex = 0;
+      await playMusicTrackObject(m.queue[0], true);
+    }
+  }
+}
+
+function renderMusicTrackRowHtml(it, idx, isQueue) {
+  const isPlaying = state.music.activeTrack?.id === it.id;
+  const fbThumb = it.fallbackThumb || `https://i.ytimg.com/vi/${it.id}/hqdefault.jpg`;
+  return `
+    <div class="ytm-track-row ${isPlaying ? 'playing' : ''}" data-ytm-play-id="${esc(it.id)}" data-ytm-src="${isQueue ? 'queue' : 'search'}" data-ytm-idx="${idx}">
+      <img src="${esc(it.thumb || fbThumb)}" referrerpolicy="no-referrer" onerror="this.onerror=function(){this.style.opacity='0.2'};if(this.src!=='${esc(fbThumb)}')this.src='${esc(fbThumb)}';" alt="" loading="lazy" />
+      <div style="min-width:0;">
+        <div style="font-size:0.8rem; font-weight:800; color:${isPlaying ? '#34d399' : '#f1f5f9'}; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${isPlaying ? '▶ ' : ''}${esc(it.title)}</div>
+        <div style="font-size:0.68rem; color:#94a3b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(it.artist)}${it.durationText ? ` · ${esc(it.durationText)}` : ''}</div>
+      </div>
+      <div style="display:flex; gap:5px;">
+        ${!isQueue ? `<button type="button" class="btn btn-xs" data-ytm-add-q="${esc(it.id)}" title="Añadir a la cola">+ Cola</button>` : `<button type="button" class="btn btn-xs" data-ytm-rm-q="${idx}" title="Quitar">✕</button>`}
+      </div>
+    </div>
+  `;
+}
+
+function renderMusicListsDom() {
+  const box = document.getElementById('ytmTracksListBox');
+  const qCnt = document.getElementById('ytmQueueCountLbl');
+  if (qCnt) qCnt.textContent = String(state.music.queue.length);
+  if (!box) return;
+  const m = state.music;
+  document.querySelectorAll('[data-ytm-rview]').forEach(b => b.classList.toggle('active', b.dataset.ytmRview === m.rightView));
+  if (m.searching) {
+    box.innerHTML = `<div class="mono" style="padding:26px; text-align:center; color:#94a3b8;">⏳ Buscando en YouTube Music...</div>`;
+    return;
+  }
+  const list = m.rightView === 'queue' ? m.queue : m.searchResults;
+  if (!list.length) {
+    box.innerHTML = `<div style="padding:28px; text-align:center; font-size:0.78rem; color:#64748b;">${m.rightView === 'queue' ? 'La cola está vacía. Busca una canción o carga una playlist.' : 'Escribe una canción, artista o pulsa un género rápido arriba para escuchar música directo en la app.'}</div>`;
+    return;
+  }
+  box.innerHTML = list.map((it, idx) => renderMusicTrackRowHtml(it, idx, m.rightView === 'queue')).join('');
+
+  box.querySelectorAll('[data-ytm-play-id]').forEach(row => {
+    row.addEventListener('click', e => {
+      if (e.target.closest('[data-ytm-add-q], [data-ytm-rm-q]')) return;
+      const idx = Number(row.dataset.ytmIdx);
+      const isQ = row.dataset.ytmSrc === 'queue';
+      const item = isQ ? m.queue[idx] : m.searchResults[idx];
+      if (!item) return;
+      if (!isQ) {
+        m.queue = [...m.searchResults];
+        m.queueIndex = idx;
+      } else {
+        m.queueIndex = idx;
+      }
+      playMusicTrackObject(item, true);
+    });
+  });
+
+  box.querySelectorAll('[data-ytm-add-q]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const item = m.searchResults.find(x => x.id === btn.dataset.ytmAddQ);
+      if (item && !m.queue.some(x => x.id === item.id)) {
+        m.queue.push(item);
+        renderMusicListsDom();
+      }
+    });
+  });
+
+  box.querySelectorAll('[data-ytm-rm-q]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const i = Number(btn.dataset.ytmRmQ);
+      if (i >= 0 && i < m.queue.length) {
+        m.queue.splice(i, 1);
+        if (m.queueIndex >= m.queue.length) m.queueIndex = m.queue.length - 1;
+        renderMusicListsDom();
+      }
+    });
+  });
+}
+
+async function ensureMusicTabReady() {
+  bindYtmDesktopBridge();
+  if (!state.music.inited) {
+    state.music.inited = true;
+    renderMusicTab();
+    if (!state.music.searchResults.length) {
+      runMusicSearch('League of Legends Ranked Phonk Mix');
+    }
+  } else {
+    updateMusicLiveDom();
+  }
+}
+
+function renderMusicTab() {
+  const root = document.getElementById('musicRoot');
+  if (!root) return;
+  const m = state.music;
+  const tr = m.activeTrack;
+  const cfg = m.config || { globalHotkeys: true, overlayMini: true };
+  const isDesk = Boolean(window.mavaDesktop?.isDesktop);
+  const playlists = loadSavedMusicPlaylists();
+  const pct = m.duration > 0 ? Math.min(100, Math.max(0, (m.currentTime / m.duration) * 100)) : 0;
+
+  root.innerHTML = `
+    <div class="ytm-hero-card">
+      <div class="ytm-hero-main">
+        <div class="ytm-hero-left">
+          <div class="ytm-hero-art">
+            <img id="ytmHeroArt" src="${esc(tr?.thumb || '')}" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover;border-radius:9px;" ${tr?.thumb ? '' : 'hidden'} alt="" />
+            <span id="ytmHeroFallback" ${tr?.thumb ? 'hidden' : ''}>🎵</span>
+          </div>
+          <div style="min-width:0; flex:1;">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span class="badge badge-emerald mono" style="font-size:0.62rem;">100% EN LA APP · AUDIO LIGERO</span>
+              <span id="ytmStatusNote" class="mono" style="font-size:0.68rem; color:#fde047;" ${m.statusNote ? '' : 'hidden'}>${esc(m.statusNote)}</span>
+            </div>
+            <div id="ytmHeroTitle" style="font-size:1.05rem; font-weight:900; color:#f8fafc; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:3px;">${esc(tr?.title || 'Busca una canción o elige una playlist para reproducir')}</div>
+            <div id="ytmHeroArtist" style="font-size:0.78rem; color:#cbd5e1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(tr?.artist || 'Sin ventanas externas · Cero lag en GPU ni en tus grabaciones')}</div>
+            <div style="display:flex; align-items:center; gap:8px; margin-top:8px;">
+              <span id="ytmHeroCurLbl" class="mono" style="font-size:0.7rem; color:#94a3b8;">${fmtRecDur(m.currentTime)}</span>
+              <div class="ytm-dock-bar" id="ytmHeroSeekBar" title="Clic para saltar">
+                <div class="ytm-dock-bar-fill" id="ytmHeroBarFill" style="width:${pct.toFixed(1)}%;"></div>
+              </div>
+              <span id="ytmHeroDurLbl" class="mono" style="font-size:0.7rem; color:#94a3b8;">${fmtRecDur(m.duration)}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="ytm-hero-controls" style="flex-wrap:wrap;">
+          <button type="button" class="btn btn-xs ${m.shuffle ? 'active-chip' : ''}" id="ytmHeroShufBtn" title="Aleatorio">🔀</button>
+          <button type="button" class="btn" id="ytmHeroPrevBtn" title="Anterior (Ctrl+Alt+←)">⏮</button>
+          <button type="button" class="btn btn-primary" id="ytmHeroPlayBtn" style="min-width:96px;" title="Play/Pausa (Ctrl+Alt+Espacio)">${m.playing ? '⏸ Pausa' : '▶ Play'}</button>
+          <button type="button" class="btn" id="ytmHeroNextBtn" title="Siguiente (Ctrl+Alt+→)">⏭</button>
+          <button type="button" class="btn btn-xs ${m.repeat !== 'off' ? 'active-chip' : ''}" id="ytmHeroRepBtn" title="Repetir">${m.repeat === 'track' ? '🔂 1' : m.repeat === 'list' ? '🔁 Lista' : '🔁'}</button>
+          <div class="ytm-dock-vol">
+            <button type="button" class="btn btn-xs" id="ytmHeroMuteBtn">${m.muted ? '🔇' : '🔊'}</button>
+            <input id="ytmHeroVolRange" type="range" min="0" max="100" value="${m.volume}" />
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap; font-size:0.72rem; color:#cbd5e1; padding-top:8px; border-top:1px solid rgba(255,255,255,0.06);">
+        <label style="display:flex; align-items:center; gap:5px; cursor:pointer;">
+          <input type="checkbox" id="ytmAutoRadioCheck" ${m.autoRadio ? 'checked' : ''} />
+          ♾️ Radio Infinita (añade temas relacionados automáticamente)
+        </label>
+        <label style="display:flex; align-items:center; gap:5px; cursor:pointer;">
+          <input type="checkbox" id="ytmPipCheck" ${m.pipVisible ? 'checked' : ''} />
+          📺 Ver mini-vídeo flotante (desactivado = 0% lag GPU)
+        </label>
+        ${isDesk ? `
+          <label style="display:flex; align-items:center; gap:5px; cursor:pointer;">
+            <input type="checkbox" id="ytmHotkeysCheck" ${cfg.globalHotkeys !== false ? 'checked' : ''} />
+            ⌨ Atajos (<code>Ctrl+Alt+←/Espacio/→</code>)
+          </label>
+          <label style="display:flex; align-items:center; gap:5px; cursor:pointer;">
+            <input type="checkbox" id="ytmOverlayCheck" ${cfg.overlayMini !== false ? 'checked' : ''} />
+            🪟 Overlay <code>TAB</code>
+          </label>
+        ` : ''}
+      </div>
+    </div>
+
+    <div class="ytm-split-grid">
+      <div class="ytm-playlists-card">
+        <div class="ytm-search-row">
+          <input id="ytmSearchInput" type="text" class="input-dark" placeholder="Buscar canción, artista o mix en YouTube Music..." value="${esc(m.query)}" style="flex:1; min-width:210px;" />
+          <button type="button" class="btn btn-primary btn-xs" id="ytmSearchBtn">🔍 Buscar</button>
+          <div class="seg">
+            <button type="button" class="seg-btn ${m.rightView === 'search' ? 'active' : ''}" data-ytm-rview="search">Resultados</button>
+            <button type="button" class="seg-btn ${m.rightView === 'queue' ? 'active' : ''}" data-ytm-rview="queue">Cola (<span id="ytmQueueCountLbl">${m.queue.length}</span>)</button>
+          </div>
+        </div>
+
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          ${['League of Legends OST', 'Ranked Phonk Mix', 'Lofi Beats Gaming', 'Electronic Synthwave', 'Anime Openings Rock'].map(mood => `
+            <button type="button" class="btn btn-xs" data-ytm-mood="${esc(mood)}">${esc(mood)}</button>
+          `).join('')}
+        </div>
+
+        <div id="ytmTracksListBox" class="ytm-track-list"></div>
+      </div>
+
+      <div class="ytm-playlists-card">
+        <strong style="font-size:0.9rem;">📂 Tus Playlists de YouTube Music</strong>
+        <div style="font-size:0.71rem; color:#94a3b8;">
+          Pega cualquier enlace de playlist de YouTube / YTM (en visibilidad <strong>Pública</strong> u <strong>Oculta</strong>) y guárdala aquí para escucharla dentro de la app sin iniciar sesión en Google.
+        </div>
+        <div style="display:flex; flex-direction:column; gap:6px;">
+          <input id="ytmAddPlUrl" type="text" class="input-dark" placeholder="https://music.youtube.com/playlist?list=..." />
+          <div style="display:flex; gap:6px;">
+            <input id="ytmAddPlName" type="text" class="input-dark" placeholder="Nombre opcional..." style="flex:1;" />
+            <button type="button" class="btn btn-xs" id="ytmImportPlBtn">⬇ Importar</button>
+          </div>
+          <div id="ytmPlErrMsg" class="mono" style="font-size:0.7rem; color:#fca5a5;" hidden></div>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:6px; max-height:360px; overflow-y:auto;">
+          ${playlists.map(pl => `
+            <div class="ytm-pl-tile" data-ytm-load-pl="${esc(pl.id)}">
+              <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+                <span style="font-size:1.05rem;">${esc(pl.icon || '🎵')}</span>
+                <div style="min-width:0;">
+                  <div style="font-size:0.78rem; font-weight:800; color:#f1f5f9; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(pl.name)}</div>
+                  <div class="mono" style="font-size:0.64rem; color:#64748b;">${pl.tracks?.length ? `${pl.tracks.length} canciones guardadas` : (pl.listId ? 'Playlist YouTube' : 'Mix dinámico')}</div>
+                </div>
+              </div>
+              ${!pl.builtin ? `<button type="button" class="btn btn-xs" data-ytm-del-pl="${esc(pl.id)}" title="Quitar" style="color:#fca5a5;">✕</button>` : `<span style="color:#38bdf8; font-size:0.8rem;">▶</span>`}
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    </div>
+  `;
+
+  renderMusicListsDom();
+
+  document.getElementById('ytmHeroPlayBtn')?.addEventListener('click', toggleMusicPlayPause);
+  document.getElementById('ytmHeroPrevBtn')?.addEventListener('click', playPrevMusicTrack);
+  document.getElementById('ytmHeroNextBtn')?.addEventListener('click', playNextMusicTrack);
+  document.getElementById('ytmHeroMuteBtn')?.addEventListener('click', toggleMusicMute);
+  document.getElementById('ytmHeroVolRange')?.addEventListener('input', e => setMusicVolume(Number(e.target.value)));
+  document.getElementById('ytmHeroShufBtn')?.addEventListener('click', () => {
+    m.shuffle = !m.shuffle;
+    document.getElementById('ytmHeroShufBtn')?.classList.toggle('active-chip', m.shuffle);
+  });
+  document.getElementById('ytmHeroRepBtn')?.addEventListener('click', () => {
+    m.repeat = m.repeat === 'off' ? 'list' : m.repeat === 'list' ? 'track' : 'off';
+    const b = document.getElementById('ytmHeroRepBtn');
+    if (b) {
+      b.classList.toggle('active-chip', m.repeat !== 'off');
+      b.textContent = m.repeat === 'track' ? '🔂 1' : m.repeat === 'list' ? '🔁 Lista' : '🔁';
+    }
+  });
+  document.getElementById('ytmHeroSeekBar')?.addEventListener('click', e => {
+    if (!m.duration || !m.playerReady) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    const frac = Math.min(1, Math.max(0, (e.clientX - r.left) / Math.max(1, r.width)));
+    const targetSec = Math.round(frac * m.duration);
+    m.currentTime = targetSec;
+    try { m.player.seekTo(targetSec, true); } catch {}
+    updateMusicLiveDom();
+  });
+
+  document.getElementById('ytmAutoRadioCheck')?.addEventListener('change', e => { m.autoRadio = e.target.checked; });
+  document.getElementById('ytmPipCheck')?.addEventListener('change', e => {
+    m.pipVisible = e.target.checked;
+    document.getElementById('ytGlobalAudioHost')?.classList.toggle('show-pip', m.pipVisible);
+  });
+  document.getElementById('ytmHotkeysCheck')?.addEventListener('change', e => window.mavaDesktop?.musicSetConfig?.({ globalHotkeys: e.target.checked }));
+  document.getElementById('ytmOverlayCheck')?.addEventListener('change', e => window.mavaDesktop?.musicSetConfig?.({ overlayMini: e.target.checked }));
+
+  document.getElementById('ytmSearchBtn')?.addEventListener('click', () => {
+    runMusicSearch(document.getElementById('ytmSearchInput')?.value || '');
+  });
+  document.getElementById('ytmSearchInput')?.addEventListener('keydown', e => {
+    if (e.key === 'Enter') runMusicSearch(e.target.value || '');
+  });
+  root.querySelectorAll('[data-ytm-mood]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const inp = document.getElementById('ytmSearchInput');
+      if (inp) inp.value = btn.dataset.ytmMood;
+      runMusicSearch(btn.dataset.ytmMood);
+    });
+  });
+  root.querySelectorAll('[data-ytm-rview]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      m.rightView = btn.dataset.ytmRview;
+      renderMusicListsDom();
+    });
+  });
+
+  root.querySelectorAll('[data-ytm-load-pl]').forEach(tile => {
+    tile.addEventListener('click', e => {
+      if (e.target.closest('[data-ytm-del-pl]')) return;
+      const pl = loadSavedMusicPlaylists().find(x => x.id === tile.dataset.ytmLoadPl);
+      if (pl) loadSavedPlaylistIntoPlayer(pl);
+    });
+  });
+  root.querySelectorAll('[data-ytm-del-pl]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      removeCustomMusicPlaylist(btn.dataset.ytmDelPl);
+      renderMusicTab();
+    });
+  });
+
+  document.getElementById('ytmImportPlBtn')?.addEventListener('click', async () => {
+    const urlVal = document.getElementById('ytmAddPlUrl')?.value?.trim() || '';
+    const nameVal = document.getElementById('ytmAddPlName')?.value?.trim() || '';
+    const errEl = document.getElementById('ytmPlErrMsg');
+    if (errEl) errEl.hidden = true;
+    const btn = document.getElementById('ytmImportPlBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const resp = await fetch(`/api/music/playlist?url=${encodeURIComponent(urlVal)}`);
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        if (errEl) { errEl.textContent = data.error || 'No se pudo importar la playlist'; errEl.hidden = false; }
+      } else {
+        const entry = {
+          id: `pl_${Date.now()}`,
+          name: nameVal || data.title || 'Mi Playlist YTM',
+          listId: data.listId,
+          tracks: data.items,
+          icon: '🎵',
+          builtin: false
+        };
+        persistCustomMusicPlaylist(entry);
+        renderMusicTab();
+        await loadSavedPlaylistIntoPlayer(entry);
+      }
+    } catch {
+      if (errEl) { errEl.textContent = 'Error conectando con el servidor'; errEl.hidden = false; }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+}
+
 // ==================== GLOBAL EVENTS ====================
 function switchTab(tabId) {
+  if (state.selectedTab === tabId) return;
   state.selectedTab = tabId;
   document.querySelectorAll('#mainTabs .tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tabId));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === `tab-${tabId}`));
   if (tabId === 'live') {
     pollLiveLolClient();
   } else if (tabId === 'overlays') {
-    refreshOverlaysPreview();
-  }
-  if (tabId === 'kpis') {
-    setTimeout(() => drawLpSparklineCanvas(), 30);
-  } else if (tabId === 'kpi') {
-    loadAndRenderKpiAnalysis();
+    if (!state.perf.overlaysInitDone || state.liveDraft?.lcuClient?.phase === 'InProgress') {
+      state.perf.overlaysInitDone = true;
+      refreshOverlaysPreview();
+    }
+  } else if (tabId === 'kpis') {
+    requestAnimationFrame(() => drawLpSparklineCanvas());
   } else if (tabId === 'matchups') {
     ensureMatchupsLoaded();
+  } else if (tabId === 'ladder') {
+    ensureLadderLoaded();
+  } else if (tabId === 'clips') {
+    ensureClipsLoaded();
+  } else if (tabId === 'music') {
+    ensureMusicTabReady();
   } else if (tabId === 'macros') {
     ensureMacroStudioTabReady();
   }
@@ -3624,26 +5258,29 @@ function bindGlobalEvents() {
     });
   };
 
+  let acLocalTimer = null;
   const triggerAutocompleteSearch = () => {
     const q = (dpmInp?.value || '').trim();
+    clearTimeout(acLocalTimer);
+    clearTimeout(acDebounceTimer);
     if (!q) {
       acItems = [];
       acStreamers = [];
       closeAcDropdown();
       return;
     }
-    const local = getLocalSearchCandidates(q);
-    if (local.length) {
-      acItems = local;
-      acActiveIdx = -1;
-      acLoading = true;
-      renderAcDropdown();
-    } else {
-      acLoading = true;
-      renderAcDropdown();
-    }
 
-    clearTimeout(acDebounceTimer);
+    acLocalTimer = setTimeout(() => {
+      if ((dpmInp?.value || '').trim() !== q) return;
+      const local = getLocalSearchCandidates(q);
+      if (local.length) {
+        acItems = local;
+        acActiveIdx = -1;
+      }
+      acLoading = true;
+      renderAcDropdown();
+    }, 40);
+
     acDebounceTimer = setTimeout(async () => {
       if (acAbort) acAbort.abort();
       acAbort = new AbortController();
@@ -3653,8 +5290,10 @@ function bindGlobalEvents() {
           `/api/summoner-search?q=${encodeURIComponent(q)}&region=${encodeURIComponent(regVal)}`,
           { signal: acAbort.signal }
         ).then((r) => r.json());
+        if ((dpmInp?.value || '').trim() !== q) return;
         const remote = Array.isArray(res?.results) ? res.results : [];
         acStreamers = Array.isArray(res?.streamers) ? res.streamers : [];
+        const local = getLocalSearchCandidates(q);
         const merged = new Map();
         for (const r of remote) {
           merged.set(`${r.riotId}:${r.region}`.toLowerCase(), r);
@@ -3671,10 +5310,10 @@ function bindGlobalEvents() {
       } catch (err) {
         if (err?.name !== 'AbortError') {
           acLoading = false;
-          if (document.activeElement === dpmInp) renderAcDropdown();
+          if (document.activeElement === dpmInp && (dpmInp?.value || '').trim() === q) renderAcDropdown();
         }
       }
-    }, 80);
+    }, 150);
   };
 
   if (dpmInp && dpmClear) {
@@ -3750,11 +5389,15 @@ function bindGlobalEvents() {
     openSummonerProfile(state.homeRiotId, state.homeRegion);
   });
 
-  // Close Matchups champ picker popover when clicking outside
+  // Close Matchups & Clasificación champ picker popovers when clicking outside
   document.addEventListener('click', (e) => {
     if (state.matchups?.pickerSide && !e.target.closest?.('.mu-vs-picker-wrap')) {
       state.matchups.pickerSide = null;
       renderMatchupsTab();
+    }
+    if (state.ladder?.pickerOpen && !e.target.closest?.('.ldr-champ-picker-anchor')) {
+      state.ladder.pickerOpen = false;
+      renderLadderTab();
     }
   });
 
@@ -3952,6 +5595,7 @@ async function triggerLcuChampSelectAction({ actionType = 'pick', championId = 0
 }
 
 async function pollLiveLolClient() {
+  if (document.hidden && state.selectedTab !== 'live') return;
   try {
     const riotId = document.getElementById('riotIdInput')?.value.trim() || 'MAVA#NKP';
     const region = document.getElementById('regionSelect')?.value || 'euw';
@@ -3998,6 +5642,7 @@ async function pollLiveLolClient() {
     }
 
     if (data.client.lcuConnected) {
+      if (state.perf) state.perf.lastLivePollSig = '';
       dot.classList.add('online');
       if (data.client.phase === 'GameStart') {
         lbl.textContent = 'LoL: Cargando';
@@ -4158,6 +5803,9 @@ async function pollLiveLolClient() {
         syncLiveModeVisibility();
       }
     } else {
+      const offlineSig = `OFF:${Boolean(state.liveDraft.simulatorActive)}`;
+      if (state.perf.lastLivePollSig === offlineSig) return;
+      state.perf.lastLivePollSig = offlineSig;
       handleLiveMayhemClientUpdate(null);
       dot.classList.remove('online');
       lbl.textContent = 'LoL: Cerrado';
@@ -6458,6 +8106,7 @@ function renderInlineOverlayStage(st, tabHeld) {
 }
 
 setInterval(() => {
+  if (document.hidden || (state.liveDraft?.lcuClient?.phase !== 'InProgress' && state.selectedTab !== 'overlays')) return;
   const now = Date.now();
   document.querySelectorAll('[data-app-cd-exp]').forEach(span => {
     const exp = Number(span.dataset.appCdExp || 0);

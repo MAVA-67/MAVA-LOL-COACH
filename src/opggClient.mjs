@@ -68,9 +68,9 @@ export const TIER_ES = {
   MASTER: 'MASTER', GRANDMASTER: 'GRAN MAESTRO', CHALLENGER: 'CHALLENGER'
 };
 export const TIER_COLORS = {
-  IRON: '#71717a', BRONZE: '#b45309', SILVER: '#94a3b8', GOLD: '#f59e0b',
+  IRON: '#9ca3af', BRONZE: '#d97706', SILVER: '#cbd5e1', GOLD: '#f59e0b',
   PLATINUM: '#22d3ee', EMERALD: '#34d399', DIAMOND: '#60a5fa',
-  MASTER: '#c084fc', GRANDMASTER: '#f87171', CHALLENGER: '#fbbf24'
+  MASTER: '#c084fc', GRANDMASTER: '#f87171', CHALLENGER: '#facc15'
 };
 const ROLE_SORT_INDEX = { TOP: 0, JGL: 1, MID: 2, ADC: 3, SUP: 4, FLEX: 5 };
 
@@ -99,7 +99,7 @@ export function divToRoman(div) {
   return '';
 }
 
-function tierToTotalLp(tier, division, lp = 0) {
+export function tierToTotalLp(tier, division, lp = 0) {
   const t = String(tier || '').toUpperCase();
   const tIdx = TIER_ORDER.indexOf(t);
   if (tIdx < 0) return null;
@@ -576,10 +576,21 @@ function cleanChampSlug(v = '') {
   return String(v || '').replace(/[^a-z0-9]/gi, '').toLowerCase();
 }
 
-// Data Dragon metadata cache (champions, runes, spells)
+// Data Dragon metadata cache (champions, runes, spells) — persisted to disk for instant boot
 let ddragonCatalog = null;
+const DDRAGON_DISK_CACHE_FILE = path.resolve(process.cwd(), '.cache', `ddragon-catalog-${DDRAGON_VER}-v1.json`);
+
 export async function getDDragonCatalog() {
   if (ddragonCatalog) return ddragonCatalog;
+  try {
+    if (fs.existsSync(DDRAGON_DISK_CACHE_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(DDRAGON_DISK_CACHE_FILE, 'utf8'));
+      if (parsed?.version === DDRAGON_VER && parsed?.champList?.length > 100 && parsed?.champBySlug) {
+        ddragonCatalog = parsed;
+        return ddragonCatalog;
+      }
+    }
+  } catch { /* fallback to CDN */ }
   try {
     const [champRes, runesRes, itemEsRes, itemEnRes] = await Promise.all([
       fetch(`https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/data/es_MX/champion.json`).then(r => r.json()),
@@ -660,6 +671,10 @@ export async function getDDragonCatalog() {
     }
 
     ddragonCatalog = { version: DDRAGON_VER, champById, champByName, champBySlug, champList, runeById, items };
+    try {
+      fs.mkdirSync(path.dirname(DDRAGON_DISK_CACHE_FILE), { recursive: true });
+      fs.writeFileSync(DDRAGON_DISK_CACHE_FILE, JSON.stringify(ddragonCatalog), 'utf8');
+    } catch { /* ignore */ }
     return ddragonCatalog;
   } catch (err) {
     console.error('DataDragon catalog load warning:', err.message);

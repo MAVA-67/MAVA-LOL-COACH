@@ -41,8 +41,50 @@ const TEAM_PROJECTILE_ENEMIES = new Set([
   'Graves', 'Kindred', 'Veigar', 'Viktor', 'Zoe', 'Akali', 'Yone', 'Zed'
 ]);
 
-function normChampKey(name = '') {
-  return String(name || '').replace(/[^A-Za-z]/g, '');
+const CHAMP_DDKEY_ALIASES = {
+  wukong: 'MonkeyKing',
+  monkeyking: 'MonkeyKing',
+  maestroyi: 'MasterYi',
+  masteryi: 'MasterYi',
+  nunu: 'Nunu',
+  nunuywillump: 'Nunu',
+  nunuwillump: 'Nunu',
+  leblanc: 'Leblanc',
+  chogath: 'Chogath',
+  khazix: 'Khazix',
+  kaisa: 'Kaisa',
+  velkoz: 'Velkoz',
+  belveth: 'Belveth',
+  bardo: 'Bard',
+  bard: 'Bard',
+  renata: 'Renata',
+  renataglasc: 'Renata',
+  jarvaniv: 'JarvanIV',
+  drmundo: 'DrMundo',
+  leesin: 'LeeSin',
+  tahmkench: 'TahmKench',
+  twistedfate: 'TwistedFate',
+  missfortune: 'MissFortune',
+  xinzhao: 'XinZhao',
+  aurelionsol: 'AurelionSol',
+  kogmaw: 'KogMaw',
+  reksai: 'RekSai',
+  ksante: 'KSante',
+  fiddlesticks: 'Fiddlesticks'
+};
+
+function normChampKey(name = '', rawName = '') {
+  if (rawName) {
+    const tail = String(rawName).split('_').pop().replace(/[^A-Za-z0-9]/g, '');
+    if (tail) {
+      return CHAMP_DDKEY_ALIASES[tail.toLowerCase()] || tail;
+    }
+  }
+  const clean = String(name || '')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^A-Za-z]/g, '');
+  if (!clean) return '';
+  return CHAMP_DDKEY_ALIASES[clean.toLowerCase()] || clean;
 }
 
 // Champion + Role + Matchup + League + Exact-Minute CS/min Benchmark Engine
@@ -1237,7 +1279,8 @@ const SUMMONER_SPELL_CATALOG = {
   cleanse:  { id: 1,  key: 'cleanse',  name: 'Purificación',  baseCd: 240, file: 'SummonerBoost.png' },
   ghost:    { id: 6,  key: 'ghost',    name: 'Fantasma',      baseCd: 240, file: 'SummonerHaste.png' },
   smite:    { id: 11, key: 'smite',    name: 'Castigo',       baseCd: 90,  file: 'SummonerSmite.png' },
-  snowball: { id: 32, key: 'snowball', name: 'Marca',         baseCd: 80,  file: 'SummonerSnowball.png' }
+  snowball: { id: 32, key: 'snowball', name: 'Marca',         baseCd: 80,  file: 'SummonerSnowball.png' },
+  clarity:  { id: 13, key: 'clarity',  name: 'Claridad',      baseCd: 240, file: 'SummonerMana.png' }
 };
 
 function resolveLiveSpellInfo(spellObj, level = 1, gameTimeSec = 0) {
@@ -1246,7 +1289,7 @@ function resolveLiveSpellInfo(spellObj, level = 1, gameTimeSec = 0) {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');
   let spec = SUMMONER_SPELL_CATALOG.flash;
-  if (raw.includes('teleport')) spec = SUMMONER_SPELL_CATALOG.teleport;
+  if (raw.includes('teleport') || raw.includes('teletrans')) spec = SUMMONER_SPELL_CATALOG.teleport;
   else if (raw.includes('dot') || raw.includes('ignite') || raw.includes('prender') || raw.includes('ignic')) spec = SUMMONER_SPELL_CATALOG.ignite;
   else if (raw.includes('heal') || raw.includes('curar') || raw.includes('curaci')) spec = SUMMONER_SPELL_CATALOG.heal;
   else if (raw.includes('exhaust') || raw.includes('extenuar') || raw.includes('extenua')) spec = SUMMONER_SPELL_CATALOG.exhaust;
@@ -1255,6 +1298,7 @@ function resolveLiveSpellInfo(spellObj, level = 1, gameTimeSec = 0) {
   else if (raw.includes('haste') || raw.includes('ghost') || raw.includes('fantasma')) spec = SUMMONER_SPELL_CATALOG.ghost;
   else if (raw.includes('smite') || raw.includes('aplastar') || raw.includes('castigo')) spec = SUMMONER_SPELL_CATALOG.smite;
   else if (raw.includes('snowball') || raw.includes('mark') || raw.includes('marca') || raw.includes('disporo') || raw.includes('porothrow')) spec = SUMMONER_SPELL_CATALOG.snowball;
+  else if (raw.includes('mana') || raw.includes('clarity') || raw.includes('claridad')) spec = SUMMONER_SPELL_CATALOG.clarity;
 
   let baseCd = spec.baseCd;
   let questTag = '';
@@ -1415,7 +1459,7 @@ export function computeLiveCooldownBoard({
   const runePrefs = cooldownState?.runePrefs || {};
 
   const buildUnit = (p, isEnemy) => {
-    const cKey = normChampKey(p.championName);
+    const cKey = normChampKey(p.championName, p.rawChampionName);
     const lv = Math.max(1, Number(p.level || 1));
     const playerKey = `${isEnemy ? 'E' : 'A'}:${cKey || p.summonerName}`;
     const itemIds = extractPlayerItemIds(p);

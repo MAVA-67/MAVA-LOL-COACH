@@ -166,7 +166,9 @@ function renderOverlay(payload) {
   }
 
   const { state, config, tabHeld, editMode } = payload;
-  if (!config.enabled || (!state.inGame && !state.isLoadingScreen && !state.isPreview && !editMode)) {
+  const hasRecUi = Boolean(state.recorder?.recording || state.recorder?.toast);
+  const hasYtmUi = Boolean(state.ytm?.showOnOverlay && state.ytm?.title);
+  if (!config.enabled || (!state.inGame && !state.isLoadingScreen && !state.isPreview && !editMode && !hasRecUi && !hasYtmUi)) {
     clearOverlayDom();
     return;
   }
@@ -444,7 +446,7 @@ function renderOverlay(payload) {
                  data-cd-trigger="${esc(u.timerKey)}"
                  data-cd-dur="${u.cdSec}"
                  title="${esc(m.championName)} (Nv.${m.level} · AH ${m.totalUltHaste}) — Clic para iniciar/reiniciar R">
-              <img src="${esc(m.champIcon)}" alt="${esc(m.championName)}" />
+              <img src="${esc(m.champIcon)}" alt="${esc(m.championName)}" referrerpolicy="no-referrer" onerror="this.onerror=null;this.src='https://opgg-static.akamaized.net/meta/images/lol/16.23.1/champion/${esc(m.champKey || 'Yasuo')}.png'" />
               <span class="ov-ally-ult-timer num" data-cd-exp="${u.active ? u.expiresAtMs : 0}" data-cd-idle="${!u.unlocked ? 'Nv.<6' : `R ${u.cdSec}s`}">${esc(txt)}</span>
             </div>
           `;
@@ -467,7 +469,7 @@ function renderOverlay(payload) {
              data-cd-trigger="${esc(obj.timerKey)}"
              data-cd-dur="${obj.cdSec}"
              title="${esc(isUlt ? `Ultimate R (${obj.cdSec}s efectivos)` : `${obj.name} (${obj.cdSec}s efectivos)`)} — Clic para iniciar/reiniciar">
-          <img src="${esc(obj.icon)}" alt="" />
+          <img src="${esc(obj.icon)}" alt="" referrerpolicy="no-referrer" onerror="this.onerror=null;this.style.opacity='0.25'" />
           <span class="num" data-cd-exp="${obj.active ? obj.expiresAtMs : 0}" data-cd-idle="${locked ? 'Nv.<6' : `${obj.cdSec}s`}">${esc(lbl)}</span>
           ${obj.active ? `<span class="ecd-trim-btn ov-clickable" data-cd-trim="${esc(obj.timerKey)}" title="Restar 15s si clicaste tarde">-15s</span>` : ''}
         </div>
@@ -485,7 +487,7 @@ function renderOverlay(payload) {
           return `
           <div class="ecd-row">
             <div class="ecd-champ">
-              <img src="${esc(en.champIcon)}" alt="${esc(en.championName)}" />
+              <img src="${esc(en.champIcon)}" alt="${esc(en.championName)}" referrerpolicy="no-referrer" onerror="this.onerror=null;this.src='https://opgg-static.akamaized.net/meta/images/lol/16.23.1/champion/${esc(en.champKey || 'Yasuo')}.png'" />
               <div style="min-width:0;">
                 <div style="font-size:10.5px; font-weight:800; color:#f8fafc; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(en.championName)} <span class="num" style="color:#7dd3fc;">Nv.${en.level}</span></div>
                 <div class="num" style="font-size:8.5px; color:#94a3b8;">${esc(en.position)}${en.quests?.length ? ` · ${esc(en.quests[0])}` : ''}</div>
@@ -586,6 +588,46 @@ function renderOverlay(payload) {
             </div>
           </div>
         `).join('')}
+      </div>
+    `);
+  }
+
+  // 7. Ascent-style Recording Dot & Clip Saved Toast (top-right, zero click interception)
+  const rec = state.recorder;
+  if (rec && ((rec.recording && rec.showDot !== false) || rec.toast)) {
+    parts.push(`
+      <div class="ov-rec-stack">
+        ${(rec.recording && rec.showDot !== false) ? `
+          <div class="ov-rec-pill num">
+            <span class="ov-rec-dot"></span>
+            <span>REC</span>
+            <span style="color:#94a3b8;">·</span>
+            <span style="color:#e9d5ff;">${esc(rec.hotkey || 'F9')} Clip</span>
+          </div>
+        ` : ''}
+        ${rec.toast ? `
+          <div class="ov-rec-toast tone-${esc(rec.toast.tone || 'cyan')}">
+            <span style="font-size:17px;">${esc(rec.toast.icon || '🎬')}</span>
+            <div>
+              <div style="font-size:12px; font-weight:900; line-height:1.15;">${esc(rec.toast.text || '')}</div>
+              ${rec.toast.subtext ? `<div class="num" style="font-size:10px; color:#cbd5e1; margin-top:2px;">${esc(rec.toast.subtext)}</div>` : ''}
+            </div>
+          </div>
+        ` : ''}
+      </div>
+    `);
+  }
+
+  // 8. Compact YouTube Music Now Playing Pill (visible on TAB or briefly on track switch)
+  const ytm = state.ytm;
+  if (ytm && ytm.showOnOverlay && ytm.title) {
+    parts.push(`
+      <div class="ov-ytm-pill">
+        ${ytm.artwork ? `<img src="${esc(ytm.artwork)}" referrerpolicy="no-referrer" onerror="this.style.display='none'" alt="" />` : '<span style="font-size:14px;">🎵</span>'}
+        <div class="ov-ytm-txt">
+          <div class="ov-ytm-title">${ytm.playing ? '▶ ' : '⏸ '}${esc(ytm.title)}</div>
+          <div class="ov-ytm-sub">${esc(ytm.artist || 'YouTube Music')} · Ctrl+Alt+←/Espacio/→</div>
+        </div>
       </div>
     `);
   }

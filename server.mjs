@@ -27,6 +27,7 @@ import {
 } from './src/loadingScoutEngine.mjs';
 import { computeKpiConstellation } from './src/profileKpiEngine.mjs';
 import { getMatchupVods } from './src/matchupVodsEngine.mjs';
+import { getSoloqLadder, getOtpLadder } from './src/ladderEngine.mjs';
 import {
   getMacroStudioStatus,
   startMacroStudio,
@@ -35,6 +36,68 @@ import {
   launchAdminMacroStudio,
   killManagedMacroStudioSync
 } from './src/macroStudioBridge.mjs';
+import {
+  ensureFfmpegInstalled,
+  probeHardwareCapabilities,
+  getRecorderConfig,
+  saveRecorderConfig,
+  getClipsStorageDir,
+  startRecordingSession,
+  appendSessionChunk,
+  ingestLiveEventsForRecorder,
+  triggerManualClip,
+  finalizeRecordingSession,
+  createClipFromRecording,
+  listRecordings,
+  getRecordingById,
+  toggleStarRecording,
+  deleteRecording,
+  setRecorderError,
+  getRecorderStatusPayload
+} from './src/recorderEngine.mjs';
+import {
+  searchYtMusic,
+  getYtPlaylistTracks,
+  getYtRadioUpNext
+} from './src/ytMusicEngine.mjs';
+
+let recorderDesktopHooks = {
+  startTestFn: null,
+  openFolderFn: null,
+  startManualFn: null,
+  stopManualFn: null
+};
+
+export function setRecorderDesktopHooks(hooks = {}) {
+  recorderDesktopHooks = { ...recorderDesktopHooks, ...(hooks || {}) };
+}
+
+export const recorderBridge = {
+  ensureFfmpegInstalled,
+  probeHardwareCapabilities,
+  getRecorderConfig,
+  saveRecorderConfig,
+  getClipsStorageDir,
+  startRecordingSession,
+  appendSessionChunk,
+  triggerManualClip,
+  finalizeRecordingSession,
+  setRecorderError,
+  getRecorderStatusPayload,
+  setRecorderDesktopHooks
+};
+
+function getRecorderSummaryForOverlay() {
+  const st = getRecorderStatusPayload();
+  return {
+    recording: Boolean(st.active?.recording),
+    finalizing: Boolean(st.active?.finalizing),
+    showDot: st.config?.showRecOverlayDot !== false,
+    hotkey: st.config?.hotkey || 'F9',
+    encoderLabel: st.ffmpeg?.encoderLabel || 'H.264',
+    toast: st.toast || null
+  };
+}
 
 const overlayStateTracker = {
   lastGameTimeSec: 0,
@@ -428,6 +491,23 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, result);
     }
 
+    // API: Global / Regional SoloQ & OTP Rankings (Clasificación)
+    if (req.method === 'GET' && pathname === '/api/ladder') {
+      const subTab = (url.searchParams.get('tab') || 'soloq').toLowerCase();
+      const region = url.searchParams.get('region') || (subTab === 'otps' ? 'global' : 'euw');
+      const role = url.searchParams.get('role') || 'ALL';
+      const proOnly = url.searchParams.get('proOnly') === '1';
+      const champion = url.searchParams.get('champion') || '';
+      const sortBy = url.searchParams.get('sortBy') || 'rank';
+      const search = url.searchParams.get('q') || '';
+      const page = Number(url.searchParams.get('page') || 1);
+      const refresh = url.searchParams.get('refresh') === '1';
+      const payload = subTab === 'otps'
+        ? await getOtpLadder({ region, champion, role, sortBy, search, forceRefresh: refresh })
+        : await getSoloqLadder({ region, role, proOnly, search, page, forceRefresh: refresh });
+      return sendJson(res, 200, payload);
+    }
+
     // API: Gemini Config Get/Set
     if (pathname === '/api/config') {
       if (req.method === 'GET') {
@@ -708,6 +788,8 @@ const server = http.createServer(async (req, res) => {
           return (ep === 'MIDDLE' ? 'MID' : ep === 'BOTTOM' ? 'ADC' : ep === 'UTILITY' ? 'SUP' : ep === 'JUNGLE' ? 'JGL' : ep) === normPos;
         }) || enemies[0];
 
+        const myName = me.riotIdGameName || me.summonerName || ap.riotIdGameName || ap.summonerName || '';
+        ingestLiveEventsForRecorder(liveData);
         const gameMode = String(ctx.gameMode || liveData.gameData?.gameMode || 'CLASSIC').toUpperCase();
         const mapNumber = Number(liveData.gameData?.mapNumber || 0);
         const isAramMap = Boolean(ctx.isAram || gameMode === 'ARAM' || gameMode === 'KIWI' || mapNumber === 12);
@@ -941,7 +1023,13 @@ const server = http.createServer(async (req, res) => {
           wardAdvisor: ward,
           mayhem,
           adaptiveBuild,
-          cooldownBoard
+          cooldownBoard,
+          recorder: getRecorderSummaryForOverlay(),
+          recorderMeta: {
+            myName,
+            myKda: `${Number(me.scores?.kills || 0)}/${Number(me.scores?.deaths || 0)}/${Number(me.scores?.assists || 0)}`,
+            championIcon: me.championName ? `https://ddragon.leagueoflegends.com/cdn/${catalog.version}/img/champion/${String(me.rawChampionName || '').split('_').pop() || me.championName}.png` : ''
+          }
         });
       }
 
@@ -961,7 +1049,8 @@ const server = http.createServer(async (req, res) => {
           tabGold: null,
           skillPlan: null,
           wardAdvisor: { active: false, urgent: false },
-          mayhem: null
+          mayhem: null,
+          recorder: getRecorderSummaryForOverlay()
         });
       }
       const p = overlayStateTracker.preview;
@@ -1096,7 +1185,8 @@ const server = http.createServer(async (req, res) => {
         wardAdvisor: simWard,
         mayhem: simMayhem,
         adaptiveBuild: isSimMayhem ? null : simLive.adaptiveBuild,
-        cooldownBoard: simLive.cooldownBoard
+        cooldownBoard: simLive.cooldownBoard,
+        recorder: getRecorderSummaryForOverlay()
       });
     }
 
@@ -1385,6 +1475,122 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, await launchAdminMacroStudio());
     }
 
+    // API: Ascent.gg-style Recorder, Auto-FFmpeg Installer, Highlight Clipper & HTTP Range Streaming
+    if (req.method === 'GET' && pathname === '/api/recorder/status') {
+      return sendJson(res, 200, getRecorderStatusPayload());
+    }
+    if (req.method === 'POST' && pathname === '/api/recorder/install-ffmpeg') {
+      ensureFfmpegInstalled().catch(() => {});
+      return sendJson(res, 200, getRecorderStatusPayload());
+    }
+    if (req.method === 'POST' && pathname === '/api/recorder/config') {
+      const body = await readJsonBody(req);
+      return sendJson(res, 200, saveRecorderConfig(body || {}));
+    }
+    if (req.method === 'GET' && pathname === '/api/recorder/recordings') {
+      return sendJson(res, 200, { items: listRecordings() });
+    }
+    if (req.method === 'POST' && pathname === '/api/recorder/manual-clip') {
+      const body = await readJsonBody(req);
+      return sendJson(res, 200, triggerManualClip(body?.source || ''));
+    }
+    if (req.method === 'POST' && pathname === '/api/recorder/clip-from-match') {
+      const body = await readJsonBody(req);
+      const out = await createClipFromRecording(String(body?.recordingId || ''), {
+        startSec: Number(body?.startSec || 0),
+        endSec: Number(body?.endSec || 25),
+        title: String(body?.title || '')
+      });
+      return sendJson(res, out.ok ? 200 : 400, out);
+    }
+    if (req.method === 'POST' && pathname === '/api/recorder/start-test') {
+      if (typeof recorderDesktopHooks.startTestFn !== 'function') {
+        return sendJson(res, 400, { ok: false, error: 'Disponible ejecutando la app Desktop (Electron)' });
+      }
+      return sendJson(res, 200, await recorderDesktopHooks.startTestFn());
+    }
+    if (req.method === 'POST' && pathname === '/api/recorder/stop-now') {
+      if (typeof recorderDesktopHooks.stopManualFn !== 'function') {
+        return sendJson(res, 400, { ok: false, error: 'Sin sesión activa' });
+      }
+      return sendJson(res, 200, await recorderDesktopHooks.stopManualFn());
+    }
+    if (req.method === 'POST' && pathname === '/api/recorder/open-folder') {
+      const dir = getClipsStorageDir();
+      if (typeof recorderDesktopHooks.openFolderFn === 'function') {
+        await recorderDesktopHooks.openFolderFn(dir);
+      }
+      return sendJson(res, 200, { ok: true, dir });
+    }
+    const starMatch = pathname.match(/^\/api\/recorder\/recordings\/([^/]+)\/star$/);
+    if (req.method === 'POST' && starMatch) {
+      return sendJson(res, 200, toggleStarRecording(decodeURIComponent(starMatch[1])));
+    }
+    const delMatch = pathname.match(/^\/api\/recorder\/recordings\/([^/]+)$/);
+    if (req.method === 'DELETE' && delMatch) {
+      return sendJson(res, 200, await deleteRecording(decodeURIComponent(delMatch[1])));
+    }
+    const vidMatch = pathname.match(/^\/api\/recorder\/video\/([^/]+)$/);
+    if (req.method === 'GET' && vidMatch) {
+      const item = getRecordingById(decodeURIComponent(vidMatch[1]));
+      if (!item?.videoPath || !fs.existsSync(item.videoPath)) {
+        res.writeHead(404);
+        return res.end('Video not found');
+      }
+      const stat = fs.statSync(item.videoPath);
+      const total = stat.size;
+      const range = req.headers.range;
+      if (range) {
+        const m = String(range).match(/bytes=(\d*)-(\d*)/);
+        const start = m && m[1] ? Number(m[1]) : 0;
+        const end = m && m[2] ? Math.min(total - 1, Number(m[2])) : Math.min(total - 1, start + 2 * 1024 * 1024);
+        if (start >= total || start > end) {
+          res.writeHead(416, { 'Content-Range': `bytes */${total}` });
+          return res.end();
+        }
+        res.writeHead(206, {
+          'Content-Range': `bytes ${start}-${end}/${total}`,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': (end - start) + 1,
+          'Content-Type': 'video/mp4',
+          'Cache-Control': 'no-store'
+        });
+        return fs.createReadStream(item.videoPath, { start, end }).pipe(res);
+      }
+      res.writeHead(200, {
+        'Content-Length': total,
+        'Accept-Ranges': 'bytes',
+        'Content-Type': 'video/mp4',
+        'Cache-Control': 'no-store'
+      });
+      return fs.createReadStream(item.videoPath).pipe(res);
+    }
+    const thMatch = pathname.match(/^\/api\/recorder\/thumb\/([^/]+)$/);
+    if (req.method === 'GET' && thMatch) {
+      const item = getRecordingById(decodeURIComponent(thMatch[1]));
+      if (!item?.thumbPath || !fs.existsSync(item.thumbPath)) {
+        res.writeHead(404);
+        return res.end('Thumb not found');
+      }
+      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=3600' });
+      return fs.createReadStream(item.thumbPath).pipe(res);
+    }
+
+    // API: In-App YouTube / YouTube Music Search, Playlists & Auto-Radio
+    if (req.method === 'GET' && pathname === '/api/music/search') {
+      const q = url.searchParams.get('q') || '';
+      return sendJson(res, 200, await searchYtMusic(q));
+    }
+    if (req.method === 'GET' && pathname === '/api/music/playlist') {
+      const u = url.searchParams.get('url') || '';
+      const out = await getYtPlaylistTracks(u);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    }
+    if (req.method === 'GET' && pathname === '/api/music/radio') {
+      const vid = url.searchParams.get('videoId') || '';
+      return sendJson(res, 200, await getYtRadioUpNext(vid));
+    }
+
     // Static files from public/
     const safePath = pathname === '/' ? '/index.html' : pathname;
     const filePath = path.normalize(path.join(PUBLIC_DIR, safePath));
@@ -1432,6 +1638,14 @@ export function startCoachServer(preferredPort = PORT) {
       server.removeListener('error', onError);
       console.log(`MAVA#NKP High-Elo LoL Coach running at http://localhost:${preferredPort}`);
       warmMayhemCatalog().catch(() => {});
+      setTimeout(() => {
+        const cfg = getRecorderConfig();
+        if (cfg.enabled && cfg.mode !== 'off') {
+          ensureFfmpegInstalled().catch(() => {});
+        } else {
+          probeHardwareCapabilities(false).catch(() => {});
+        }
+      }, 3000);
       resolve({ port: preferredPort, reused: false, server });
     });
   });

@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="UTF-8" /><title>MAVA Recorder Worker</title></head>
+<body>
+<script>
+let mediaRecorder = null;
+let activeStream = null;
+let micStream = null;
+let audioCtx = null;
+let activeSessionId = null;
+let activeStopPayload = {};
+let chunkSeq = Promise.resolve();
+
+function pickMimeType() {
+  const candidates = [
+    'video/mp4;codecs=avc1.4D401F,mp4a.40.2',
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4',
+    'video/webm;codecs=h264,opus',
+    'video/webm;codecs=vp9,opus',
+    'video/webm'
+  ];
+  return candidates.find(c => MediaRecorder.isTypeSupported(c)) || 'video/webm';
+}
+
+function cleanupStreams() {
+  try { activeStream?.getTracks().forEach(t => t.stop()); } catch {}
+  try { micStream?.getTracks().forEach(t => t.stop()); } catch {}
+  try { audioCtx?.close(); } catch {}
+  activeStream = null;
+  micStream = null;
+  audioCtx = null;
+  mediaRecorder = null;
+}
+
+window.mavaRecorder.onStart(async opts => {
+  if (mediaRecorder && mediaRecorder.state === 'recording') return;
+  const cfg = opts?.config || {};
+  activeSessionId = opts?.sessionId || null;
+  activeStopPayload = {};
+  chunkSeq = Promise.resolve();
+
+  try {
+    const fps = Number(cfg.fps || 60);
+    const maxH = cfg.resolution === '720p' ? 720 : (cfg.resolution === '1080p' ? 1080 : undefined);
+    const maxW = cfg.resolution === '720p' ? 1280 : (cfg.resolution === '1080p' ? 1920 : undefined);
+
+    const videoConstraints = {
+      frameRate: { ideal: fps, max: fps }
+    };
+    if (maxH && maxW) {
+      videoConstraints.width = { max: maxW };
+      videoConstraints.height = { max: maxH };
+    }
+
+    const wantAudio = cfg.audioMode !== 'mute';
+    const dispStream = await navigator.mediaDevices.getDisplayMedia({
+      video: videoConstraints,
+      audio: wantAudio
+    });
+
+    const tracks = [...dispStream.getVideoTracks()];
+    const sysAudio = wantAudio ? dispStream.getAudioTracks() : [];
+
+    if (cfg.audioMode === 'game_mic' && wantAudio) {
+      try {
+        micStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          video: false
+        });
+        audioCtx = new AudioContext();
+        const dest = audioCtx.createMediaStreamDestination();
+        if (sysAudio.length) {
+          audioCtx.createMediaStreamSource(new MediaStream(sysAudio)).connect(dest);
+        }
+        if (micStream.getAudioTracks().length) {
+          audioCtx.createMediaStreamSource(micStream).connect(dest);
+        }
+        tracks.push(...dest.stream.getAudioTracks());
+      } catch {
+        tracks.push(...sysAudio);
+      }
+    } else if (sysAudio.length) {
+      tracks.push(...sysAudio);
+    }
+
+    activeStream = new MediaStream(tracks);
+    const mimeType = pickMimeType();
+    const bps = Math.max(4, Math.min(30, Number(cfg.bitrateMbps || 12))) * 1_000_000;
+
+    const began = await window.mavaRecorder.beginSession({
+      matchKey: opts?.matchKey || '',
+      meta: opts?.meta || {},
+      isTest: Boolean(opts?.isTest),
+      mimeType
+    });
+    if (!began?.ok || !began?.sessionId) {
+      cleanupStreams();
+      window.mavaRecorder.sendError(began?.error || 'No se pudo iniciar sesión de grabación');
+      return;
+    }
+    const sid = began.sessionId;
+    activeSessionId = sid;
+
+    mediaRecorder = new MediaRecorder(activeStream, {
+      mimeType,
+      videoBitsPerSecond: bps,
+      audioBitsPerSecond: 128_000
+    });
+
+    mediaRecorder.ondataavailable = ev => {
+      if (!ev.data || !ev.data.size || !sid) return;
+      const blob = ev.data;
+      chunkSeq = chunkSeq.then(async () => {
+        const ab = await blob.arrayBuffer();
+        window.mavaRecorder.sendChunk(sid, new Uint8Array(ab));
+      }).catch(() => {});
+    };
+
+    mediaRecorder.onstop = async () => {
+      try { await chunkSeq; } catch {}
+      cleanupStreams();
+      window.mavaRecorder.sendStopped({ sessionId: sid, ...activeStopPayload });
+      activeSessionId = null;
+    };
+
+    mediaRecorder.onerror = ev => {
+      window.mavaRecorder.sendError(ev?.error?.message || 'Error en MediaRecorder');
+    };
+
+    const vTrack = activeStream.getVideoTracks()[0];
+    if (vTrack) {
+      vTrack.addEventListener('ended', () => {
+        if (mediaRecorder && mediaRecorder.state === 'recording') {
+          try { mediaRecorder.stop(); } catch {}
+        }
+      });
+    }
+
+    mediaRecorder.start(1000);
+  } catch (err) {
+    cleanupStreams();
+    window.mavaRecorder.sendError(err?.message || String(err));
+  }
+});
+
+window.mavaRecorder.onStop(opts => {
+  activeStopPayload = opts || {};
+  if (mediaRecorder && mediaRecorder.state === 'recording') {
+    try {
+      mediaRecorder.stop();
+      return;
+    } catch {}
+  }
+  cleanupStreams();
+  if (activeSessionId) {
+    const sid = activeSessionId;
+    activeSessionId = null;
+    window.mavaRecorder.sendStopped({ sessionId: sid, ...activeStopPayload });
+  }
+});
+</script>
+</body>
+</html>

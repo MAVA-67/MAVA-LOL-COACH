@@ -17,5 +17,11 @@ contextBridge.exposeInMainWorld('mavaDesktop', {
   },
   onOverlayEditModeChange: callback => {
     ipcRenderer.on('overlay:edit-mode-changed', (_event, data) => callback(data));
+  },
+  musicGetConfig: () => ipcRenderer.invoke('music:get-config'),
+  musicSetConfig: patch => ipcRenderer.invoke('music:set-config', patch),
+  syncMusicState: st => ipcRenderer.send('music:state-sync', st),
+  onMusicHotkey: callback => {
+    ipcRenderer.on('music:hotkey', (_event, action) => callback(action));
   }
 });
