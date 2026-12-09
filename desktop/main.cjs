@@ -1,5 +1,5 @@
 // Native Desktop Shell (Itero-Style Companion App) for MAVA#NKP High-Elo LoL Coach
-const { app, BrowserWindow, Tray, Menu, ipcMain, screen, shell, nativeImage, desktopCapturer, session, globalShortcut } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, screen, shell, nativeImage, globalShortcut } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -35,14 +35,6 @@ let killManagedMacroStudioSyncFn = null;
 let lastOverlayPayload = null;
 let overlayEditMode = false;
 let lolWindowBounds = null;
-let recorderWorkerWin = null;
-let recorderBridgeRef = null;
-let displayMediaHandlerInstalled = false;
-const recDesktopState = {
-  idleTicks: 0,
-  lastMatchMeta: null,
-  testStopTimer: null
-};
 
 const DEFAULT_YTM_CONFIG = {
   globalHotkeys: true,
@@ -382,7 +374,6 @@ function hasVisibleOverlayContent(st, cfg, tabActive, editMode) {
   if (!cfg?.enabled) return false;
   if (editMode) return true;
   if (!st) return false;
-  if (Boolean(st.recorder?.toast) || Boolean(st.recorder?.recording && st.recorder?.showDot !== false)) return true;
   if (Boolean(st.ytm?.showOnOverlay && st.ytm?.title)) return true;
   if (st.isPreview || st.previewLoadingSim) return true;
   if (st.isLoadingScreen) return Boolean(cfg.showLoadingScout !== false && st.loadingScout);
@@ -479,14 +470,13 @@ function buildOverlaySig(st, cfg, tabActive, editMode) {
     ? `${st.loadingScout?.loadedCount || 0}:${st.loadingScout?.done ? 1 : 0}`
     : '';
   const wardKey = !st.mayhem?.activeMode && cfg.showJungleWard && st.wardAdvisor?.active ? st.wardAdvisor.title : '';
-  const recKey = `${st.recorder?.recording ? 1 : 0}:${st.recorder?.showDot ? 1 : 0}:${st.recorder?.hotkey || ''}:${st.recorder?.toast?.id || ''}`;
   const ytmKey = st.ytm?.showOnOverlay ? `${st.ytm.title}:${st.ytm.playing ? 1 : 0}` : '';
   return [
     st.inGame ? 1 : 0, st.isLoadingScreen ? 1 : 0, st.isPreview ? 1 : 0, st.previewTabHeld ? 1 : 0,
     st.mayhem?.activeMode ? 1 : 0, tabActive ? 1 : 0, editMode ? 1 : 0,
     cfg.opacity, cfg.autoHudSync, cfg.mayhemScale, cfg.mayhemOffsetX, cfg.mayhemCardOffsetY,
     cfg.mayhemBuildsX, cfg.mayhemBuildsY, cfg.showMayhemAugments, cfg.showMayhemBuildsHud,
-    cards, buildsKey, cdAllys, cdEnemies, csKey, tabKey, spKey, adKey, lsKey, wardKey, recKey, ytmKey
+    cards, buildsKey, cdAllys, cdEnemies, csKey, tabKey, spKey, adKey, lsKey, wardKey, ytmKey
   ].join('|');
 }
 
@@ -538,7 +528,7 @@ public static class LolHudProbe {
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
-  public static string Poll(ref int oPrev, ref int escPrev, ref bool oState, int[] clipPrev) {
+  public static string Poll(ref int oPrev, ref int escPrev, ref bool oState) {
     bool tabDown = (GetAsyncKeyState(0x09) & 0x8000) != 0;
     IntPtr lolHwnd = FindWindow(null, "League of Legends (TM) Client");
     bool isFg = lolHwnd != IntPtr.Zero && GetForegroundWindow() == lolHwnd;
@@ -549,14 +539,6 @@ public static class LolHudProbe {
     if (tabDown) oState = false;
     oPrev = oCur;
     escPrev = escCur;
-    int[] vks = new int[] { 0x77, 0x78, 0x79, 0x7A, 0x2D, 0x05, 0x06 };
-    string[] vkNames = new string[] { "F8", "F9", "F10", "F11", "INSERT", "XBUTTON1", "XBUTTON2" };
-    string clipKey = "";
-    for (int i = 0; i < vks.Length; i++) {
-      int kCur = (GetAsyncKeyState(vks[i]) & 0x8000) != 0 ? 1 : 0;
-      if (kCur == 1 && clipPrev[i] == 0) clipKey = vkNames[i];
-      clipPrev[i] = kCur;
-    }
     string rectStr = "0,0,0,0";
     if (lolHwnd != IntPtr.Zero && !IsIconic(lolHwnd)) {
       RECT rc; POINT pt = new POINT { X = 0, Y = 0 };
@@ -566,7 +548,7 @@ public static class LolHudProbe {
         if (w > 200 && h > 200) rectStr = pt.X + "," + pt.Y + "," + w + "," + h;
       }
     }
-    return (tabDown ? "1" : "0") + "|" + (oState ? "1" : "0") + "|" + rectStr + "|" + clipKey;
+    return (tabDown ? "1" : "0") + "|" + (oState ? "1" : "0") + "|" + rectStr;
   }
 }
 "@
@@ -574,9 +556,8 @@ $prevLine = ""
 $oPrev = 0
 $escPrev = 0
 $oState = $false
-$clipPrev = New-Object int[] 7
 while ($true) {
-  $line = [LolHudProbe]::Poll([ref]$oPrev, [ref]$escPrev, [ref]$oState, $clipPrev)
+  $line = [LolHudProbe]::Poll([ref]$oPrev, [ref]$escPrev, [ref]$oState)
   if ($line -ne $prevLine) {
     [Console]::Out.WriteLine($line)
     [Console]::Out.Flush()
@@ -593,28 +574,12 @@ while ($true) {
     tabWatcherProc.stdout.on('data', chunk => {
       const lines = String(chunk).trim().split(/\r?\n/);
       const last = lines[lines.length - 1] || '';
-      const [tStr, oStr, rectStr, clipKeyRaw] = last.split('|');
+      const [tStr, oStr, rectStr] = last.split('|');
       const nextTab = tStr === '1';
       const nextO = oStr === '1';
       let changed = nextTab !== tabHeldState || nextO !== oToggleState;
       tabHeldState = nextTab;
       oToggleState = nextO;
-
-      if (clipKeyRaw && recorderBridgeRef) {
-        const recCfg = recorderBridgeRef.getRecorderConfig();
-        const recStatus = recorderBridgeRef.getRecorderStatusPayload();
-        if (recStatus?.active?.recording && String(clipKeyRaw).toUpperCase() === String(recCfg?.hotkey || 'F9').toUpperCase()) {
-          recorderBridgeRef.triggerManualClip(clipKeyRaw);
-          if (lastOverlayPayload) {
-            lastOverlayPayload.recorder = {
-              ...(lastOverlayPayload.recorder || {}),
-              recording: true,
-              toast: recorderBridgeRef.getRecorderStatusPayload().toast
-            };
-            changed = true;
-          }
-        }
-      }
 
       if (rectStr) {
         const [rx, ry, rw, rh] = rectStr.split(',').map(Number);
@@ -1161,47 +1126,13 @@ function startOverlayPollLoop() {
       else stopMayhemOcrWatcher();
 
       if (overlayWindow && !overlayWindow.isDestroyed()) {
-        const isRecNow = Boolean(recorderBridgeRef?.getRecorderStatusPayload?.()?.active?.recording);
-        if (shouldTrackMatch || isRecNow) {
+        if (shouldTrackMatch) {
           startTabKeyWatcher();
           pushOverlayState();
           syncOverlayWindowVisibility(false);
         } else {
           syncOverlayWindowVisibility(true);
           stopTabKeyWatcher();
-        }
-      }
-
-      // Ascent-style Auto-Record on LoL InProgress & Auto-Finalize on Match End
-      if (recorderBridgeRef) {
-        const recCfg = recorderBridgeRef.getRecorderConfig();
-        const recSt = recorderBridgeRef.getRecorderStatusPayload();
-        const realInMatch = Boolean(st.inGame && !st.isLoadingScreen && !st.isPreview);
-        if (realInMatch) {
-          recDesktopState.idleTicks = 0;
-          recDesktopState.lastMatchMeta = {
-            champion: st.championName || 'Desconocido',
-            championIcon: st.recorderMeta?.championIcon || '',
-            enemyLaner: st.enemyLaner || '',
-            gameMode: st.gameMode || 'SOLOQ',
-            myPlayerName: st.recorderMeta?.myName || '',
-            kda: st.recorderMeta?.myKda || ''
-          };
-          if (recCfg.enabled && recCfg.mode !== 'off' && !recSt.active.recording && !recSt.active.finalizing) {
-            startDesktopRecording({
-              matchKey: `${st.gameMode || 'SOLOQ'}_${st.championName || 'LoL'}`,
-              meta: recDesktopState.lastMatchMeta,
-              isTest: false
-            });
-          }
-        } else if (recSt.active.recording && !recSt.active.isTest && !st.isLoadingScreen) {
-          recDesktopState.idleTicks += 1;
-          if (recDesktopState.idleTicks >= 3) {
-            recDesktopState.idleTicks = 0;
-            stopDesktopRecording({
-              endKda: recDesktopState.lastMatchMeta?.kda || ''
-            });
-          }
         }
       }
     } catch { /* ignore */ }
@@ -1237,16 +1168,9 @@ async function createWindow() {
 
   // Boot embedded backend server (or reuse port 4173 seamlessly if already active)
   const serverModuleUrl = pathToFileURL(path.join(__dirname, '..', 'server.mjs')).href;
-  const { startCoachServer, stopMacroStudio, killManagedMacroStudioSync, recorderBridge } = await import(serverModuleUrl);
+  const { startCoachServer, stopMacroStudio, killManagedMacroStudioSync } = await import(serverModuleUrl);
   stopMacroStudioFn = stopMacroStudio;
   killManagedMacroStudioSyncFn = killManagedMacroStudioSync;
-  recorderBridgeRef = recorderBridge;
-  recorderBridge.setRecorderDesktopHooks({
-    startTestFn: () => runQuickCaptureTest(5000),
-    openFolderFn: async dir => shell.openPath(dir),
-    stopManualFn: () => stopDesktopRecording({})
-  });
-  installDisplayMediaHandler();
   await startCoachServer(PORT);
 
   const initialBounds = loadSavedWindowBounds();
@@ -1309,11 +1233,34 @@ async function createWindow() {
     }
   });
 
-  await mainWindow.loadURL(`http://127.0.0.1:${PORT}/`);
-  mainWindow.show();
-  mainWindow.focus();
   loadOverlayConfig();
   loadYtmConfig();
+
+  // One-time seamless localStorage migration from http://127.0.0.1:${PORT} -> http://localhost:${PORT}
+  // Using localhost origin resolves YouTube Music / YouTube Embed Error 150 triggered on raw 127.0.0.1 IP.
+  if (!ytmConfig.migratedLoopbackToLocalhost) {
+    try {
+      await mainWindow.loadURL(`http://127.0.0.1:${PORT}/__origin-probe`);
+      const legacyEntries = await mainWindow.webContents.executeJavaScript('Object.entries(localStorage)');
+      if (Array.isArray(legacyEntries) && legacyEntries.length > 0) {
+        await mainWindow.loadURL(`http://localhost:${PORT}/__origin-probe`);
+        await mainWindow.webContents.executeJavaScript(
+          `(${((entries) => {
+            for (const [k, v] of entries) {
+              try {
+                if (localStorage.getItem(k) === null) localStorage.setItem(k, v);
+              } catch {}
+            }
+          }).toString()})(${JSON.stringify(legacyEntries)})`
+        );
+      }
+      saveYtmConfig({ migratedLoopbackToLocalhost: true });
+    } catch { /* ignore migration hiccup and still load localhost cleanly */ }
+  }
+
+  await mainWindow.loadURL(`http://localhost:${PORT}/`);
+  mainWindow.show();
+  mainWindow.focus();
   await createOverlayWindow();
   setupTray();
   startChampSelectAutoPopup();
@@ -1363,10 +1310,6 @@ ipcMain.handle('overlay:trigger-cooldown', async (_event, payload) => {
 });
 
 app.on('before-quit', () => {
-  if (recorderWorkerWin && !recorderWorkerWin.isDestroyed()) {
-    try { recorderWorkerWin.destroy(); } catch {}
-    recorderWorkerWin = null;
-  }
   if (stopMacroStudioFn) {
     stopMacroStudioFn({ onlyManaged: true }).catch(() => {});
   }
@@ -1374,129 +1317,9 @@ app.on('before-quit', () => {
 
 app.on('will-quit', () => {
   try { globalShortcut.unregisterAll(); } catch {}
-  if (recorderWorkerWin && !recorderWorkerWin.isDestroyed()) {
-    try { recorderWorkerWin.destroy(); } catch {}
-    recorderWorkerWin = null;
-  }
   stopTabKeyWatcher();
   stopMayhemOcrWatcher();
   if (killManagedMacroStudioSyncFn) killManagedMacroStudioSyncFn();
-});
-
-function installDisplayMediaHandler() {
-  if (displayMediaHandlerInstalled) return;
-  displayMediaHandlerInstalled = true;
-  session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
-    try {
-      const cfg = recorderBridgeRef?.getRecorderConfig?.() || { captureSource: 'lol_window', audioMode: 'game' };
-      const sources = await desktopCapturer.getSources({ types: ['window', 'screen'] });
-      const lolWin = sources.find(s => /league of legends \(tm\) client/i.test(s.name || ''));
-      const screenSrc = sources.find(s => String(s.id || '').startsWith('screen:')) || sources[0];
-      const chosen = (cfg.captureSource === 'lol_window' && lolWin) ? lolWin : screenSrc;
-      if (!chosen) return callback({});
-      callback({
-        video: chosen,
-        audio: cfg.audioMode === 'mute' ? undefined : 'loopback'
-      });
-    } catch {
-      callback({});
-    }
-  });
-}
-
-async function ensureRecorderWorker() {
-  if (recorderWorkerWin && !recorderWorkerWin.isDestroyed()) return recorderWorkerWin;
-  recorderWorkerWin = new BrowserWindow({
-    show: false,
-    width: 320,
-    height: 180,
-    webPreferences: {
-      preload: path.join(__dirname, 'recorder-preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      backgroundThrottling: false
-    }
-  });
-  recorderWorkerWin.on('closed', () => {
-    recorderWorkerWin = null;
-  });
-  await recorderWorkerWin.loadFile(path.join(__dirname, 'recorder-worker.html'));
-  return recorderWorkerWin;
-}
-
-async function startDesktopRecording({ matchKey = '', meta = {}, isTest = false } = {}) {
-  if (!recorderBridgeRef) return { ok: false, error: 'Recorder no listo' };
-  const st = recorderBridgeRef.getRecorderStatusPayload();
-  if (st.active.recording) return { ok: true, alreadyRecording: true, sessionId: st.active.sessionId };
-  const cfg = recorderBridgeRef.getRecorderConfig();
-  const win = await ensureRecorderWorker();
-  startTabKeyWatcher();
-  win.webContents.send('recorder:start', { matchKey, meta, isTest, config: cfg });
-  return { ok: true };
-}
-
-function stopDesktopRecording(endMeta = {}) {
-  if (recDesktopState.testStopTimer) {
-    clearTimeout(recDesktopState.testStopTimer);
-    recDesktopState.testStopTimer = null;
-  }
-  if (recorderWorkerWin && !recorderWorkerWin.isDestroyed()) {
-    recorderWorkerWin.webContents.send('recorder:stop', endMeta || {});
-    return { ok: true };
-  }
-  return { ok: false, error: 'Sin grabador activo' };
-}
-
-async function runQuickCaptureTest(durationMs = 5000) {
-  if (!recorderBridgeRef) return { ok: false, error: 'Recorder no inicializado' };
-  const st = recorderBridgeRef.getRecorderStatusPayload();
-  if (st.active.recording) return { ok: false, error: 'Ya hay una grabación en curso' };
-  await startDesktopRecording({
-    matchKey: `test_${Date.now()}`,
-    meta: { champion: 'Prueba GPU', gameMode: 'TEST' },
-    isTest: true
-  });
-  recDesktopState.testStopTimer = setTimeout(() => {
-    recDesktopState.testStopTimer = null;
-    stopDesktopRecording({ result: 'TEST' });
-  }, durationMs);
-  return { ok: true, durationMs };
-}
-
-ipcMain.handle('recorder:begin-session', (_ev, info) => {
-  if (!recorderBridgeRef) return { ok: false, error: 'Recorder no listo' };
-  return recorderBridgeRef.startRecordingSession(info || {});
-});
-
-ipcMain.on('recorder:chunk', (_ev, msg) => {
-  if (!recorderBridgeRef || !msg?.sessionId || !msg?.data) return;
-  recorderBridgeRef.appendSessionChunk(msg.sessionId, msg.data);
-});
-
-ipcMain.on('recorder:stopped', async (_ev, info) => {
-  if (!recorderBridgeRef) return;
-  await recorderBridgeRef.finalizeRecordingSession(info || {});
-  if (recorderWorkerWin && !recorderWorkerWin.isDestroyed()) {
-    try { recorderWorkerWin.close(); } catch {}
-    recorderWorkerWin = null;
-  }
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('recorder:updated');
-  }
-  if (overlayWindow && !overlayWindow.isDestroyed()) {
-    pushOverlayState(true);
-  }
-});
-
-ipcMain.on('recorder:error', (_ev, msg) => {
-  if (recorderBridgeRef) recorderBridgeRef.setRecorderError(msg);
-  if (recorderWorkerWin && !recorderWorkerWin.isDestroyed()) {
-    try { recorderWorkerWin.close(); } catch {}
-    recorderWorkerWin = null;
-  }
-  if (overlayWindow && !overlayWindow.isDestroyed()) {
-    pushOverlayState(true);
-  }
 });
 
 // ==================== IN-APP MUSIC GLOBAL HOTKEYS & OVERLAY SYNC ====================

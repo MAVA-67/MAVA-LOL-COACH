@@ -166,9 +166,8 @@ function renderOverlay(payload) {
   }
 
   const { state, config, tabHeld, editMode } = payload;
-  const hasRecUi = Boolean(state.recorder?.recording || state.recorder?.toast);
   const hasYtmUi = Boolean(state.ytm?.showOnOverlay && state.ytm?.title);
-  if (!config.enabled || (!state.inGame && !state.isLoadingScreen && !state.isPreview && !editMode && !hasRecUi && !hasYtmUi)) {
+  if (!config.enabled || (!state.inGame && !state.isLoadingScreen && !state.isPreview && !editMode && !hasYtmUi)) {
     clearOverlayDom();
     return;
   }
@@ -592,33 +591,7 @@ function renderOverlay(payload) {
     `);
   }
 
-  // 7. Ascent-style Recording Dot & Clip Saved Toast (top-right, zero click interception)
-  const rec = state.recorder;
-  if (rec && ((rec.recording && rec.showDot !== false) || rec.toast)) {
-    parts.push(`
-      <div class="ov-rec-stack">
-        ${(rec.recording && rec.showDot !== false) ? `
-          <div class="ov-rec-pill num">
-            <span class="ov-rec-dot"></span>
-            <span>REC</span>
-            <span style="color:#94a3b8;">·</span>
-            <span style="color:#e9d5ff;">${esc(rec.hotkey || 'F9')} Clip</span>
-          </div>
-        ` : ''}
-        ${rec.toast ? `
-          <div class="ov-rec-toast tone-${esc(rec.toast.tone || 'cyan')}">
-            <span style="font-size:17px;">${esc(rec.toast.icon || '🎬')}</span>
-            <div>
-              <div style="font-size:12px; font-weight:900; line-height:1.15;">${esc(rec.toast.text || '')}</div>
-              ${rec.toast.subtext ? `<div class="num" style="font-size:10px; color:#cbd5e1; margin-top:2px;">${esc(rec.toast.subtext)}</div>` : ''}
-            </div>
-          </div>
-        ` : ''}
-      </div>
-    `);
-  }
-
-  // 8. Compact YouTube Music Now Playing Pill (visible on TAB or briefly on track switch)
+  // 7. Compact YouTube Music Now Playing Pill (visible on TAB or briefly on track switch)
   const ytm = state.ytm;
   if (ytm && ytm.showOnOverlay && ytm.title) {
     parts.push(`

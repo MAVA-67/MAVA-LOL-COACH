@@ -960,59 +960,6 @@
       color: #bae6fd;
     }
 
-    /* Ascent-style subtle REC badge & Clip Toast */
-    .ov-rec-stack {
-      position: fixed;
-      top: 14px;
-      right: 16px;
-      z-index: 95;
-      display: flex;
-      flex-direction: column;
-      align-items: flex-end;
-      gap: 6px;
-      pointer-events: none;
-    }
-    .ov-rec-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 3px 9px;
-      border-radius: 999px;
-      background: rgba(8, 11, 20, 0.82);
-      border: 1px solid rgba(248, 113, 113, 0.55);
-      font-size: 10.5px;
-      font-weight: 800;
-      color: #fecaca;
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.65);
-    }
-    .ov-rec-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: #ef4444;
-      box-shadow: 0 0 8px #ef4444;
-      animation: recPulse 1.3s ease-in-out infinite;
-    }
-    @keyframes recPulse {
-      0%, 100% { opacity: 1; transform: scale(1); }
-      50% { opacity: 0.45; transform: scale(0.82); }
-    }
-    .ov-rec-toast {
-      display: flex;
-      align-items: center;
-      gap: 9px;
-      padding: 8px 13px;
-      border-radius: 9px;
-      background: rgba(10, 14, 25, 0.94);
-      border: 1.5px solid rgba(192, 132, 252, 0.78);
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.78);
-      color: #f8fafc;
-      min-width: 210px;
-    }
-    .ov-rec-toast.tone-emerald { border-color: rgba(52, 211, 153, 0.85); }
-    .ov-rec-toast.tone-amber { border-color: rgba(251, 191, 36, 0.85); }
-    .ov-rec-toast.tone-red { border-color: rgba(248, 113, 113, 0.85); }
-
     /* Compact In-Game YouTube Music Now Playing Pill */
     .ov-ytm-pill {
       position: fixed;

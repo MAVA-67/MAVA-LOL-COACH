@@ -82,22 +82,12 @@ const state = {
     lastLivePollSig: '',
     overlaysInitDone: false
   },
-  clips: {
-    status: null,
-    items: [],
-    selectedId: null,
-    filter: 'all',
-    search: '',
-    settingsOpen: false,
-    loading: false,
-    busyMsg: '',
-    pollTimer: null
-  },
   music: {
     inited: false,
     bridgeBound: false,
     player: null,
     playerReady: false,
+    playerCreatingPromise: null,
     apiLoadingPromise: null,
     query: '',
     searching: false,
@@ -105,6 +95,7 @@ const state = {
     queue: [],
     queueIndex: -1,
     activeTrack: null,
+    pendingTrackId: null,
     playing: false,
     currentTime: 0,
     duration: 0,
@@ -113,12 +104,17 @@ const state = {
     shuffle: false,
     repeat: 'list', // 'off' | 'list' | 'track'
     autoRadio: true,
-    pipVisible: false,
+    playerViewMode: localStorage.getItem('mavaMusicViewMode') || 'video', // 'video' | 'pip' | 'audio'
+    sourceFilter: 'all', // 'all' | 'ytm' | 'yt'
+    stageObserver: null,
+    stageListenersBound: false,
     rightView: 'search', // 'search' | 'queue'
     statusNote: '',
     config: { globalHotkeys: true, overlayMini: true },
     tickTimer: null,
-    fallbackTriedIds: new Set()
+    fallbackTriedIds: new Set(),
+    fallbackSourceTrack: null,
+    fallbackRetries: 0
   },
   liveDraft: {
     simulatorActive: false,
@@ -3701,7 +3697,7 @@ function renderLadderTab() {
   });
 }
 
-// ==================== TAB 4C: CLIPS & REPLAYS (ASCENT.GG STYLE) ====================
+// Shared duration formatter (used by Music Player)
 function fmtRecDur(sec = 0) {
   const s = Math.max(0, Math.round(Number(sec || 0)));
   const h = Math.floor(s / 3600);
@@ -3710,526 +3706,6 @@ function fmtRecDur(sec = 0) {
   return h > 0
     ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
     : `${m}:${String(r).padStart(2, '0')}`;
-}
-
-function fmtBytesGb(bytes = 0) {
-  const b = Number(bytes || 0);
-  if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-  return `${Math.max(1, Math.round(b / (1024 * 1024)))} MB`;
-}
-
-async function ensureClipsLoaded(force = false) {
-  await loadClipsData(force);
-}
-
-function scheduleClipsLivePoll() {
-  const cl = state.clips;
-  if (cl.pollTimer) {
-    clearTimeout(cl.pollTimer);
-    cl.pollTimer = null;
-  }
-  if (state.selectedTab !== 'clips') return;
-  const st = cl.status;
-  const needsLiveTick = Boolean(st?.ffmpeg?.installing || st?.active?.recording || st?.active?.finalizing);
-  if (!needsLiveTick) return;
-  cl.pollTimer = setTimeout(async () => {
-    cl.pollTimer = null;
-    if (state.selectedTab !== 'clips') return;
-    const prevRec = Boolean(cl.status?.active?.recording || cl.status?.active?.finalizing);
-    const prevInst = Boolean(cl.status?.ffmpeg?.installing);
-    await refreshClipsStatusOnly();
-    const curRec = Boolean(cl.status?.active?.recording || cl.status?.active?.finalizing);
-    const curInst = Boolean(cl.status?.ffmpeg?.installing);
-    if ((prevRec && !curRec) || (prevInst && !curInst)) {
-      await loadClipsData(true);
-    } else {
-      updateClipsLiveBannerDom();
-      scheduleClipsLivePoll();
-    }
-  }, 900);
-}
-
-async function refreshClipsStatusOnly() {
-  try {
-    const res = await fetch('/api/recorder/status');
-    if (res.ok) state.clips.status = await res.json();
-  } catch { /* ignore */ }
-}
-
-async function loadClipsData(forceSelectNewest = false) {
-  const cl = state.clips;
-  cl.loading = true;
-  if (!cl.status) renderClipsTab();
-  try {
-    const [stRes, listRes] = await Promise.all([
-      fetch('/api/recorder/status'),
-      fetch('/api/recorder/recordings')
-    ]);
-    if (stRes.ok) cl.status = await stRes.json();
-    if (listRes.ok) {
-      const data = await listRes.json();
-      cl.items = Array.isArray(data.items) ? data.items : [];
-      if (forceSelectNewest || !cl.selectedId || !cl.items.some(x => x.id === cl.selectedId)) {
-        cl.selectedId = cl.items[0]?.id || null;
-      }
-    }
-  } catch { /* ignore */ }
-  cl.loading = false;
-  renderClipsTab();
-  scheduleClipsLivePoll();
-}
-
-function updateClipsLiveBannerDom() {
-  const cl = state.clips;
-  const st = cl.status;
-  const pillEl = document.getElementById('clpLiveStatusPill');
-  const progEl = document.getElementById('clpFfmpegStageEl');
-  const fillEl = document.getElementById('clpFfmpegFillEl');
-  if (pillEl && st) {
-    if (st.active?.recording) {
-      pillEl.textContent = `🔴 Grabando (${fmtRecDur(st.active.durationSec)}) · ${st.active.eventsCount || 0} eventos`;
-      pillEl.className = 'badge badge-red mono';
-    } else if (st.active?.finalizing) {
-      pillEl.textContent = '⏳ Finalizando MP4 y timeline...';
-      pillEl.className = 'badge badge-gold mono';
-    } else if (st.ffmpeg?.installed) {
-      pillEl.textContent = `🟢 Listo · ${st.ffmpeg.encoderLabel || 'H.264'}`;
-      pillEl.className = 'badge badge-emerald mono';
-    }
-  }
-  if (progEl && st?.ffmpeg) {
-    progEl.textContent = `${st.ffmpeg.stage || ''} (${st.ffmpeg.progressPct || 0}%)`;
-  }
-  if (fillEl && st?.ffmpeg) {
-    fillEl.style.width = `${Math.min(100, Math.max(0, st.ffmpeg.progressPct || 0))}%`;
-  }
-}
-
-function filteredClipsList() {
-  const cl = state.clips;
-  const q = String(cl.search || '').trim().toLowerCase();
-  return (cl.items || []).filter(it => {
-    if (cl.filter === 'clips' && it.type !== 'clip') return false;
-    if (cl.filter === 'matches' && it.type !== 'match') return false;
-    if (cl.filter === 'starred' && !it.starred) return false;
-    if (q) {
-      const hay = `${it.title || ''} ${it.meta?.champion || ''} ${it.meta?.enemyLaner || ''} ${it.meta?.gameMode || ''}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
-}
-
-function renderClipsListHtml(visibleList, selectedId) {
-  if (!visibleList.length) {
-    return '<div style="padding:20px; text-align:center; font-size:0.76rem; color:#64748b;">Sin resultados con este filtro.</div>';
-  }
-  return visibleList.map(it => {
-    const killsCount = (it.events || []).filter(e => e.kind === 'KILL' || e.kind === 'MULTIKILL').length;
-    const objCount = (it.events || []).filter(e => ['DRAGON', 'BARON', 'HERALD', 'ATAKHAN'].includes(e.kind)).length;
-    const clipMarkCount = (it.events || []).filter(e => e.kind === 'CLIP').length;
-    return `
-      <div class="clp-item-card ${selectedId === it.id ? 'active' : ''}" data-clp-select="${esc(it.id)}">
-        <div class="clp-thumb-box">
-          ${it.thumbPath ? `<img src="/api/recorder/thumb/${encodeURIComponent(it.id)}" alt="" loading="lazy" />` : '<span style="font-size:1.3rem;">🎥</span>'}
-          <span class="clp-dur-tag mono">${fmtRecDur(it.durationSec)}</span>
-        </div>
-        <div style="min-width:0; display:flex; flex-direction:column; justify-content:space-between;">
-          <div style="font-size:0.78rem; font-weight:800; color:#f1f5f9; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
-            ${it.starred ? '⭐ ' : ''}${esc(it.title)}
-          </div>
-          <div class="mono" style="font-size:0.66rem; color:#94a3b8;">
-            ${it.meta?.kda ? `${esc(it.meta.kda)} · ` : ''}${fmtBytesGb(it.sizeBytes)}
-          </div>
-          <div class="mono" style="font-size:0.64rem; color:#cbd5e1; display:flex; gap:6px;">
-            <span class="badge ${it.type === 'clip' ? 'badge-gold' : 'badge-cyan'}" style="padding:1px 5px; font-size:0.58rem;">${it.type === 'clip' ? 'CLIP' : 'PARTIDA'}</span>
-            ${killsCount ? `<span>⚔${killsCount}</span>` : ''}
-            ${objCount ? `<span>🐉${objCount}</span>` : ''}
-            ${clipMarkCount ? `<span>⭐${clipMarkCount}</span>` : ''}
-          </div>
-        </div>
-      </div>
-    `;
-  }).join('');
-}
-
-function bindClipsRailSelection() {
-  const listEl = document.getElementById('clpListBox');
-  if (!listEl) return;
-  listEl.querySelectorAll('[data-clp-select]').forEach(card => {
-    card.addEventListener('click', () => {
-      state.clips.selectedId = card.dataset.clpSelect;
-      renderClipsTab();
-    });
-  });
-}
-
-function updateClipsRailOnly() {
-  const listEl = document.getElementById('clpListBox');
-  const cntEl = document.getElementById('clpVisibleCount');
-  if (!listEl) return renderClipsTab();
-  const visible = filteredClipsList();
-  if (cntEl) cntEl.textContent = String(visible.length);
-  listEl.innerHTML = renderClipsListHtml(visible, state.clips.selectedId);
-  bindClipsRailSelection();
-}
-
-function renderClipsTab() {
-  const root = document.getElementById('clipsRoot');
-  if (!root) return;
-  const cl = state.clips;
-  const st = cl.status || {};
-  const cfg = st.config || {};
-  const ff = st.ffmpeg || {};
-  const act = st.active || {};
-  const stor = st.storage || {};
-
-  const visibleList = filteredClipsList();
-  const sel = (cl.items || []).find(x => x.id === cl.selectedId) || visibleList[0] || null;
-  if (sel && cl.selectedId !== sel.id) cl.selectedId = sel.id;
-
-  const badgeCls = act.recording ? 'badge-red' : act.finalizing ? 'badge-gold' : ff.installed ? 'badge-emerald' : 'badge-cyan';
-  const badgeTxt = act.recording
-    ? `🔴 Grabando (${fmtRecDur(act.durationSec)}) · ${act.eventsCount || 0} eventos`
-    : act.finalizing
-      ? '⏳ Finalizando MP4 y timeline...'
-      : ff.installed
-        ? `🟢 Listo · ${ff.encoderLabel || 'H.264'}`
-        : (ff.installing ? `⏳ Descargando FFmpeg ${ff.progressPct || 0}%` : '⚠ FFmpeg no instalado');
-
-  root.innerHTML = `
-    <div class="clp-top-card">
-      <div class="clp-top-row">
-        <div>
-          <div style="display:flex; align-items:center; gap:9px; flex-wrap:wrap;">
-            <h2 style="margin:0; font-size:1.18rem; font-weight:900;">🎥 Clips & Replays Automáticos</h2>
-            <span id="clpLiveStatusPill" class="badge ${badgeCls} mono">${esc(badgeTxt)}</span>
-          </div>
-          <div style="font-size:0.75rem; color:#94a3b8; margin-top:3px;">
-            Graba tus partidas sin pérdida de rendimiento (GPU + Audio LoL), marca Kills/Objetivos en el timeline y pulsa <strong class="mono" style="color:#c084fc;">${esc(cfg.hotkey || 'F9')}</strong> para guardar un clip de los últimos ${cfg.preClipSec || 20}s.
-          </div>
-        </div>
-
-        <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
-          <div class="seg">
-            <button type="button" class="seg-btn ${(cfg.enabled && cfg.mode === 'full') ? 'active' : ''}" data-clp-mode="full">Partida + Timeline</button>
-            <button type="button" class="seg-btn ${(cfg.enabled && cfg.mode === 'clips_only') ? 'active' : ''}" data-clp-mode="clips_only">Solo Highlights</button>
-            <button type="button" class="seg-btn ${(!cfg.enabled || cfg.mode === 'off') ? 'active' : ''}" data-clp-mode="off">Apagado</button>
-          </div>
-          ${act.recording
-            ? `<button type="button" class="btn btn-xs" id="clpManualNowBtn" style="background:rgba(168,85,247,0.22); border-color:rgba(192,132,252,0.7); color:#f3e8ff;">⭐ Clip Ahora (${esc(cfg.hotkey || 'F9')})</button>
-               <button type="button" class="btn btn-xs" id="clpStopNowBtn" style="border-color:rgba(248,113,113,0.7); color:#fecaca;">⏹ Parar</button>`
-            : `<button type="button" class="btn btn-xs" id="clpTest5sBtn" ${!ff.installed || act.finalizing ? 'disabled' : ''}>🎬 Prueba 5s</button>`}
-          <button type="button" class="btn btn-xs" id="clpOpenDirBtn">📂 Carpeta</button>
-          <button type="button" class="btn btn-xs ${cl.settingsOpen ? 'active' : ''}" id="clpSettingsBtn">⚙️ Calidad & Tecla</button>
-        </div>
-      </div>
-
-      ${(!ff.installed || ff.installing) ? `
-        <div style="padding:10px 12px; border-radius:8px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.32);">
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:6px;">
-            <span id="clpFfmpegStageEl" class="mono" style="font-size:0.75rem; color:#bae6fd; font-weight:800;">
-              ${ff.installing ? `${esc(ff.stage)} (${ff.progressPct || 0}%)` : (ff.error ? `Error: ${esc(ff.error)}` : 'Motor FFmpeg portátil pendiente (se descarga automático en cada PC fuera de GitHub)')}
-            </span>
-            ${!ff.installing ? `<button type="button" class="btn btn-xs" id="clpInstallFfBtn">⬇ Instalar FFmpeg Ahora</button>` : ''}
-          </div>
-          <div class="clp-ffmpeg-bar"><div id="clpFfmpegFillEl" class="clp-ffmpeg-fill" style="width:${ff.progressPct || 0}%;"></div></div>
-        </div>
-      ` : ''}
-
-      ${cl.busyMsg ? `<div class="mono" style="font-size:0.74rem; color:#67e8f9;">${esc(cl.busyMsg)}</div>` : ''}
-      ${act.lastError ? `<div class="mono" style="font-size:0.74rem; color:#fca5a5;">⚠ ${esc(act.lastError)}</div>` : ''}
-
-      ${cl.settingsOpen ? `
-        <div class="clp-settings-grid">
-          <div class="clp-field">
-            <label>Tecla Clip Instantáneo</label>
-            <select id="clpHotkeySel" class="select-dark compact-select mono">
-              ${['F8', 'F9', 'F10', 'F11', 'INSERT', 'XBUTTON1', 'XBUTTON2'].map(k => `<option value="${k}" ${cfg.hotkey === k ? 'selected' : ''}>${k === 'XBUTTON1' ? 'Ratón Atrás (MB4)' : k === 'XBUTTON2' ? 'Ratón Delante (MB5)' : k}</option>`).join('')}
-            </select>
-          </div>
-          <div class="clp-field">
-            <label>Calidad · FPS</label>
-            <select id="clpQualSel" class="select-dark compact-select mono">
-              <option value="1080p:60:12" ${cfg.resolution === '1080p' && Number(cfg.fps) === 60 ? 'selected' : ''}>1080p · 60 FPS (Recomendado)</option>
-              <option value="1080p:30:8" ${cfg.resolution === '1080p' && Number(cfg.fps) === 30 ? 'selected' : ''}>1080p · 30 FPS (Ligero)</option>
-              <option value="720p:60:7" ${cfg.resolution === '720p' && Number(cfg.fps) === 60 ? 'selected' : ''}>720p · 60 FPS (Ultra Ligero)</option>
-              <option value="native:60:16" ${cfg.resolution === 'native' ? 'selected' : ''}>Nativa · 60 FPS (Máxima)</option>
-            </select>
-          </div>
-          <div class="clp-field">
-            <label>Audio</label>
-            <select id="clpAudioSel" class="select-dark compact-select mono">
-              <option value="game" ${cfg.audioMode === 'game' ? 'selected' : ''}>Solo Audio del LoL (Loopback)</option>
-              <option value="game_mic" ${cfg.audioMode === 'game_mic' ? 'selected' : ''}>Audio LoL + Micrófono</option>
-              <option value="mute" ${cfg.audioMode === 'mute' ? 'selected' : ''}>Sin Audio</option>
-            </select>
-          </div>
-          <div class="clp-field">
-            <label>Fuente de Captura</label>
-            <select id="clpSourceSel" class="select-dark compact-select mono">
-              <option value="lol_window" ${cfg.captureSource === 'lol_window' ? 'selected' : ''}>Solo Ventana LoL (Sin alt-tabs)</option>
-              <option value="screen" ${cfg.captureSource === 'screen' ? 'selected' : ''}>Monitor Completo (Con Overlays)</option>
-            </select>
-          </div>
-          <div class="clp-field">
-            <label>Duración Clip (-Pre / +Post)</label>
-            <select id="clpDurSel" class="select-dark compact-select mono">
-              <option value="15:5" ${Number(cfg.preClipSec) === 15 ? 'selected' : ''}>20s (-15s / +5s)</option>
-              <option value="20:5" ${Number(cfg.preClipSec) === 20 ? 'selected' : ''}>25s (-20s / +5s)</option>
-              <option value="30:8" ${Number(cfg.preClipSec) === 30 ? 'selected' : ''}>38s (-30s / +8s)</option>
-            </select>
-          </div>
-          <div class="clp-field">
-            <label>Espacio Máx (${fmtBytesGb(stor.usedBytes)} usados)</label>
-            <select id="clpMaxGbSel" class="select-dark compact-select mono">
-              ${[10, 25, 50, 100].map(g => `<option value="${g}" ${Number(cfg.maxStorageGb) === g ? 'selected' : ''}>${g} GB máximo</option>`).join('')}
-            </select>
-          </div>
-          <div class="clp-field" style="justify-content:center;">
-            <label style="display:flex; align-items:center; gap:7px; text-transform:none; cursor:pointer; font-size:0.75rem; color:#e2e8f0;">
-              <input type="checkbox" id="clpAutoKillsCheck" ${cfg.autoClipKills ? 'checked' : ''} />
-              Auto-crear Clip en cada Kill / Multikill
-            </label>
-            <label style="display:flex; align-items:center; gap:7px; text-transform:none; cursor:pointer; font-size:0.75rem; color:#e2e8f0; margin-top:4px;">
-              <input type="checkbox" id="clpRecDotCheck" ${cfg.showRecOverlayDot !== false ? 'checked' : ''} />
-              Mostrar punto 🔴 REC en pantalla
-            </label>
-          </div>
-        </div>
-      ` : ''}
-    </div>
-
-    <div class="clp-workspace">
-      <div class="clp-player-card">
-        ${sel ? `
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
-            <div>
-              <div style="display:flex; align-items:center; gap:7px;">
-                <span class="badge ${sel.type === 'clip' ? 'badge-gold' : 'badge-cyan'} mono">${sel.type === 'clip' ? 'CLIP' : 'PARTIDA'}</span>
-                <strong style="font-size:0.95rem;">${esc(sel.title)}</strong>
-              </div>
-              <div class="mono" style="font-size:0.7rem; color:#94a3b8; margin-top:2px;">
-                ${sel.meta?.kda ? `KDA ${esc(sel.meta.kda)} · ` : ''}${fmtRecDur(sel.durationSec)} · ${fmtBytesGb(sel.sizeBytes)} · ${(sel.events || []).length} marcadores
-              </div>
-            </div>
-            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-              <button type="button" class="btn btn-xs" id="clpCutPlayBtn" title="Recorta -${cfg.preClipSec || 20}s / +${cfg.postClipSec || 5}s desde el segundo actual del reproductor">✂ Guardar Clip desde aquí</button>
-              <button type="button" class="btn btn-xs" id="clpStarSelBtn">${sel.starred ? '⭐ Favorito' : '☆ Favorito'}</button>
-              <button type="button" class="btn btn-xs" id="clpDelSelBtn" style="color:#fca5a5;">🗑 Eliminar</button>
-            </div>
-          </div>
-
-          <div class="clp-video-stage">
-            <video id="clpPlayerVideo" controls playsinline preload="metadata" src="/api/recorder/video/${encodeURIComponent(sel.id)}"></video>
-          </div>
-
-          <div class="clp-timeline-box">
-            <div style="display:flex; align-items:center; justify-content:space-between;">
-              <span class="mono" style="font-size:0.7rem; font-weight:800; color:#cbd5e1;">TIMELINE DE KILLS, OBJETIVOS & CLIPS (clic para saltar -5s)</span>
-              <span id="clpCurTimeLbl" class="mono" style="font-size:0.7rem; color:#38bdf8;">0:00 / ${fmtRecDur(sel.durationSec)}</span>
-            </div>
-            <div class="clp-timeline-track" id="clpTimelineTrack">
-              <div class="clp-timeline-playhead" id="clpPlayhead" style="left:0%;"></div>
-              ${(sel.events || []).map(ev => {
-                const pct = Math.min(98, Math.max(2, (Number(ev.recSec || 0) / Math.max(1, Number(sel.durationSec || 1))) * 100));
-                return `<button type="button" class="clp-pin" data-clp-jump="${ev.recSec}" style="left:${pct.toFixed(2)}%; border-color:${esc(ev.color || '#facc15')};" title="${esc(ev.label)} (${fmtRecDur(ev.recSec)})">${esc(ev.icon || '⚔')}</button>`;
-              }).join('')}
-            </div>
-            <div class="clp-events-chips">
-              ${(sel.events || []).length
-                ? sel.events.map(ev => `
-                    <button type="button" class="clp-ev-chip" data-clp-jump="${ev.recSec}" style="border-color:${esc(ev.color || '#38bdf8')}55;">
-                      <span>${esc(ev.icon || '⚔')}</span>
-                      <span>${esc(ev.label)}</span>
-                      <span class="mono" style="color:#94a3b8;">${fmtRecDur(ev.recSec)}</span>
-                    </button>
-                  `).join('')
-                : `<span style="font-size:0.74rem; color:#64748b;">Esta grabación no tiene marcadores de LoL. Pulsa <strong>✂ Guardar Clip desde aquí</strong> para recortar cualquier momento o usa <strong>${esc(cfg.hotkey || 'F9')}</strong> en partida.</span>`}
-            </div>
-          </div>
-        ` : `
-          <div style="padding:52px 20px; text-align:center; color:#94a3b8;">
-            <div style="font-size:2rem; margin-bottom:8px;">🎥</div>
-            <div style="font-weight:800; font-size:0.98rem; color:#f1f5f9;">Todavía no hay partidas ni clips grabados</div>
-            <div style="font-size:0.78rem; margin-top:5px;">Pulsa <strong>🎬 Prueba 5s</strong> arriba para verificar tu grabadora GPU ahora mismo, o entra en una partida de LoL para grabarla automáticamente.</div>
-          </div>
-        `}
-      </div>
-
-      <div class="clp-rail">
-        <div style="display:flex; align-items:center; justify-content:space-between;">
-          <strong style="font-size:0.86rem;">Biblioteca (<span id="clpVisibleCount">${visibleList.length}</span>)</strong>
-          <span class="mono" style="font-size:0.68rem; color:#94a3b8;">${fmtBytesGb(stor.usedBytes)} / ${cfg.maxStorageGb || 25} GB</span>
-        </div>
-        <input id="clpSearchInput" type="text" class="input-dark" placeholder="Buscar campeón o rival..." value="${esc(cl.search)}" style="width:100%; font-size:0.78rem;" />
-        <div class="seg" style="width:100%;">
-          ${[['all', 'Todos'], ['clips', 'Clips'], ['matches', 'Partidas'], ['starred', '⭐']].map(([k, lbl]) => `
-            <button type="button" class="seg-btn ${cl.filter === k ? 'active' : ''}" data-clp-filter="${k}" style="flex:1;">${lbl}</button>
-          `).join('')}
-        </div>
-
-        <div class="clp-list" id="clpListBox">
-          ${renderClipsListHtml(visibleList, sel?.id)}
-        </div>
-      </div>
-    </div>
-  `;
-
-  // Mode buttons
-  root.querySelectorAll('[data-clp-mode]').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const m = btn.dataset.clpMode;
-      const patch = m === 'off' ? { enabled: false, mode: 'off' } : { enabled: true, mode: m };
-      await fetch('/api/recorder/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
-      await loadClipsData(false);
-    });
-  });
-
-  document.getElementById('clpSettingsBtn')?.addEventListener('click', () => {
-    cl.settingsOpen = !cl.settingsOpen;
-    renderClipsTab();
-  });
-
-  document.getElementById('clpInstallFfBtn')?.addEventListener('click', async () => {
-    await fetch('/api/recorder/install-ffmpeg', { method: 'POST' });
-    await refreshClipsStatusOnly();
-    renderClipsTab();
-    scheduleClipsLivePoll();
-  });
-
-  document.getElementById('clpOpenDirBtn')?.addEventListener('click', async () => {
-    await fetch('/api/recorder/open-folder', { method: 'POST' });
-  });
-
-  document.getElementById('clpTest5sBtn')?.addEventListener('click', async () => {
-    cl.busyMsg = '🔴 Grabando prueba de 5 segundos (capturando pantalla y audio)...';
-    renderClipsTab();
-    const r = await fetch('/api/recorder/start-test', { method: 'POST' });
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok || !d.ok) {
-      cl.busyMsg = `⚠ ${d.error || 'No se pudo iniciar la prueba'}`;
-      renderClipsTab();
-      return;
-    }
-    setTimeout(() => { cl.busyMsg = ''; }, 7000);
-    await refreshClipsStatusOnly();
-    renderClipsTab();
-    scheduleClipsLivePoll();
-  });
-
-  document.getElementById('clpManualNowBtn')?.addEventListener('click', async () => {
-    await fetch('/api/recorder/manual-clip', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source: cfg.hotkey || 'F9' }) });
-    await refreshClipsStatusOnly();
-    updateClipsLiveBannerDom();
-  });
-
-  document.getElementById('clpStopNowBtn')?.addEventListener('click', async () => {
-    await fetch('/api/recorder/stop-now', { method: 'POST' });
-    await refreshClipsStatusOnly();
-    renderClipsTab();
-    scheduleClipsLivePoll();
-  });
-
-  const saveCfgPatch = async patch => {
-    await fetch('/api/recorder/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
-    await refreshClipsStatusOnly();
-  };
-  document.getElementById('clpHotkeySel')?.addEventListener('change', e => saveCfgPatch({ hotkey: e.target.value }));
-  document.getElementById('clpQualSel')?.addEventListener('change', e => {
-    const [resolution, fps, bitrateMbps] = e.target.value.split(':');
-    saveCfgPatch({ resolution, fps: Number(fps), bitrateMbps: Number(bitrateMbps) });
-  });
-  document.getElementById('clpAudioSel')?.addEventListener('change', e => saveCfgPatch({ audioMode: e.target.value }));
-  document.getElementById('clpSourceSel')?.addEventListener('change', e => saveCfgPatch({ captureSource: e.target.value }));
-  document.getElementById('clpDurSel')?.addEventListener('change', e => {
-    const [preClipSec, postClipSec] = e.target.value.split(':').map(Number);
-    saveCfgPatch({ preClipSec, postClipSec });
-  });
-  document.getElementById('clpMaxGbSel')?.addEventListener('change', e => saveCfgPatch({ maxStorageGb: Number(e.target.value) }));
-  document.getElementById('clpAutoKillsCheck')?.addEventListener('change', e => saveCfgPatch({ autoClipKills: e.target.checked }));
-  document.getElementById('clpRecDotCheck')?.addEventListener('change', e => saveCfgPatch({ showRecOverlayDot: e.target.checked }));
-
-  root.querySelectorAll('[data-clp-filter]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      cl.filter = btn.dataset.clpFilter;
-      root.querySelectorAll('[data-clp-filter]').forEach(b => b.classList.toggle('active', b === btn));
-      updateClipsRailOnly();
-    });
-  });
-
-  document.getElementById('clpSearchInput')?.addEventListener('input', e => {
-    cl.search = e.target.value || '';
-    updateClipsRailOnly();
-  });
-
-  bindClipsRailSelection();
-
-  const vid = document.getElementById('clpPlayerVideo');
-  const playhead = document.getElementById('clpPlayhead');
-  const curTimeLbl = document.getElementById('clpCurTimeLbl');
-  const track = document.getElementById('clpTimelineTrack');
-
-  if (vid && sel) {
-    vid.addEventListener('timeupdate', () => {
-      const tot = Math.max(1, vid.duration || sel.durationSec || 1);
-      const pct = Math.min(100, Math.max(0, (vid.currentTime / tot) * 100));
-      if (playhead) playhead.style.left = `${pct.toFixed(2)}%`;
-      if (curTimeLbl) curTimeLbl.textContent = `${fmtRecDur(vid.currentTime)} / ${fmtRecDur(tot)}`;
-    });
-
-    track?.addEventListener('click', e => {
-      if (e.target.closest('.clp-pin')) return;
-      const r = track.getBoundingClientRect();
-      const frac = Math.min(1, Math.max(0, (e.clientX - r.left) / Math.max(1, r.width)));
-      const tot = vid.duration || sel.durationSec || 1;
-      vid.currentTime = frac * tot;
-      vid.play().catch(() => {});
-    });
-
-    root.querySelectorAll('[data-clp-jump]').forEach(el => {
-      el.addEventListener('click', e => {
-        e.stopPropagation();
-        const t = Math.max(0, Number(el.dataset.clpJump || 0) - 5);
-        vid.currentTime = t;
-        vid.play().catch(() => {});
-      });
-    });
-
-    document.getElementById('clpCutPlayBtn')?.addEventListener('click', async () => {
-      const pre = Number(cfg.preClipSec || 20);
-      const post = Number(cfg.postClipSec || 5);
-      const cur = vid.currentTime || 0;
-      const startSec = Math.max(0, cur - pre);
-      const endSec = Math.max(startSec + 4, cur + post);
-      cl.busyMsg = '✂ Recortando clip MP4 (en <1s)...';
-      updateClipsLiveBannerDom();
-      const resp = await fetch('/api/recorder/clip-from-match', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          recordingId: sel.id,
-          startSec,
-          endSec,
-          title: `Highlight · ${sel.meta?.champion || 'LoL'} (${fmtRecDur(cur)})`
-        })
-      });
-      const data = await resp.json().catch(() => ({}));
-      cl.busyMsg = data.ok ? `✅ Clip guardado: ${data.clip?.title}` : `⚠ ${data.error || 'Error recortando'}`;
-      await loadClipsData(false);
-    });
-
-    document.getElementById('clpStarSelBtn')?.addEventListener('click', async () => {
-      await fetch(`/api/recorder/recordings/${encodeURIComponent(sel.id)}/star`, { method: 'POST' });
-      await loadClipsData(false);
-    });
-
-    document.getElementById('clpDelSelBtn')?.addEventListener('click', async () => {
-      await fetch(`/api/recorder/recordings/${encodeURIComponent(sel.id)}`, { method: 'DELETE' });
-      cl.selectedId = null;
-      await loadClipsData(false);
-    });
-  }
 }
 
 // ==================== TAB 4D: IN-APP YOUTUBE / YOUTUBE MUSIC PLAYER (ZERO EXTERNAL BROWSER) ====================
@@ -4312,15 +3788,25 @@ function ensureYtIframeApi() {
 async function ensureMusicPlayerInstance(initialVideoId = '') {
   await ensureYtIframeApi();
   if (state.music.player && state.music.playerReady) return state.music.player;
-  if (state.music.player && !state.music.playerReady) {
-    return new Promise(res => setTimeout(() => res(state.music.player), 250));
-  }
-  return new Promise(resolve => {
+  if (state.music.playerCreatingPromise) return state.music.playerCreatingPromise;
+  state.music.playerCreatingPromise = new Promise(resolve => {
     const mountEl = document.getElementById('ytGlobalPlayerMount');
-    if (!mountEl) return resolve(null);
+    if (!mountEl) {
+      state.music.playerCreatingPromise = null;
+      return resolve(null);
+    }
+    let settled = false;
+    const finish = p => {
+      if (settled) return;
+      settled = true;
+      state.music.playerCreatingPromise = null;
+      resolve(p);
+    };
+    const safetyTimer = setTimeout(() => finish(state.music.player), 8000);
     state.music.player = new YT.Player('ytGlobalPlayerMount', {
-      width: 224,
-      height: 126,
+      width: 240,
+      height: 200,
+      host: 'https://www.youtube.com',
       videoId: initialVideoId || undefined,
       playerVars: {
         autoplay: 1,
@@ -4332,13 +3818,19 @@ async function ensureMusicPlayerInstance(initialVideoId = '') {
       },
       events: {
         onReady: ev => {
+          clearTimeout(safetyTimer);
           state.music.playerReady = true;
           try {
+            const ifr = ev.target.getIframe?.();
+            if (ifr) {
+              ifr.referrerPolicy = 'strict-origin-when-cross-origin';
+              ifr.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture');
+            }
             ev.target.setVolume(state.music.volume);
             if (state.music.muted) ev.target.mute();
           } catch {}
           startMusicTickLoop();
-          resolve(ev.target);
+          finish(ev.target);
         },
         onStateChange: ev => {
           const stCode = ev.data;
@@ -4346,6 +3838,8 @@ async function ensureMusicPlayerInstance(initialVideoId = '') {
             state.music.playing = true;
             state.music.duration = Math.round(ev.target.getDuration() || state.music.activeTrack?.durationSec || 0);
             state.music.statusNote = '';
+            state.music.fallbackRetries = 0;
+            state.music.fallbackSourceTrack = null;
             syncMusicOverlaySnapshot();
             updateMusicLiveDom();
           } else if (stCode === YT.PlayerState.PAUSED) {
@@ -4357,11 +3851,17 @@ async function ensureMusicPlayerInstance(initialVideoId = '') {
           }
         },
         onError: ev => {
+          if (!state.music.playerReady) {
+            clearTimeout(safetyTimer);
+            state.music.playerReady = true;
+            finish(state.music.player);
+          }
           handleMusicEmbedError(ev.data);
         }
       }
     });
   });
+  return state.music.playerCreatingPromise;
 }
 
 function startMusicTickLoop() {
@@ -4389,24 +3889,56 @@ function syncMusicOverlaySnapshot() {
 }
 
 async function handleMusicEmbedError(code) {
-  const tr = state.music.activeTrack;
-  state.music.statusNote = `Pista bloqueada (Error ${code}) — buscando alternativa...`;
-  updateMusicLiveDom();
-  if (tr && !state.music.fallbackTriedIds.has(tr.id)) {
-    state.music.fallbackTriedIds.add(tr.id);
+  const m = state.music;
+  const tr = m.activeTrack;
+  const sourceTr = m.fallbackSourceTrack || tr;
+  if (tr?.id) m.fallbackTriedIds.add(tr.id);
+
+  const isLoopbackIp = location.hostname === '127.0.0.1' && !window.mavaDesktop?.isDesktop;
+  const localhostHint = isLoopbackIp
+    ? ` (Abre http://localhost:${location.port || 4173} para evitar Error 150 de 127.0.0.1)`
+    : '';
+
+  if (sourceTr && !m.fallbackSourceTrack) {
+    m.fallbackSourceTrack = sourceTr;
+    m.fallbackRetries = 0;
+  }
+
+  if (sourceTr && m.fallbackRetries < 2) {
+    m.fallbackRetries += 1;
+    m.statusNote = `Error ${code} en "${sourceTr.title}" — buscando versión compatible...${localhostHint}`;
+    updateMusicLiveDom();
     try {
-      const q = `${tr.title} ${tr.artist.replace(/YouTube Music/i, '')} audio`.trim();
-      const res = await fetch(`/api/music/search?q=${encodeURIComponent(q)}`).then(r => r.json());
-      const alt = (res.items || []).find(x => x.id !== tr.id && !state.music.fallbackTriedIds.has(x.id));
-      if (alt) {
-        state.music.statusNote = `Reproduciendo alternativa embeddable: ${alt.title}`;
-        await playMusicTrackObject(alt, false);
+      const qs = new URLSearchParams({
+        videoId: sourceTr.id,
+        title: sourceTr.title || '',
+        artist: sourceTr.artist || '',
+        exclude: [...m.fallbackTriedIds].slice(-30).join(',')
+      });
+      const res = await fetch(`/api/music/resolve-playable?${qs.toString()}`).then(r => r.json());
+      if (res?.ok && res.item && !m.fallbackTriedIds.has(res.item.id)) {
+        const replaceIdx = m.queueIndex >= 0 && m.queue[m.queueIndex]?.id === tr?.id ? m.queueIndex : -1;
+        m.statusNote = `Reproduciendo versión compatible: ${res.item.title}`;
+        await playMusicTrackObject(res.item, false, { replaceIndex, keepFallbackSource: true });
         return;
       }
     } catch {}
   }
-  state.music.statusNote = 'Saltando a la siguiente pista disponible...';
-  await playNextMusicTrack();
+
+  m.fallbackRetries = 0;
+  m.fallbackSourceTrack = null;
+  const hasPlayableRemaining = m.queue.some(q => q?.id && !m.fallbackTriedIds.has(q.id));
+  if (hasPlayableRemaining && m.queue.length > 1) {
+    m.statusNote = `Pista bloqueada (Error ${code}) — saltando a la siguiente disponible...${localhostHint}`;
+    updateMusicLiveDom();
+    await playNextMusicTrack({ skipTriedIds: true });
+    return;
+  }
+
+  m.playing = false;
+  m.statusNote = `YouTube bloqueó este tema (Error ${code}).${localhostHint || ' Prueba otra canción o versión.'}`;
+  syncMusicOverlaySnapshot();
+  updateMusicLiveDom();
 }
 
 async function handleMusicTrackEnded() {
@@ -4421,31 +3953,43 @@ async function handleMusicTrackEnded() {
   await playNextMusicTrack();
 }
 
-async function playMusicTrackObject(track, populateRadio = true) {
+async function playMusicTrackObject(track, populateRadio = true, opts = {}) {
   if (!track?.id) return;
   const m = state.music;
+  if (!opts.keepFallbackSource) {
+    m.fallbackSourceTrack = null;
+    m.fallbackRetries = 0;
+  }
   m.activeTrack = track;
+  m.pendingTrackId = track.id;
   m.currentTime = 0;
   m.duration = track.durationSec || 0;
   m.playing = true;
 
-  let idx = m.queue.findIndex(x => x.id === track.id);
-  if (idx === -1) {
-    m.queue.unshift(track);
-    idx = 0;
+  if (typeof opts.replaceIndex === 'number' && opts.replaceIndex >= 0 && opts.replaceIndex < m.queue.length) {
+    m.queue[opts.replaceIndex] = track;
+    m.queueIndex = opts.replaceIndex;
+  } else {
+    let idx = m.queue.findIndex(x => x.id === track.id);
+    if (idx === -1) {
+      m.queue.unshift(track);
+      idx = 0;
+    }
+    m.queueIndex = idx;
   }
-  m.queueIndex = idx;
 
-  const isFirstReady = Boolean(m.player && m.playerReady);
+  const wasAlreadyReady = Boolean(m.player && m.playerReady);
+  syncMusicOverlaySnapshot();
+  updateMusicLiveDom();
+  syncMusicPlayerHostLayout();
   const p = await ensureMusicPlayerInstance(track.id);
-  if (p && isFirstReady) {
-    try { p.loadVideoById(track.id); } catch {}
-  } else if (p && m.playerReady) {
+  if (p && m.playerReady && m.pendingTrackId === track.id && (wasAlreadyReady || p.getVideoData?.()?.video_id !== track.id)) {
     try { p.loadVideoById(track.id); } catch {}
   }
 
   syncMusicOverlaySnapshot();
   updateMusicLiveDom();
+  syncMusicPlayerHostLayout();
   if (state.selectedTab === 'music') renderMusicListsDom();
 
   if (populateRadio && m.autoRadio && m.queue.length - m.queueIndex <= 2) {
@@ -4476,11 +4020,27 @@ function toggleMusicPlayPause() {
   } catch {}
 }
 
-async function playNextMusicTrack() {
+async function playNextMusicTrack(opts = {}) {
   const m = state.music;
   if (!m.queue.length) return;
   let nextIdx = m.queueIndex + 1;
-  if (m.shuffle && m.queue.length > 2) {
+  if (opts.skipTriedIds) {
+    const startIdx = m.queueIndex;
+    let candidateIdx = -1;
+    for (let step = 1; step <= m.queue.length; step++) {
+      const idx = (startIdx + step) % m.queue.length;
+      if (!m.fallbackTriedIds.has(m.queue[idx]?.id)) {
+        candidateIdx = idx;
+        break;
+      }
+    }
+    if (candidateIdx === -1) {
+      m.playing = false;
+      updateMusicLiveDom();
+      return;
+    }
+    nextIdx = candidateIdx;
+  } else if (m.shuffle && m.queue.length > 2) {
     do {
       nextIdx = Math.floor(Math.random() * m.queue.length);
     } while (nextIdx === m.queueIndex);
@@ -4547,6 +4107,67 @@ function toggleMusicMute() {
     }
   } catch {}
   updateMusicLiveDom();
+}
+
+let _musicLayoutRaf = 0;
+
+function syncMusicPlayerHostLayout() {
+  const host = document.getElementById('ytGlobalAudioHost');
+  if (!host) return;
+  const m = state.music;
+  const resetInlinePos = () => {
+    host.style.left = '';
+    host.style.top = '';
+    host.style.width = '';
+    host.style.height = '';
+    host.style.right = '';
+    host.style.bottom = '';
+  };
+
+  const hasMediaLoaded = Boolean(m.activeTrack || m.pendingTrackId);
+  if (m.playerViewMode === 'video' && state.selectedTab === 'music' && hasMediaLoaded) {
+    const slot = document.getElementById('ytmPlayerStageSlot');
+    const r = slot && !slot.hidden ? slot.getBoundingClientRect() : null;
+    if (r && r.width >= 180 && r.height >= 120 && r.bottom > 48 && r.top < window.innerHeight - 24) {
+      host.classList.remove('show-pip');
+      host.classList.add('in-stage');
+      host.style.left = `${Math.round(r.left)}px`;
+      host.style.top = `${Math.round(r.top)}px`;
+      host.style.width = `${Math.round(r.width)}px`;
+      host.style.height = `${Math.round(r.height)}px`;
+      host.style.right = 'auto';
+      host.style.bottom = 'auto';
+      return;
+    }
+  }
+
+  resetInlinePos();
+  host.classList.remove('in-stage');
+  host.classList.toggle('show-pip', m.playerViewMode === 'pip' && hasMediaLoaded);
+}
+
+function scheduleMusicLayoutSync() {
+  if (state.selectedTab !== 'music' && state.music.playerViewMode !== 'pip') return;
+  if (_musicLayoutRaf) return;
+  _musicLayoutRaf = requestAnimationFrame(() => {
+    _musicLayoutRaf = 0;
+    syncMusicPlayerHostLayout();
+  });
+}
+
+function applyMusicViewMode(mode) {
+  const m = state.music;
+  const valid = ['video', 'pip', 'audio'].includes(mode) ? mode : 'video';
+  m.playerViewMode = valid;
+  localStorage.setItem('mavaMusicViewMode', valid);
+  const slot = document.getElementById('ytmPlayerStageSlot');
+  const art = document.getElementById('ytmHeroArtWrap');
+  if (slot) slot.hidden = (valid !== 'video');
+  if (art) art.hidden = (valid === 'video');
+  document.querySelectorAll('[data-ytm-vmode]').forEach(b => b.classList.toggle('active', b.dataset.ytmVmode === valid));
+  syncMusicPlayerHostLayout();
+  updateMusicLiveDom();
+  requestAnimationFrame(() => syncMusicPlayerHostLayout());
 }
 
 function updateMusicLiveDom() {
@@ -4645,6 +4266,12 @@ function updateMusicLiveDom() {
   const hnt = document.getElementById('ytmStatusNote');
   const hvr = document.getElementById('ytmHeroVolRange');
   const hmb = document.getElementById('ytmHeroMuteBtn');
+  const hsb = document.getElementById('ytmHeroSourceBadge');
+  if (hsb) {
+    const isYt = tr?.source === 'yt';
+    hsb.className = `ytm-src-badge ${isYt ? 'yt' : 'ytm'}`;
+    hsb.textContent = isYt ? 'YOUTUBE' : 'YT MUSIC';
+  }
   if (ht) ht.textContent = tr?.title || 'Busca una canción o elige una playlist para reproducir';
   if (ha) ha.textContent = tr?.artist || 'Todo integrado en la app · 0 lag GPU en LoL';
   if (him && hfb) {
@@ -4675,17 +4302,79 @@ function updateMusicLiveDom() {
 async function runMusicSearch(query) {
   const q = String(query || '').trim();
   if (!q) return;
-  state.music.query = q;
-  state.music.searching = true;
-  state.music.rightView = 'search';
+  const m = state.music;
+  m.query = q;
+  m.searching = true;
+  m.rightView = 'search';
   renderMusicListsDom();
-  try {
-    const res = await fetch(`/api/music/search?q=${encodeURIComponent(q)}`).then(r => r.json());
-    state.music.searchResults = Array.isArray(res.items) ? res.items : [];
-  } catch {
-    state.music.searchResults = [];
+
+  // Direct playlist link pasted into search input (including watch?v=...&list=PL... and playlist?list=...)
+  if (/^(https?:\/\/)?([\w-]+\.)?(youtube\.com|music\.youtube\.com|youtu\.be)\//i.test(q) && /[?&]list=[A-Za-z0-9_-]+/i.test(q)) {
+    try {
+      const resp = await fetch(`/api/music/playlist?url=${encodeURIComponent(q)}`).then(r => r.json());
+      if (resp.ok && resp.items?.length) {
+        const vMatch = q.match(/[?&]v=([A-Za-z0-9_-]{11})/);
+        const startIdx = vMatch ? Math.max(0, resp.items.findIndex(x => x.id === vMatch[1])) : 0;
+        m.statusNote = `Playlist cargada (${resp.items.length} temas): ${resp.title}`;
+        m.searchResults = resp.items;
+        m.queue = [...resp.items];
+        m.queueIndex = startIdx;
+        m.rightView = 'queue';
+        m.searching = false;
+        renderMusicListsDom();
+        await playMusicTrackObject(m.queue[startIdx] || m.queue[0], false);
+        return;
+      }
+      if (/\/playlist\?/i.test(q)) {
+        m.statusNote = resp.error || 'No se pudo cargar esa playlist.';
+        m.searching = false;
+        updateMusicLiveDom();
+        renderMusicListsDom();
+        return;
+      }
+    } catch {
+      if (/\/playlist\?/i.test(q)) {
+        m.statusNote = 'Error cargando enlace de playlist.';
+        m.searching = false;
+        updateMusicLiveDom();
+        renderMusicListsDom();
+        return;
+      }
+    }
   }
-  state.music.searching = false;
+
+  // Direct YouTube / YouTube Music song URL pasted into search input
+  if (/^(https?:\/\/)?([\w-]+\.)?(youtube\.com|music\.youtube\.com|youtu\.be)\//i.test(q) && /([?&]v=|youtu\.be\/|\/live\/|\/shorts\/|\/embed\/)/i.test(q)) {
+    try {
+      const resp = await fetch(`/api/music/track?url=${encodeURIComponent(q)}`).then(r => r.json());
+      if (resp.ok && resp.item) {
+        m.statusNote = '';
+        const existingIdx = m.searchResults.findIndex(x => x.id === resp.item.id);
+        if (existingIdx === -1) m.searchResults = [resp.item, ...m.searchResults];
+        m.searching = false;
+        m.rightView = 'queue';
+        renderMusicListsDom();
+        await playMusicTrackObject(resp.item, true);
+        return;
+      }
+      m.statusNote = resp.error || 'Ese enlace no corresponde a música reproducible.';
+    } catch {
+      m.statusNote = 'Error validando enlace de YouTube.';
+    }
+    m.searching = false;
+    updateMusicLiveDom();
+    renderMusicListsDom();
+    return;
+  }
+
+  try {
+    const src = m.sourceFilter || 'all';
+    const res = await fetch(`/api/music/search?q=${encodeURIComponent(q)}&source=${encodeURIComponent(src)}`).then(r => r.json());
+    m.searchResults = Array.isArray(res.items) ? res.items : [];
+  } catch {
+    m.searchResults = [];
+  }
+  m.searching = false;
   renderMusicListsDom();
 }
 
@@ -4732,17 +4421,24 @@ async function loadSavedPlaylistIntoPlayer(pl) {
 }
 
 function renderMusicTrackRowHtml(it, idx, isQueue) {
-  const isPlaying = state.music.activeTrack?.id === it.id;
-  const fbThumb = it.fallbackThumb || `https://i.ytimg.com/vi/${it.id}/hqdefault.jpg`;
+  const isPlaylist = it.kind === 'playlist' && it.listId;
+  const isPlaying = !isPlaylist && state.music.activeTrack?.id === it.id;
+  const fbThumb = it.fallbackThumb || (it.id && !String(it.id).startsWith('pl:') ? `https://i.ytimg.com/vi/${it.id}/hqdefault.jpg` : '');
+  const isYt = it.source === 'yt';
+  const badgeCls = isPlaylist ? 'pl' : isYt ? 'yt' : 'ytm';
+  const badgeTxt = isPlaylist ? 'PLAYLIST YT' : isYt ? 'YT' : 'YTM';
   return `
     <div class="ytm-track-row ${isPlaying ? 'playing' : ''}" data-ytm-play-id="${esc(it.id)}" data-ytm-src="${isQueue ? 'queue' : 'search'}" data-ytm-idx="${idx}">
-      <img src="${esc(it.thumb || fbThumb)}" referrerpolicy="no-referrer" onerror="this.onerror=function(){this.style.opacity='0.2'};if(this.src!=='${esc(fbThumb)}')this.src='${esc(fbThumb)}';" alt="" loading="lazy" />
+      <img src="${esc(it.thumb || fbThumb)}" referrerpolicy="no-referrer" onerror="this.onerror=function(){this.style.opacity='0.2'};if('${esc(fbThumb)}' && this.src!=='${esc(fbThumb)}')this.src='${esc(fbThumb)}';" alt="" loading="lazy" />
       <div style="min-width:0;">
-        <div style="font-size:0.8rem; font-weight:800; color:${isPlaying ? '#34d399' : '#f1f5f9'}; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${isPlaying ? '▶ ' : ''}${esc(it.title)}</div>
-        <div style="font-size:0.68rem; color:#94a3b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(it.artist)}${it.durationText ? ` · ${esc(it.durationText)}` : ''}</div>
+        <div style="font-size:0.8rem; font-weight:800; color:${isPlaying ? '#34d399' : '#f1f5f9'}; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${isPlaying ? '▶ ' : isPlaylist ? '📂 ' : ''}${esc(it.title)}</div>
+        <div style="font-size:0.68rem; color:#94a3b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; display:flex; align-items:center; gap:6px;">
+          <span class="ytm-src-badge ${badgeCls}">${badgeTxt}</span>
+          <span style="min-width:0; overflow:hidden; text-overflow:ellipsis;">${esc(it.artist)}${it.durationText && !isPlaylist ? ` · ${esc(it.durationText)}` : ''}</span>
+        </div>
       </div>
       <div style="display:flex; gap:5px;">
-        ${!isQueue ? `<button type="button" class="btn btn-xs" data-ytm-add-q="${esc(it.id)}" title="Añadir a la cola">+ Cola</button>` : `<button type="button" class="btn btn-xs" data-ytm-rm-q="${idx}" title="Quitar">✕</button>`}
+        ${isPlaylist ? `<button type="button" class="btn btn-xs" data-ytm-open-pl="${esc(it.listId)}" title="Abrir playlist en la cola">▶ Abrir</button>` : !isQueue ? `<button type="button" class="btn btn-xs" data-ytm-add-q="${esc(it.id)}" title="Añadir a la cola">+ Cola</button>` : `<button type="button" class="btn btn-xs" data-ytm-rm-q="${idx}" title="Quitar">✕</button>`}
       </div>
     </div>
   `;
@@ -4752,34 +4448,49 @@ function renderMusicListsDom() {
   const box = document.getElementById('ytmTracksListBox');
   const qCnt = document.getElementById('ytmQueueCountLbl');
   if (qCnt) qCnt.textContent = String(state.music.queue.length);
-  if (!box) return;
   const m = state.music;
   document.querySelectorAll('[data-ytm-rview]').forEach(b => b.classList.toggle('active', b.dataset.ytmRview === m.rightView));
+  document.querySelectorAll('[data-ytm-src-filter]').forEach(b => b.classList.toggle('active', b.dataset.ytmSrcFilter === (m.sourceFilter || 'all')));
+  if (!box) return;
   if (m.searching) {
-    box.innerHTML = `<div class="mono" style="padding:26px; text-align:center; color:#94a3b8;">⏳ Buscando en YouTube Music...</div>`;
+    const srcLabel = m.sourceFilter === 'yt' ? 'YouTube' : m.sourceFilter === 'ytm' ? 'YouTube Music' : 'YouTube y YT Music';
+    box.innerHTML = `<div class="mono" style="padding:26px; text-align:center; color:#94a3b8;">⏳ Buscando música en ${srcLabel} (sin podcasts)...</div>`;
     return;
   }
   const list = m.rightView === 'queue' ? m.queue : m.searchResults;
   if (!list.length) {
-    box.innerHTML = `<div style="padding:28px; text-align:center; font-size:0.78rem; color:#64748b;">${m.rightView === 'queue' ? 'La cola está vacía. Busca una canción o carga una playlist.' : 'Escribe una canción, artista o pulsa un género rápido arriba para escuchar música directo en la app.'}</div>`;
+    box.innerHTML = `<div style="padding:28px; text-align:center; font-size:0.78rem; color:#64748b;">${m.rightView === 'queue' ? 'La cola está vacía. Busca una canción o carga una playlist.' : 'Sin resultados musicales para esta búsqueda (podcasts y vídeos no musicales ocultos).'}</div>`;
     return;
   }
   box.innerHTML = list.map((it, idx) => renderMusicTrackRowHtml(it, idx, m.rightView === 'queue')).join('');
 
   box.querySelectorAll('[data-ytm-play-id]').forEach(row => {
     row.addEventListener('click', e => {
-      if (e.target.closest('[data-ytm-add-q], [data-ytm-rm-q]')) return;
+      if (e.target.closest('[data-ytm-add-q], [data-ytm-rm-q], [data-ytm-open-pl]')) return;
       const idx = Number(row.dataset.ytmIdx);
       const isQ = row.dataset.ytmSrc === 'queue';
       const item = isQ ? m.queue[idx] : m.searchResults[idx];
       if (!item) return;
+      if (item.kind === 'playlist' && item.listId) {
+        loadSavedPlaylistIntoPlayer({ name: item.title, listId: item.listId });
+        return;
+      }
       if (!isQ) {
-        m.queue = [...m.searchResults];
-        m.queueIndex = idx;
+        m.queue = m.searchResults.filter(x => x.kind !== 'playlist');
+        const qIdx = m.queue.findIndex(x => x.id === item.id);
+        m.queueIndex = qIdx >= 0 ? qIdx : 0;
       } else {
         m.queueIndex = idx;
       }
       playMusicTrackObject(item, true);
+    });
+  });
+
+  box.querySelectorAll('[data-ytm-open-pl]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const item = m.searchResults.find(x => x.listId === btn.dataset.ytmOpenPl);
+      if (item) loadSavedPlaylistIntoPlayer({ name: item.title, listId: item.listId });
     });
   });
 
@@ -4809,6 +4520,11 @@ function renderMusicListsDom() {
 
 async function ensureMusicTabReady() {
   bindYtmDesktopBridge();
+  if (!state.music.stageListenersBound) {
+    state.music.stageListenersBound = true;
+    window.addEventListener('resize', scheduleMusicLayoutSync, { passive: true });
+    document.addEventListener('scroll', scheduleMusicLayoutSync, { capture: true, passive: true });
+  }
   if (!state.music.inited) {
     state.music.inited = true;
     renderMusicTab();
@@ -4817,6 +4533,7 @@ async function ensureMusicTabReady() {
     }
   } else {
     updateMusicLiveDom();
+    requestAnimationFrame(() => syncMusicPlayerHostLayout());
   }
 }
 
@@ -4829,22 +4546,32 @@ function renderMusicTab() {
   const isDesk = Boolean(window.mavaDesktop?.isDesktop);
   const playlists = loadSavedMusicPlaylists();
   const pct = m.duration > 0 ? Math.min(100, Math.max(0, (m.currentTime / m.duration) * 100)) : 0;
+  const vMode = ['video', 'pip', 'audio'].includes(m.playerViewMode) ? m.playerViewMode : 'video';
+  const isYtTrack = tr?.source === 'yt';
 
   root.innerHTML = `
     <div class="ytm-hero-card">
       <div class="ytm-hero-main">
         <div class="ytm-hero-left">
-          <div class="ytm-hero-art">
+          <div id="ytmPlayerStageSlot" class="ytm-player-stage-slot" ${vMode !== 'video' ? 'hidden' : ''}>
+            <div style="text-align:center; padding:14px; font-size:0.74rem; color:#94a3b8; line-height:1.45;">
+              <div style="font-size:1.5rem; margin-bottom:4px;">🎬</div>
+              <strong>Reproductor YouTube</strong>
+              <div>Elige una canción o pega un enlace para reproducir aquí</div>
+            </div>
+          </div>
+          <div id="ytmHeroArtWrap" class="ytm-hero-art" ${vMode === 'video' ? 'hidden' : ''}>
             <img id="ytmHeroArt" src="${esc(tr?.thumb || '')}" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover;border-radius:9px;" ${tr?.thumb ? '' : 'hidden'} alt="" />
             <span id="ytmHeroFallback" ${tr?.thumb ? 'hidden' : ''}>🎵</span>
           </div>
           <div style="min-width:0; flex:1;">
-            <div style="display:flex; align-items:center; gap:8px;">
-              <span class="badge badge-emerald mono" style="font-size:0.62rem;">100% EN LA APP · AUDIO LIGERO</span>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span id="ytmHeroSourceBadge" class="ytm-src-badge ${isYtTrack ? 'yt' : 'ytm'}">${isYtTrack ? 'YOUTUBE' : 'YT MUSIC'}</span>
+              <span class="badge badge-emerald mono" style="font-size:0.62rem;">100% MÚSICA · SIN PODCASTS</span>
               <span id="ytmStatusNote" class="mono" style="font-size:0.68rem; color:#fde047;" ${m.statusNote ? '' : 'hidden'}>${esc(m.statusNote)}</span>
             </div>
-            <div id="ytmHeroTitle" style="font-size:1.05rem; font-weight:900; color:#f8fafc; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:3px;">${esc(tr?.title || 'Busca una canción o elige una playlist para reproducir')}</div>
-            <div id="ytmHeroArtist" style="font-size:0.78rem; color:#cbd5e1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(tr?.artist || 'Sin ventanas externas · Cero lag en GPU ni en tus grabaciones')}</div>
+            <div id="ytmHeroTitle" style="font-size:1.05rem; font-weight:900; color:#f8fafc; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:3px;">${esc(tr?.title || 'Busca una canción, mix o pega un enlace de YouTube')}</div>
+            <div id="ytmHeroArtist" style="font-size:0.78rem; color:#cbd5e1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(tr?.artist || 'Reproductor integrado YouTube & YT Music · Cero podcasts')}</div>
             <div style="display:flex; align-items:center; gap:8px; margin-top:8px;">
               <span id="ytmHeroCurLbl" class="mono" style="font-size:0.7rem; color:#94a3b8;">${fmtRecDur(m.currentTime)}</span>
               <div class="ytm-dock-bar" id="ytmHeroSeekBar" title="Clic para saltar">
@@ -4869,13 +4596,14 @@ function renderMusicTab() {
       </div>
 
       <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap; font-size:0.72rem; color:#cbd5e1; padding-top:8px; border-top:1px solid rgba(255,255,255,0.06);">
+        <div class="seg" title="Modo de visualización del reproductor">
+          <button type="button" class="seg-btn ${vMode === 'video' ? 'active' : ''}" data-ytm-vmode="video">📺 Reproductor YouTube</button>
+          <button type="button" class="seg-btn ${vMode === 'pip' ? 'active' : ''}" data-ytm-vmode="pip">🪟 Mini-Vídeo</button>
+          <button type="button" class="seg-btn ${vMode === 'audio' ? 'active' : ''}" data-ytm-vmode="audio">🎧 Solo Audio (0% lag)</button>
+        </div>
         <label style="display:flex; align-items:center; gap:5px; cursor:pointer;">
           <input type="checkbox" id="ytmAutoRadioCheck" ${m.autoRadio ? 'checked' : ''} />
-          ♾️ Radio Infinita (añade temas relacionados automáticamente)
-        </label>
-        <label style="display:flex; align-items:center; gap:5px; cursor:pointer;">
-          <input type="checkbox" id="ytmPipCheck" ${m.pipVisible ? 'checked' : ''} />
-          📺 Ver mini-vídeo flotante (desactivado = 0% lag GPU)
+          ♾️ Radio Infinita (añade temas relacionados)
         </label>
         ${isDesk ? `
           <label style="display:flex; align-items:center; gap:5px; cursor:pointer;">
@@ -4893,8 +4621,13 @@ function renderMusicTab() {
     <div class="ytm-split-grid">
       <div class="ytm-playlists-card">
         <div class="ytm-search-row">
-          <input id="ytmSearchInput" type="text" class="input-dark" placeholder="Buscar canción, artista o mix en YouTube Music..." value="${esc(m.query)}" style="flex:1; min-width:210px;" />
+          <input id="ytmSearchInput" type="text" class="input-dark" placeholder="Buscar canción, artista o pegar URL de YouTube / YT Music..." value="${esc(m.query)}" style="flex:1; min-width:210px;" />
           <button type="button" class="btn btn-primary btn-xs" id="ytmSearchBtn">🔍 Buscar</button>
+          <div class="seg" title="Filtrar origen de canciones (podcasts ocultos siempre)">
+            <button type="button" class="seg-btn ${(m.sourceFilter || 'all') === 'all' ? 'active' : ''}" data-ytm-src-filter="all">Todos</button>
+            <button type="button" class="seg-btn ${m.sourceFilter === 'ytm' ? 'active' : ''}" data-ytm-src-filter="ytm">YT Music</button>
+            <button type="button" class="seg-btn ${m.sourceFilter === 'yt' ? 'active' : ''}" data-ytm-src-filter="yt">YouTube</button>
+          </div>
           <div class="seg">
             <button type="button" class="seg-btn ${m.rightView === 'search' ? 'active' : ''}" data-ytm-rview="search">Resultados</button>
             <button type="button" class="seg-btn ${m.rightView === 'queue' ? 'active' : ''}" data-ytm-rview="queue">Cola (<span id="ytmQueueCountLbl">${m.queue.length}</span>)</button>
@@ -4911,7 +4644,7 @@ function renderMusicTab() {
       </div>
 
       <div class="ytm-playlists-card">
-        <strong style="font-size:0.9rem;">📂 Tus Playlists de YouTube Music</strong>
+        <strong style="font-size:0.9rem;">📂 Tus Playlists de YouTube y YT Music</strong>
         <div style="font-size:0.71rem; color:#94a3b8;">
           Pega cualquier enlace de playlist de YouTube / YTM (en visibilidad <strong>Pública</strong> u <strong>Oculta</strong>) y guárdala aquí para escucharla dentro de la app sin iniciar sesión en Google.
         </div>
@@ -4972,12 +4705,30 @@ function renderMusicTab() {
   });
 
   document.getElementById('ytmAutoRadioCheck')?.addEventListener('change', e => { m.autoRadio = e.target.checked; });
-  document.getElementById('ytmPipCheck')?.addEventListener('change', e => {
-    m.pipVisible = e.target.checked;
-    document.getElementById('ytGlobalAudioHost')?.classList.toggle('show-pip', m.pipVisible);
+  root.querySelectorAll('[data-ytm-vmode]').forEach(btn => {
+    btn.addEventListener('click', () => applyMusicViewMode(btn.dataset.ytmVmode));
   });
   document.getElementById('ytmHotkeysCheck')?.addEventListener('change', e => window.mavaDesktop?.musicSetConfig?.({ globalHotkeys: e.target.checked }));
   document.getElementById('ytmOverlayCheck')?.addEventListener('change', e => window.mavaDesktop?.musicSetConfig?.({ overlayMini: e.target.checked }));
+
+  root.querySelectorAll('[data-ytm-src-filter]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      m.sourceFilter = btn.dataset.ytmSrcFilter || 'all';
+      renderMusicListsDom();
+      runMusicSearch(document.getElementById('ytmSearchInput')?.value || m.query || 'League of Legends Ranked Phonk Mix');
+    });
+  });
+
+  if (m.stageObserver) {
+    try { m.stageObserver.disconnect(); } catch {}
+    m.stageObserver = null;
+  }
+  const slotEl = document.getElementById('ytmPlayerStageSlot');
+  if (slotEl && typeof ResizeObserver !== 'undefined') {
+    m.stageObserver = new ResizeObserver(() => scheduleMusicLayoutSync());
+    m.stageObserver.observe(slotEl);
+  }
+  requestAnimationFrame(() => syncMusicPlayerHostLayout());
 
   document.getElementById('ytmSearchBtn')?.addEventListener('click', () => {
     runMusicSearch(document.getElementById('ytmSearchInput')?.value || '');
@@ -5066,12 +4817,13 @@ function switchTab(tabId) {
     ensureMatchupsLoaded();
   } else if (tabId === 'ladder') {
     ensureLadderLoaded();
-  } else if (tabId === 'clips') {
-    ensureClipsLoaded();
   } else if (tabId === 'music') {
     ensureMusicTabReady();
   } else if (tabId === 'macros') {
     ensureMacroStudioTabReady();
+  }
+  if (tabId !== 'music') {
+    syncMusicPlayerHostLayout();
   }
 }
 
