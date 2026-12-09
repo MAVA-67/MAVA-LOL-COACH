@@ -6,6 +6,7 @@
 // 5. Real-Time Adaptive Build Pivot Engine (Fed Enemy Detection)
 // 6. Ally Ultimates + Enemy TAB Summoner/Ult Cooldown Tracker (Level, AH, Runes, Items, Quests)
 import { ITEMS_DB, ENEMY_ARCHETYPES } from './lolMathData.mjs';
+import { classifyUniversalChampion, getChampionSkillOrderPlan, getUniversalInGamePresets, resolveUniversalItem } from './universalChampEngine.mjs';
 
 // Champions with NO meaningful projectiles for Yasuo Wind Wall (W) during laning
 const NO_PROJECTILE_LANERS = new Set([
@@ -412,8 +413,9 @@ export function computeSkillLevelUpPlan({
       earlyRuleSummary = `Akali vs ${enemyLaner || 'Melee'}: Q Nv.1 → E Nv.2 (castigo all-in) → W Nv.3.`;
     }
   } else {
-    order18 = ['Q', 'W', 'E', 'Q', 'Q', 'R', 'Q', 'W', 'Q', 'W', 'R', 'W', 'W', 'E', 'E', 'R', 'E', 'E'];
-    earlyRuleSummary = `Orden estándar para ${championName || 'Campeón'}.`;
+    const universalPlan = getChampionSkillOrderPlan(championName, enemyLaner);
+    order18 = universalPlan.order18;
+    earlyRuleSummary = universalPlan.earlyRuleSummary;
   }
 
   // Determine spent ability levels & whether a skill point is currently unspent
@@ -714,39 +716,42 @@ function extractPlayerItemIds(player) {
 // Fallbacks matching the 3 Draft Builds when ChampSelect wasn't opened before launching a match
 const ADAPTIVE_DRAFT_PRESETS = {
   yasuo: {
-    comp: { mode: 'comp', label: '1. Vs Compo', itemIds: ['3153', '3172', '6673', '3031', '6333', '3036'] },
-    lane: { mode: 'lane', label: '2. Línea 1v1', itemIds: ['6673', '3172', '3031', '3153', '6333', '3036'] },
-    snowball: { mode: 'snowball', label: '3. Off-Meta 1v9', itemIds: ['3032', '3172', '6673', '3031', '6333', '3036'] }
+    comp: { mode: 'comp', label: '2. Más Común', itemIds: ['3153', '3172', '6673', '3031', '6333', '3036'] },
+    lane: { mode: 'lane', label: '1. Mayor Winrate', itemIds: ['6673', '3172', '3031', '3153', '6333', '3036'] },
+    snowball: { mode: 'snowball', label: '3. Contra Matchup', itemIds: ['3032', '3172', '6673', '3031', '6333', '3036'] },
+    offmeta: { mode: 'offmeta', label: '4. HoB · Yun Tal', itemIds: ['3032', '3172', '6673', '3031', '6333', '3036'] }
   },
   yone: {
-    comp: { mode: 'comp', label: '1. Vs Compo', itemIds: ['3153', '3172', '6673', '3031', '6333', '3036'] },
-    lane: { mode: 'lane', label: '2. Línea 1v1', itemIds: ['6673', '3172', '3031', '3153', '6333', '3036'] },
-    snowball: { mode: 'snowball', label: '3. Off-Meta 1v9', itemIds: ['3032', '3172', '6673', '3031', '6333', '3036'] }
+    comp: { mode: 'comp', label: '2. Más Común', itemIds: ['3153', '3172', '6673', '3031', '6333', '3036'] },
+    lane: { mode: 'lane', label: '1. Mayor Winrate', itemIds: ['6673', '3172', '3031', '3153', '6333', '3036'] },
+    snowball: { mode: 'snowball', label: '3. Contra Matchup', itemIds: ['3032', '3172', '6673', '3031', '6333', '3036'] },
+    offmeta: { mode: 'offmeta', label: '4. HoB · Yun Tal', itemIds: ['3032', '3172', '6673', '3031', '6333', '3036'] }
   },
   akali: {
-    comp: { mode: 'comp', label: '1. Vs Compo', itemIds: ['3146', '3175', '4645', '3135', '3157', '3089'] },
-    lane: { mode: 'lane', label: '2. Línea 1v1', itemIds: ['3146', '3175', '6653', '3135', '3157', '3089'] },
-    snowball: { mode: 'snowball', label: '3. Off-Meta 1v9', itemIds: ['4646', '3175', '3041', '4645', '3135', '3089'] }
+    comp: { mode: 'comp', label: '2. Más Común', itemIds: ['3146', '3175', '4645', '3135', '3157', '3089'] },
+    lane: { mode: 'lane', label: '1. Mayor Winrate', itemIds: ['3146', '3175', '6653', '3135', '3157', '3089'] },
+    snowball: { mode: 'snowball', label: '3. Contra Matchup', itemIds: ['4646', '3175', '3041', '4645', '3135', '3089'] },
+    offmeta: { mode: 'offmeta', label: '4. Rojas + Amarillas', itemIds: ['3146', '3175', '3041', '4645', '3135', '3089'] }
   }
 };
 
-const BOOT_ITEM_IDS = new Set(['3006', '3172', '3047', '3111', '3020', '3175', '3158', '3009']);
+const BOOT_ITEM_IDS = new Set([
+  '3006', '3008', '3168', '3172', '3047', '3174',
+  '3111', '3173', '3020', '3175', '3158', '3171', '3009', '3170', '3176'
+]);
 const CRIT_25_ITEM_IDS = new Set(['3032', '6673', '3031', '3036', '3033', '3046', '3094', '6676']);
 
 function inferDraftModeFromLiveState({ myKey, ownedIdSet, activePlayer, presetMap }) {
   const keystoneId = Number(activePlayer?.fullRunes?.keystone?.id || activePlayer?.fullRunes?.generalRunes?.[0]?.id || 0);
   if (myKey === 'akali') {
-    if (ownedIdSet.has('4646') || ownedIdSet.has('3113') || ownedIdSet.has('3041') || (keystoneId === 8112 && ownedIdSet.has('1082'))) {
-      return 'snowball';
+    if (presetMap?.offmeta && (ownedIdSet.has('3041') || (keystoneId === 8112 && ownedIdSet.has('1082')))) {
+      return 'offmeta';
     }
     if (ownedIdSet.has('6653') || ownedIdSet.has('3147')) return 'lane';
     return 'comp';
   }
-  if (keystoneId === 9923 || ownedIdSet.has('3032') || ownedIdSet.has('3144')) {
-    return 'snowball';
-  }
-  if ((ownedIdSet.has('6673') || ownedIdSet.has('6670')) && !ownedIdSet.has('3153') && !ownedIdSet.has('1043')) {
-    return presetMap?.lane ? 'lane' : 'comp';
+  if ((myKey === 'yasuo' || myKey === 'yone') && presetMap?.offmeta && (keystoneId === 9923 || ownedIdSet.has('3032') || ownedIdSet.has('3144'))) {
+    return 'offmeta';
   }
   return 'comp';
 }
@@ -760,12 +765,17 @@ export function computeAdaptiveInGameBuild({
   activePlayer = null,
   itemCatalog = {},
   ddragonVersion = '16.23.1',
-  draftBuildContext = null
+  draftBuildContext = null,
+  allChampions = []
 }) {
   const myKey = normChampKey(championName).toLowerCase();
-  const apName = activePlayer?.summonerName || '';
-  const apRiot = activePlayer?.riotId || '';
-  const me = allPlayers.find(p => (apRiot && p.riotId === apRiot) || (apName && p.summonerName === apName)) || allPlayers[0] || null;
+  const apName = String(activePlayer?.summonerName || activePlayer?.riotIdGameName || '').trim().toLowerCase();
+  const apRiot = String(activePlayer?.riotId || (activePlayer?.riotIdGameName && activePlayer?.riotIdTagLine ? `${activePlayer.riotIdGameName}#${activePlayer.riotIdTagLine}` : '')).trim().toLowerCase();
+  const me = allPlayers.find(p => {
+    const pRiot = String(p?.riotId || (p?.riotIdGameName && p?.riotIdTagLine ? `${p.riotIdGameName}#${p.riotIdTagLine}` : '')).trim().toLowerCase();
+    const pSum = String(p?.summonerName || p?.riotIdGameName || '').trim().toLowerCase();
+    return (apRiot && pRiot && pRiot === apRiot) || (apName && pSum && pSum === apName);
+  }) || allPlayers[0] || null;
   const myTeam = me?.team || 'ORDER';
   const enemies = allPlayers.filter(p => p.team !== myTeam);
 
@@ -774,33 +784,80 @@ export function computeAdaptiveInGameBuild({
     ...(me ? extractPlayerItemIds(me) : [])
   ]);
 
+  const matchedMeta = (allChampions || []).find(c =>
+    c.ddKey.toLowerCase() === myKey || c.name.replace(/[^A-Za-z0-9]/g, '').toLowerCase() === myKey
+  ) || null;
+
   const ddItem = id => {
     const k = String(id);
     const known = Object.values(ITEMS_DB).find(x => x.id === k);
     const cat = itemCatalog[k];
+    if (known || cat) {
+      return {
+        id: k,
+        name: known?.name || cat?.nameEs || cat?.nameEn || `Item ${k}`,
+        gold: cat?.gold || known?.gold || 0,
+        icon: known?.icon || cat?.icon || `https://ddragon.leagueoflegends.com/cdn/${ddragonVersion}/img/item/${k}.png`
+      };
+    }
     return {
       id: k,
-      name: known?.name || cat?.nameEs || cat?.nameEn || `Item ${k}`,
-      gold: cat?.gold || known?.gold || 0,
-      icon: known?.icon || cat?.icon || `https://ddragon.leagueoflegends.com/cdn/${ddragonVersion}/img/item/${k}.png`
+      name: `Item ${k}`,
+      gold: 0,
+      icon: `https://ddragon.leagueoflegends.com/cdn/${ddragonVersion}/img/item/${k}.png`
     };
   };
 
-  const fallbackPresets = ADAPTIVE_DRAFT_PRESETS[myKey] || ADAPTIVE_DRAFT_PRESETS.yasuo;
+  const myPos = normPosTag(me?.position) || 'MID';
+  let preAdCount = 0;
+  let preApCount = 0;
+  for (const en of enemies) {
+    const eKey = normChampKey(en?.championName);
+    const eArch = ENEMY_ARCHETYPES[eKey];
+    const eDmg = (eArch?.dmg && eArch.dmg !== 'MIX')
+      ? eArch.dmg
+      : (classifyUniversalChampion({ ddKey: eKey, name: en?.championName || eKey })?.dmg || eArch?.dmg || 'AD');
+    if (eDmg === 'AP') preApCount += 1;
+    else if (eDmg === 'AD') preAdCount += 1;
+  }
+
+  const isCoreWind = myKey === 'yasuo' || myKey === 'yone';
+  const isCoreAkali = myKey === 'akali';
+  const mirrorEnemy = enemies.find(en => normPosTag(en?.position) === myPos) || null;
+  const universalPresets = getUniversalInGamePresets(matchedMeta?.ddKey || championName, itemCatalog, matchedMeta || { name: championName, ddKey: championName }, {
+    position: myPos,
+    enemyAdCount: preAdCount,
+    enemyApCount: preApCount,
+    enemyLanerDdKey: mirrorEnemy?.championName || '',
+    enemyLanerName: mirrorEnemy?.championName || ''
+  });
+  const isApBuildUser = isCoreAkali || universalPresets?.dmgType === 'AP';
+  const fallbackPresets = universalPresets?.fromLolalytics
+    ? universalPresets
+    : (ADAPTIVE_DRAFT_PRESETS[myKey] || universalPresets);
   const modesPool = {
     comp: draftBuildContext?.allModes?.comp || fallbackPresets.comp,
     lane: draftBuildContext?.allModes?.lane || fallbackPresets.lane,
     snowball: draftBuildContext?.allModes?.snowball || fallbackPresets.snowball
   };
-  let selectedMode = draftBuildContext?.explicit && modesPool[draftBuildContext.selectedMode]
-    ? draftBuildContext.selectedMode
-    : inferDraftModeFromLiveState({ myKey, ownedIdSet, activePlayer, presetMap: modesPool });
+  if (isCoreWind || isCoreAkali) {
+    modesPool.offmeta = draftBuildContext?.allModes?.offmeta || ADAPTIVE_DRAFT_PRESETS[myKey]?.offmeta || null;
+  }
+  let selectedMode = universalPresets?.singleCarryMode
+    ? 'comp'
+    : (draftBuildContext?.explicit && modesPool[draftBuildContext.selectedMode]
+        ? draftBuildContext.selectedMode
+        : inferDraftModeFromLiveState({ myKey, ownedIdSet, activePlayer, presetMap: modesPool }));
   if (!modesPool[selectedMode]) selectedMode = 'comp';
 
   const activeDraftSpec = (draftBuildContext?.selectedMode === selectedMode && draftBuildContext?.itemIds?.length)
     ? draftBuildContext
     : modesPool[selectedMode];
-  const draftModeTag = selectedMode === 'snowball' ? '1v9' : selectedMode === 'lane' ? 'Línea' : 'Compo';
+  const draftModeTag = universalPresets?.singleCarryMode
+    ? '1v9'
+    : (selectedMode === 'offmeta'
+        ? (isCoreAkali ? 'Rojas+Amarillas' : 'HoB+YunTal')
+        : selectedMode === 'snowball' ? 'Vs Matchup' : selectedMode === 'lane' ? 'Mayor WR' : 'Más Común');
   const draftItemIds = Array.isArray(activeDraftSpec?.itemIds) && activeDraftSpec.itemIds.length
     ? activeDraftSpec.itemIds.map(String)
     : [...(fallbackPresets[selectedMode] || fallbackPresets.comp).itemIds];
@@ -891,13 +948,28 @@ export function computeAdaptiveInGameBuild({
   const baseSix = [...draftItemIds];
   while (baseSix.length < 6) {
     const fb = fallbackPresets[selectedMode]?.itemIds || fallbackPresets.comp.itemIds;
-    const nextFb = fb.find(id => !baseSix.includes(id)) || (myKey === 'akali' ? '3089' : '3036');
+    const nextFb = fb.find(id => !baseSix.includes(id)) || (isApBuildUser ? '3089' : '3036');
     baseSix.push(nextFb);
   }
 
   const slotMeta = (id, idx) => {
+    if (id === '3008' || id === '3168') return { id, tag: 'BOTAS OMNIVAMP', reason: 'Grebas Glotonas: +4%–10% Omnivamp para carrilear en Mid.' };
     if (BOOT_ITEM_IDS.has(id)) return { id, tag: 'BOTAS DRAFT', reason: 'Botas del plan de Draft seleccionado.' };
-    if (idx === 0) return { id, tag: `${draftModePrefix.toUpperCase()} #1`, reason: 'Primer pico elegido en tu build de Draft.' };
+    if (idx === 0) return { id, tag: `${draftModePrefix.toUpperCase()} #1`, reason: 'Primer pico elegido en tu build.' };
+    if (id === '6672') return { id, tag: 'CORE MATAKRAKENS', reason: 'Spike temprano de Matakrakens para dominar trades en línea.' };
+    if (id === '6676') return { id, tag: 'CRIT + LETALIDAD', reason: 'El Coleccionista: burst + ejecución <5% HP + oro extra.' };
+    if (id === '6692') return { id, tag: 'CORE ECLIPSE', reason: 'Eclipse: AD + AH + Escudo cada 6s estilo Riven/AD Caster.' };
+    if (id === '6610') return { id, tag: 'CIELO DESGARRADO', reason: 'Crítico garantizado + curación en cada pelea.' };
+    if (id === '3071') return { id, tag: 'CUCHILLA OSCURA', reason: '-30% Armadura + 400 HP + 20 AH (AD Caster Bruiser).' };
+    if (id === '2517') return { id, tag: 'OMNIVAMP + TEN.', reason: 'Hambre Infinita: +65 AD + Omnivamp + Tenacidad + Haste.' };
+    if (id === '3100') return { id, tag: 'CORE LICHE', reason: 'Maldición del Liche: burst inmediato en básico + 6% MS.' };
+    if (id === '3115') return { id, tag: 'NASHOR ON-HIT', reason: 'Diente de Nashor: +80 AP + 50% AS + On-Hit para resets.' };
+    if (id === '3302') return { id, tag: 'TERMINUS ON-HIT', reason: 'Terminus: doble penetración + Armadura/MR acumulable.' };
+    if (id === '2503') return { id, tag: 'CORE ANTORCHA', reason: 'Antorcha de Fuegoscuro: maná + quemadura + %AP.' };
+    if (id === '3084') return { id, tag: 'CORAZÓN ACERO', reason: 'Corazón de Acero: +900 HP y daño colosal acumulable.' };
+    if (id === '2502') return { id, tag: 'DESESPERACIÓN', reason: 'Desesperación Eterna: drenaje curativo AoE + 50 Armadura.' };
+    if (id === '2501') return { id, tag: 'COTA SANGRIENTA', reason: 'Cota Sangrienta del Soberano: transforma toda tu HP en AD.' };
+    if (id === '6694') return { id, tag: 'PEN ARMOR', reason: 'Rencor de Serylda: +35% Penetración + Haste + Slow.' };
     if (id === '3032') return { id, tag: 'YUN TAL 1v9', reason: 'Core Off-Meta AS + 50% Crit escalable.' };
     if (id === '4646') return { id, tag: 'TORMENTA 1v9', reason: 'Rush explosivo de movilidad y burst (+6% MS).' };
     if (id === '3041') return { id, tag: 'MEJAI 1v9', reason: 'Multiplica AP y +10% MS para carrilear solo.' };
@@ -935,7 +1007,7 @@ export function computeAdaptiveInGameBuild({
     return false;
   };
 
-  if (myKey === 'akali') {
+  if (isApBuildUser) {
     const bootIdx = slots.findIndex(st => BOOT_ITEM_IDS.has(st.id));
     if (bootIdx !== -1) {
       const bootsId = fedApThreat && (!fedAdThreat || fedApThreat.threatScore > fedAdThreat.threatScore + 2) && !ownedIdSet.has('3175')
@@ -944,11 +1016,11 @@ export function computeAdaptiveInGameBuild({
       slots[bootIdx] = {
         id: bootsId,
         tag: bootsId === '3111' ? 'BOTAS MR' : 'BOTAS PEN',
-        reason: bootsId === '3111' ? `MR + Tenacidad ante ${fedApThreat?.championName || 'AP'}.` : 'Penetración mágica de tu build.'
+        reason: bootsId === '3111' ? `MR + Tenacidad ante ${fedApThreat?.championName || 'AP'}.` : 'Botas óptimas de tu build.'
       };
     }
 
-    const coreProtect = new Set([slots[0]?.id, selectedMode === 'snowball' ? '3041' : '3146']);
+    const coreProtect = new Set([slots[0]?.id, selectedMode === 'snowball' ? '3041' : (isCoreAkali ? '3146' : slots[1]?.id)].filter(Boolean));
     if (fedApThreat && (!fedAdThreat || fedApThreat.threatScore >= fedAdThreat.threatScore)) {
       threatSuffix = `Anti-AP (${fedApThreat.championName} ${fedApThreat.kda})`;
       replaceOrPivotSlot([2, 3, 4], {
@@ -984,7 +1056,7 @@ export function computeAdaptiveInGameBuild({
     }
   } else {
     const bootIdx = slots.findIndex(st => BOOT_ITEM_IDS.has(st.id));
-    if (bootIdx !== -1) {
+    if (bootIdx !== -1 && isCoreWind) {
       const hasAsCore = ownedIdSet.has('3153') || ownedIdSet.has('3032') || slots[0]?.id === '3153' || slots[0]?.id === '3032';
       const wantSteelcaps = fedAdThreat && (!fedApThreat || fedAdThreat.threatScore > fedApThreat.threatScore + 3) && hasAsCore && !ownedIdSet.has('3172');
       const bootsId = wantSteelcaps ? '3047' : (ownedIdSet.has('3172') ? '3172' : slots[bootIdx].id);
@@ -1004,10 +1076,9 @@ export function computeAdaptiveInGameBuild({
         nonBootKept++;
       }
     }
-    if (slots.filter(st => CRIT_25_ITEM_IDS.has(st.id)).length <= 2) {
-      for (const st of slots) {
-        if (CRIT_25_ITEM_IDS.has(st.id)) protectedCoreIds.add(st.id);
-      }
+    const critSlots = slots.filter(st => CRIT_25_ITEM_IDS.has(st.id));
+    if ((isCoreWind && critSlots.length <= 2) || (universalPresets?.blueprintKey === 'kraken_crit_carry' && preApCount < 4 && critSlots.length <= 4)) {
+      for (const st of critSlots) protectedCoreIds.add(st.id);
     }
 
     if (fedHealThreat) {
@@ -1017,7 +1088,7 @@ export function computeAdaptiveInGameBuild({
         slots[ldrIdx] = {
           id: '3033',
           tag: 'CORTACURAS',
-          reason: `Cambia LDR por Recordatorio Letal (40% GW vs ${fedHealThreat.championName}).`
+          reason: `Cambia LDR por Recordatorio Mortal (40% GW vs ${fedHealThreat.championName}).`
         };
       } else {
         replaceOrPivotSlot([5, 4, 3], {
@@ -1059,7 +1130,7 @@ export function computeAdaptiveInGameBuild({
         tag: `ANTI-${fedAdThreat.championName.toUpperCase()}`,
         reason: `+50 Armadura y 30% daño diferido frente a ${fedAdThreat.championName}.`
       }, protectedCoreIds);
-      if (armorStackers < 2 && !fedHealThreat) {
+      if (isCoreWind && armorStackers < 2 && !fedHealThreat) {
         replaceOrPivotSlot([5, 4], {
           id: '3143',
           tag: 'ANTI-CRIT',
@@ -1086,6 +1157,7 @@ export function computeAdaptiveInGameBuild({
     const info = ddItem(s.id);
     const owned = ownedIdSet.has(s.id)
       || (s.id === '3006' && ownedIdSet.has('3172'))
+      || (s.id === '3008' && ownedIdSet.has('3168'))
       || (s.id === '3020' && ownedIdSet.has('3175'));
     const isNext = !owned && !foundNext;
     if (isNext) foundNext = true;
@@ -1132,11 +1204,19 @@ export function computeAdaptiveInGameBuild({
     modeTag: draftModePrefix,
     draftBaseLabel: routeBaseDesc,
     routeLabel,
-    availableModes: ['comp', 'lane', 'snowball'].map(m => ({
-      mode: m,
-      shortTag: m === 'snowball' ? '3. Off-Meta 1v9' : m === 'lane' ? '2. Línea 1v1' : '1. Vs Compo',
-      label: modesPool[m]?.label || m
-    })),
+    availableModes: universalPresets?.singleCarryMode
+      ? []
+      : ['lane', 'comp', 'snowball', ...(modesPool.offmeta ? ['offmeta'] : [])].map(m => ({
+          mode: m,
+          shortTag: m === 'lane'
+            ? '1. Mayor Winrate'
+            : m === 'comp'
+              ? '2. Más Común'
+              : m === 'snowball'
+                ? '3. Vs Matchup'
+                : (isCoreAkali ? '4. Rojas+Amarillas' : '4. HoB · Yun Tal'),
+          label: modesPool[m]?.label || m
+        })),
     threats: threats.slice(0, 3),
     nextBuy,
     items
@@ -1148,30 +1228,33 @@ export function computeAdaptiveInGameBuild({
 //    (Accounts for Level, Ability Haste, Summoner Haste, Runes, Items & Quests)
 // ============================================================================
 const SUMMONER_SPELL_CATALOG = {
-  flash:    { id: 4,  key: 'flash',    name: 'Flash',    baseCd: 300, file: 'SummonerFlash.png' },
-  teleport: { id: 12, key: 'teleport', name: 'TP',       baseCd: 360, file: 'SummonerTeleport.png' },
-  ignite:   { id: 14, key: 'ignite',   name: 'Ignite',   baseCd: 180, file: 'SummonerDot.png' },
-  heal:     { id: 7,  key: 'heal',     name: 'Heal',     baseCd: 240, file: 'SummonerHeal.png' },
-  exhaust:  { id: 3,  key: 'exhaust',  name: 'Exhaust',  baseCd: 240, file: 'SummonerExhaust.png' },
-  barrier:  { id: 21, key: 'barrier',  name: 'Barrier',  baseCd: 180, file: 'SummonerBarrier.png' },
-  cleanse:  { id: 1,  key: 'cleanse',  name: 'Cleanse',  baseCd: 240, file: 'SummonerBoost.png' },
-  ghost:    { id: 6,  key: 'ghost',    name: 'Ghost',    baseCd: 240, file: 'SummonerHaste.png' },
-  smite:    { id: 11, key: 'smite',    name: 'Smite',    baseCd: 90,  file: 'SummonerSmite.png' },
-  snowball: { id: 32, key: 'snowball', name: 'Mark',     baseCd: 80,  file: 'SummonerSnowball.png' }
+  flash:    { id: 4,  key: 'flash',    name: 'Destello',      baseCd: 300, file: 'SummonerFlash.png' },
+  teleport: { id: 12, key: 'teleport', name: 'Teleportación', baseCd: 360, file: 'SummonerTeleport.png' },
+  ignite:   { id: 14, key: 'ignite',   name: 'Ignición',      baseCd: 180, file: 'SummonerDot.png' },
+  heal:     { id: 7,  key: 'heal',     name: 'Curación',      baseCd: 240, file: 'SummonerHeal.png' },
+  exhaust:  { id: 3,  key: 'exhaust',  name: 'Extenuación',   baseCd: 240, file: 'SummonerExhaust.png' },
+  barrier:  { id: 21, key: 'barrier',  name: 'Barrera',       baseCd: 180, file: 'SummonerBarrier.png' },
+  cleanse:  { id: 1,  key: 'cleanse',  name: 'Purificación',  baseCd: 240, file: 'SummonerBoost.png' },
+  ghost:    { id: 6,  key: 'ghost',    name: 'Fantasma',      baseCd: 240, file: 'SummonerHaste.png' },
+  smite:    { id: 11, key: 'smite',    name: 'Castigo',       baseCd: 90,  file: 'SummonerSmite.png' },
+  snowball: { id: 32, key: 'snowball', name: 'Marca',         baseCd: 80,  file: 'SummonerSnowball.png' }
 };
 
 function resolveLiveSpellInfo(spellObj, level = 1, gameTimeSec = 0) {
-  const raw = String(spellObj?.rawDisplayName || spellObj?.rawDescription || spellObj?.displayName || '').toLowerCase();
+  const raw = String(spellObj?.rawDisplayName || spellObj?.rawDescription || spellObj?.displayName || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
   let spec = SUMMONER_SPELL_CATALOG.flash;
   if (raw.includes('teleport')) spec = SUMMONER_SPELL_CATALOG.teleport;
-  else if (raw.includes('dot') || raw.includes('ignite') || raw.includes('prender')) spec = SUMMONER_SPELL_CATALOG.ignite;
-  else if (raw.includes('heal') || raw.includes('curar')) spec = SUMMONER_SPELL_CATALOG.heal;
-  else if (raw.includes('exhaust') || raw.includes('extenuar')) spec = SUMMONER_SPELL_CATALOG.exhaust;
+  else if (raw.includes('dot') || raw.includes('ignite') || raw.includes('prender') || raw.includes('ignic')) spec = SUMMONER_SPELL_CATALOG.ignite;
+  else if (raw.includes('heal') || raw.includes('curar') || raw.includes('curaci')) spec = SUMMONER_SPELL_CATALOG.heal;
+  else if (raw.includes('exhaust') || raw.includes('extenuar') || raw.includes('extenua')) spec = SUMMONER_SPELL_CATALOG.exhaust;
   else if (raw.includes('barrier') || raw.includes('barrera')) spec = SUMMONER_SPELL_CATALOG.barrier;
-  else if (raw.includes('boost') || raw.includes('cleanse') || raw.includes('limpiar')) spec = SUMMONER_SPELL_CATALOG.cleanse;
-  else if (raw.includes('haste') || raw.includes('ghost') || raw.includes('fantasmal')) spec = SUMMONER_SPELL_CATALOG.ghost;
-  else if (raw.includes('smite') || raw.includes('aplastar')) spec = SUMMONER_SPELL_CATALOG.smite;
-  else if (raw.includes('snowball') || raw.includes('mark') || raw.includes('marca')) spec = SUMMONER_SPELL_CATALOG.snowball;
+  else if (raw.includes('boost') || raw.includes('cleanse') || raw.includes('limpiar') || raw.includes('purific')) spec = SUMMONER_SPELL_CATALOG.cleanse;
+  else if (raw.includes('haste') || raw.includes('ghost') || raw.includes('fantasma')) spec = SUMMONER_SPELL_CATALOG.ghost;
+  else if (raw.includes('smite') || raw.includes('aplastar') || raw.includes('castigo')) spec = SUMMONER_SPELL_CATALOG.smite;
+  else if (raw.includes('snowball') || raw.includes('mark') || raw.includes('marca') || raw.includes('disporo') || raw.includes('porothrow')) spec = SUMMONER_SPELL_CATALOG.snowball;
 
   let baseCd = spec.baseCd;
   let questTag = '';

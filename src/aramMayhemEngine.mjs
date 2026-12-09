@@ -124,59 +124,72 @@ export async function getMayhemStaticCatalog() {
   const mem = memCache.get('static_catalog_built');
   if (mem && Date.now() - mem.ts < TTL_STATIC_MS) return mem.data;
 
-  const [augEsRaw, augEnRaw, itemsEsRaw] = await Promise.all([
+  const [augMxRaw, augEsRaw, augEnRaw, itemsMxRaw] = await Promise.all([
+    fetchJsonCached('cdragon_aug_mx', `${CDRAGON_BASE}/es_mx/v1/cherry-augments.json`, TTL_STATIC_MS),
     fetchJsonCached('cdragon_aug_es', `${CDRAGON_BASE}/es_es/v1/cherry-augments.json`, TTL_STATIC_MS),
     fetchJsonCached('cdragon_aug_en', `${CDRAGON_BASE}/default/v1/cherry-augments.json`, TTL_STATIC_MS),
-    fetchJsonCached('cdragon_items_es', `${CDRAGON_BASE}/es_es/v1/items.json`, TTL_STATIC_MS)
+    fetchJsonCached('cdragon_items_mx', `${CDRAGON_BASE}/es_mx/v1/items.json`, TTL_STATIC_MS)
   ]);
 
   const enById = new Map();
   for (const a of Array.isArray(augEnRaw) ? augEnRaw : []) {
     if (a?.id) enById.set(Number(a.id), a);
   }
+  const esEsById = new Map();
+  for (const a of Array.isArray(augEsRaw) ? augEsRaw : []) {
+    if (a?.id) esEsById.set(Number(a.id), a);
+  }
 
   const augmentsById = new Map();
   const augmentsList = [];
   const byCompact = new Map();
   const seenIds = new Set();
-  const pushAugEntry = (id, esObj, enObj) => {
+  const pushAugEntry = (id, mxObj, esEsObj, enObj) => {
     if (!id || seenIds.has(id)) return;
     seenIds.add(id);
-    const nameEs = String(esObj?.nameTRA || enObj?.nameTRA || esObj?.augmentNameId || enObj?.augmentNameId || `Aumento ${id}`).trim();
-    const nameEn = String(enObj?.nameTRA || esObj?.nameTRA || enObj?.augmentNameId || esObj?.augmentNameId || `Augment ${id}`).trim();
-    const { rarity, rarityEs } = mapRarity(esObj?.rarity || enObj?.rarity);
+    const nameEs = String(mxObj?.nameTRA || esEsObj?.nameTRA || enObj?.nameTRA || mxObj?.augmentNameId || enObj?.augmentNameId || `Aumento ${id}`).trim();
+    const nameEn = String(enObj?.nameTRA || mxObj?.nameTRA || enObj?.augmentNameId || mxObj?.augmentNameId || `Augment ${id}`).trim();
+    const nameEsEs = String(esEsObj?.nameTRA || '').trim();
+    const { rarity, rarityEs } = mapRarity(mxObj?.rarity || enObj?.rarity);
     const nEs = normalizeText(nameEs);
     const nEn = normalizeText(nameEn);
+    const nEsEs = normalizeText(nameEsEs);
     const entry = {
       id,
-      apiName: esObj?.augmentNameId || enObj?.augmentNameId || '',
+      apiName: mxObj?.augmentNameId || enObj?.augmentNameId || '',
       nameEs,
       nameEn,
       rarity,
       rarityEs,
-      icon: cdragonAssetUrl(esObj?.augmentLargeIconPath || enObj?.augmentLargeIconPath || esObj?.augmentSmallIconPath || enObj?.augmentSmallIconPath),
+      icon: cdragonAssetUrl(mxObj?.augmentLargeIconPath || enObj?.augmentLargeIconPath || mxObj?.augmentSmallIconPath || enObj?.augmentSmallIconPath),
       normSpacedEs: nEs.spaced,
       normCompactEs: nEs.compact,
+      normCompactEsEs: nEsEs.compact && nEsEs.compact !== nEs.compact ? nEsEs.compact : '',
       normSpacedEn: nEn.spaced,
       normCompactEn: nEn.compact
     };
     augmentsById.set(id, entry);
     augmentsList.push(entry);
-    if (nEn.compact && !byCompact.has(nEn.compact)) byCompact.set(nEn.compact, { aug: entry, matchedLang: 'en' });
     if (nEs.compact && !byCompact.has(nEs.compact)) byCompact.set(nEs.compact, { aug: entry, matchedLang: 'es' });
+    if (entry.normCompactEsEs && !byCompact.has(entry.normCompactEsEs)) byCompact.set(entry.normCompactEsEs, { aug: entry, matchedLang: 'es' });
+    if (nEn.compact && !byCompact.has(nEn.compact)) byCompact.set(nEn.compact, { aug: entry, matchedLang: 'en' });
   };
 
-  for (const a of Array.isArray(augEsRaw) ? augEsRaw : []) {
+  for (const a of Array.isArray(augMxRaw) ? augMxRaw : []) {
     const id = Number(a?.id || 0);
-    if (id) pushAugEntry(id, a, enById.get(id));
+    if (id) pushAugEntry(id, a, esEsById.get(id), enById.get(id));
+  }
+  for (const es of Array.isArray(augEsRaw) ? augEsRaw : []) {
+    const id = Number(es?.id || 0);
+    if (id && !seenIds.has(id)) pushAugEntry(id, null, es, enById.get(id));
   }
   for (const en of Array.isArray(augEnRaw) ? augEnRaw : []) {
     const id = Number(en?.id || 0);
-    if (id && !seenIds.has(id)) pushAugEntry(id, null, en);
+    if (id && !seenIds.has(id)) pushAugEntry(id, null, esEsById.get(id), en);
   }
 
   const itemsById = new Map();
-  for (const it of Array.isArray(itemsEsRaw) ? itemsEsRaw : []) {
+  for (const it of Array.isArray(itemsMxRaw) ? itemsMxRaw : []) {
     const id = Number(it?.id || 0);
     if (!id) continue;
     itemsById.set(id, {
@@ -320,6 +333,7 @@ function buildChampionAugmentTiers(rawAugments, champWinRate, staticCatalog) {
       nameEs: meta.nameEs,
       nameEn: meta.nameEn,
       normCompactEs: meta.normCompactEs,
+      normCompactEsEs: meta.normCompactEsEs,
       normCompactEn: meta.normCompactEn,
       rarity: meta.rarity,
       rarityEs: meta.rarityEs,
@@ -675,8 +689,9 @@ export async function getMayhemChampionGuide(champInput, ddragonCatalog) {
     const augById = new Map(augments.map(a => [a.id, a]));
     const augByCompact = new Map();
     for (const a of augments) {
-      if (a.normCompactEn && !augByCompact.has(a.normCompactEn)) augByCompact.set(a.normCompactEn, { aug: a, matchedLang: 'en' });
       if (a.normCompactEs && !augByCompact.has(a.normCompactEs)) augByCompact.set(a.normCompactEs, { aug: a, matchedLang: 'es' });
+      if (a.normCompactEsEs && !augByCompact.has(a.normCompactEsEs)) augByCompact.set(a.normCompactEsEs, { aug: a, matchedLang: 'es' });
+      if (a.normCompactEn && !augByCompact.has(a.normCompactEn)) augByCompact.set(a.normCompactEn, { aug: a, matchedLang: 'en' });
     }
     const combos = (rawDetails?.augmentCombinations || []).slice(0, 8).map(c => ({
       rank: Number(c.rank || 0),
@@ -779,10 +794,11 @@ function scoreAugmentPair(compactQuery, compactTarget) {
 function scoreAugmentMatch(compactQuery, augEntry) {
   if (!compactQuery || compactQuery.length < 3) return { score: 0, matchedLang: 'es' };
   const es = augEntry.normCompactEs || normalizeText(augEntry.nameEs).compact;
+  const esEs = augEntry.normCompactEsEs || '';
   const en = augEntry.normCompactEn || normalizeText(augEntry.nameEn).compact;
-  const sEs = scoreAugmentPair(compactQuery, es);
+  const sEs = Math.max(scoreAugmentPair(compactQuery, es), esEs ? scoreAugmentPair(compactQuery, esEs) : 0);
   const sEn = scoreAugmentPair(compactQuery, en);
-  if (sEn >= sEs) return { score: sEn, matchedLang: 'en' };
+  if (sEn > sEs) return { score: sEn, matchedLang: 'en' };
   return { score: sEs, matchedLang: 'es' };
 }
 

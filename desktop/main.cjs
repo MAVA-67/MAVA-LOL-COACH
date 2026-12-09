@@ -30,6 +30,8 @@ let oToggleState = false;
 let tabWatcherProc = null;
 let mayhemOcrProc = null;
 let mayhemOcrBusy = false;
+let stopMacroStudioFn = null;
+let killManagedMacroStudioSyncFn = null;
 let lastOverlayPayload = null;
 let overlayEditMode = false;
 let lolWindowBounds = null;
@@ -786,13 +788,33 @@ function Await-WinRT($op, [Type]$resType) {
 }
 
 $eng = $null
-foreach ($avail in [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages) {
-  if ($avail.LanguageTag -like 'en*') {
-    $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($avail)
-    if ($eng) { break }
+$langTags = @('es-MX', 'es-419')
+foreach ($tag in $langTags) {
+  foreach ($avail in [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages) {
+    if ($avail.LanguageTag -ieq $tag) {
+      $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($avail)
+      if ($eng) { break }
+    }
+  }
+  if ($eng) { break }
+}
+if (-not $eng) {
+  foreach ($avail in [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages) {
+    if ($avail.LanguageTag -like 'es*') {
+      $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($avail)
+      if ($eng) { break }
+    }
   }
 }
 if (-not $eng) { $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }
+if (-not $eng) {
+  foreach ($avail in [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages) {
+    if ($avail.LanguageTag -like 'en*') {
+      $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($avail)
+      if ($eng) { break }
+    }
+  }
+}
 if (-not $eng) {
   foreach ($avail in [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages) {
     $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($avail)
@@ -1116,7 +1138,9 @@ async function createWindow() {
 
   // Boot embedded backend server (or reuse port 4173 seamlessly if already active)
   const serverModuleUrl = pathToFileURL(path.join(__dirname, '..', 'server.mjs')).href;
-  const { startCoachServer } = await import(serverModuleUrl);
+  const { startCoachServer, stopMacroStudio, killManagedMacroStudioSync } = await import(serverModuleUrl);
+  stopMacroStudioFn = stopMacroStudio;
+  killManagedMacroStudioSyncFn = killManagedMacroStudioSync;
   await startCoachServer(PORT);
 
   const initialBounds = loadSavedWindowBounds();
@@ -1230,9 +1254,16 @@ ipcMain.handle('overlay:trigger-cooldown', async (_event, payload) => {
   }
 });
 
+app.on('before-quit', () => {
+  if (stopMacroStudioFn) {
+    stopMacroStudioFn({ onlyManaged: true }).catch(() => {});
+  }
+});
+
 app.on('will-quit', () => {
   stopTabKeyWatcher();
   stopMayhemOcrWatcher();
+  if (killManagedMacroStudioSyncFn) killManagedMacroStudioSyncFn();
 });
 
 app.whenReady().then(createWindow);
@@ -1240,5 +1271,6 @@ app.whenReady().then(createWindow);
 app.on('window-all-closed', () => {
   stopTabKeyWatcher();
   stopMayhemOcrWatcher();
+  if (killManagedMacroStudioSyncFn) killManagedMacroStudioSyncFn();
   if (process.platform !== 'darwin') app.quit();
 });

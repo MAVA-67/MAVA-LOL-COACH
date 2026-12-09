@@ -402,15 +402,18 @@ function renderOverlay(payload) {
     `);
   }
 
-  // 4b. Adaptive Fed-Enemy Build Pivot Pill (CLASSIC SR)
+  // 4b. Adaptive Fed-Enemy Build Pivot Pill (CLASSIC SR / PRACTICE TOOL — expands with 6-item build on TAB/O)
   if (config.showAdaptiveBuildHud !== false && !state.mayhem?.activeMode && state.adaptiveBuild?.nextBuy) {
     const ab = state.adaptiveBuild;
     const nb = ab.nextBuy;
     const ax = Math.max(8, Math.min(Math.max(8, winW - 260), Math.round(Number(config.adaptiveHudX ?? 1520) * xScale)));
     const ay = Math.max(6, Math.min(Math.max(6, winH - 64), Math.round(Number(config.adaptiveHudY ?? 66) * (autoSync ? resScale : 1))));
     const topThreat = ab.threats?.[0];
+    const itemsStrip = (isTabActive && Array.isArray(ab.items) && ab.items.length)
+      ? `<div style="display:flex; gap:3px; margin-top:4px; flex-wrap:wrap;">${ab.items.map(it => `<img src="${esc(it.icon)}" style="width:20px;height:20px;border-radius:4px;opacity:${it.owned ? '1' : '0.82'};border:${it.isNext ? '1.5px solid #34d399' : '1px solid rgba(255,255,255,0.2)'};" alt="" />`).join('')}</div>`
+      : '';
     parts.push(`
-      <div id="ovAdaptiveHudWidget" class="ov-adaptive-hud ov-draggable" style="left: ${ax}px; top: ${ay}px;">
+      <div id="ovAdaptiveHudWidget" class="ov-adaptive-hud ov-draggable" style="left: ${ax}px; top: ${ay}px; ${isTabActive ? 'max-width:390px;' : ''}">
         <img src="${esc(nb.icon)}" alt="${esc(nb.name)}" />
         <div style="min-width: 0;">
           <div class="ov-adaptive-title">
@@ -419,6 +422,7 @@ function renderOverlay(payload) {
           <div class="ov-adaptive-sub num">
             ${esc(ab.routeLabel)}${!topThreat && ab.selectedModeLabel ? ` · ${esc(ab.selectedModeLabel)}` : ''}
           </div>
+          ${itemsStrip}
         </div>
       </div>
     `);

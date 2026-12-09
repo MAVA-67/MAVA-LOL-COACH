@@ -86,18 +86,31 @@ const state = {
       { role: 'ADC', name: '', ddKey: '', id: 0, icon: '' },
       { role: 'SUP', name: '', ddKey: '', id: 0, icon: '' }
     ],
-    bans: [null, null, null, null, null, null],
-    myPick: { championId: 0, name: '', ddKey: '', icon: '', isHovered: false, isMyTurnNow: false, myPickCompleted: false, canBanNow: false, myActionPhase: 'WAITING' },
+    bans: [null, null, null, null, null, null, null, null, null, null],
+    myTeamBans: [null, null, null, null, null],
+    theirTeamBans: [null, null, null, null, null],
+    myPick: { championId: 0, name: '', ddKey: '', icon: '', isHovered: false, isMyTurnNow: false, myPickCompleted: false, canBanNow: false, myActionPhase: 'WAITING', timeLeftSec: 0 },
     lastSyncedPickKey: '',
     buildMode: 'comp',
+    pickFilter: 'all',
     autoPredictRoles: true,
-    showProvisionalBuilds: false,
+    hideProvisionalBuilds: false,
+    showProvisionalBuilds: true,
     activeTarget: { group: 'enemies', index: 2 },
     selectedLoadoutKey: null,
     evaluation: null,
     lcuClient: null,
     toast: null
-  }
+  },
+  championPool: {
+    suggestOutsidePool: true,
+    mains: [
+      { ddKey: 'Yasuo', roles: ['MID', 'TOP'], tier: 'MAIN' },
+      { ddKey: 'Yone', roles: ['MID', 'TOP'], tier: 'MAIN' },
+      { ddKey: 'Akali', roles: ['MID', 'TOP'], tier: 'MAIN' }
+    ]
+  },
+  championPoolDraft: null
 };
 
 function esc(str) {
@@ -186,6 +199,9 @@ async function init() {
   try {
     const staticRes = await fetch('/api/static-data').then(r => r.json());
     state.staticData = staticRes;
+    if (staticRes.championPool?.mains?.length) {
+      state.championPool = staticRes.championPool;
+    }
     updateGeminiBadge(staticRes.gemini);
     renderMatchupsTab();
     seedInitialCoachMessage();
@@ -194,12 +210,12 @@ async function init() {
     console.error('Error loading static data:', err);
   }
 
-  await loadSummonerData(false);
   initOverlaysTab();
   initMayhemTab();
   initKpiTab();
   pollLiveLolClient();
   setInterval(pollLiveLolClient, 2500);
+  await loadSummonerData(false);
 }
 
 function updateGeminiBadge(cfg) {
@@ -1221,7 +1237,7 @@ function drawLpSparklineCanvas() {
         const d = Math.abs(p.x - mx);
         if (d < bestDist) { bestDist = d; nearest = p; }
       }
-      const dStr = nearest.date ? new Date(nearest.date).toLocaleDateString('es-ES', { day: '2-digit', month: 'short' }) : '';
+      const dStr = nearest.date ? new Date(nearest.date).toLocaleDateString('es-MX', { day: '2-digit', month: 'short' }) : '';
       const medalUrl = `https://opgg-static.akamaized.net/images/medals_new/${nearest.tierName}.png`;
       const resTag = nearest.isWin === true
         ? `<span style="color:#34d399;"> · W</span>`
@@ -1568,7 +1584,7 @@ function renderDpmProfileTab() {
             <span class="dpm-hero-tag mono">#${esc(s.tagLine)}</span>
             <span class="dpm-region-pill">${esc(s.region)}</span>
             ${creator ? `<button type="button" class="creator-pill ${creatorPillCls(creator)}" id="heroCreatorHubBtn" title="Ver todas las cuentas de ${esc(creator.name)}" style="display:inline-flex; align-items:center; gap:5px;">${creator.displayTeamLogo ? `<img class="creator-team-logo-xs" src="${esc(creator.displayTeamLogo)}" onerror="this.style.display='none'" alt="" />` : (creator.isPro ? '🏆 ' : '📺 ')}${esc(creator.name)} · ${esc(creator.roleBadge)} (${creator.accountsCount || 1} ctas)</button>` : ''}
-            ${ladder?.rank ? `<span class="badge badge-gold mono">Top ${Number(ladder.rank).toLocaleString('es-ES')} (${ladder.topPercent}%)</span>` : ''}
+            ${ladder?.rank ? `<span class="badge badge-gold mono">Top ${Number(ladder.rank).toLocaleString('es-MX')} (${ladder.topPercent}%)</span>` : ''}
           </div>
           <div style="font-size:0.74rem; color:var(--text-muted); margin-top:3px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
             <span>${isHomeProfile ? 'Tu Perfil Base' : 'Perfil Explorado'} · Multi-Modo (Rankeds · Normales · ARAM · ARAM Mayhem · Arena)</span>
@@ -1611,7 +1627,7 @@ function renderDpmProfileTab() {
               ${ladder?.rank ? `
                 <div class="dpm-ladder-pill">
                   <span style="color:var(--text-muted); font-weight:800; letter-spacing:0.04em;">PUESTO EN LA CLASIFICACIÓN</span>
-                  <span class="mono"><strong style="color:var(--emerald);">${Number(ladder.rank).toLocaleString('es-ES')}${esc(String(ladder.ordinal || '').replace(/[0-9]/g, ''))}</strong> <span style="color:var(--text-dim);">(${ladder.topPercent}%)</span></span>
+                  <span class="mono"><strong style="color:var(--emerald);">${Number(ladder.rank).toLocaleString('es-MX')}${esc(String(ladder.ordinal || '').replace(/[0-9]/g, ''))}</strong> <span style="color:var(--text-dim);">(${ladder.topPercent}%)</span></span>
                 </div>
               ` : ''}
 
@@ -2079,7 +2095,7 @@ async function populateDpmMatchDrawer(match) {
   if (!participants || !participants.length) {
     drawer.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-        <span class="text-muted" style="font-size:0.75rem;">Daño total: <strong class="mono">${Number(match.damage || 0).toLocaleString('es-ES')}</strong> · Oro: <strong class="mono">${Number(match.gold || 0).toLocaleString('es-ES')}</strong> · Control Wards: <strong class="mono">${match.controlWards || 0}</strong></span>
+        <span class="text-muted" style="font-size:0.75rem;">Daño total: <strong class="mono">${Number(match.damage || 0).toLocaleString('es-MX')}</strong> · Oro: <strong class="mono">${Number(match.gold || 0).toLocaleString('es-MX')}</strong> · Control Wards: <strong class="mono">${match.controlWards || 0}</strong></span>
         <button class="btn btn-primary btn-xs drawer-gemini-btn">🧠 Diagnosticar esta partida con Gemini</button>
       </div>
     `;
@@ -2841,8 +2857,8 @@ function renderMatchupExpandedDrawer(v) {
       <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:8px; margin-bottom:10px;">
         <div class="kpi-cell"><div class="kpi-label">KDA</div><div class="kpi-val mono">${esc(v.kda)}</div></div>
         <div class="kpi-cell"><div class="kpi-label">Farmeo</div><div class="kpi-val mono">${v.cs ? `${v.cs} (${v.csPerMin}/m)` : `${v.csPerMin}/m`}</div></div>
-        <div class="kpi-cell"><div class="kpi-label">Oro</div><div class="kpi-val mono" style="color:#fbbf24;">${v.gold ? v.gold.toLocaleString('es-ES') : '—'}</div></div>
-        <div class="kpi-cell"><div class="kpi-label">Daño Campeones</div><div class="kpi-val mono" style="color:#f87171;">${v.damage ? v.damage.toLocaleString('es-ES') : '—'}</div></div>
+        <div class="kpi-cell"><div class="kpi-label">Oro</div><div class="kpi-val mono" style="color:#fbbf24;">${v.gold ? v.gold.toLocaleString('es-MX') : '—'}</div></div>
+        <div class="kpi-cell"><div class="kpi-label">Daño Campeones</div><div class="kpi-val mono" style="color:#f87171;">${v.damage ? v.damage.toLocaleString('es-MX') : '—'}</div></div>
         <div class="kpi-cell"><div class="kpi-label">Duración</div><div class="kpi-val mono">${esc(v.durationLabel || '—')}</div></div>
       </div>
 
@@ -3409,7 +3425,9 @@ function switchTab(tabId) {
   state.selectedTab = tabId;
   document.querySelectorAll('#mainTabs .tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tabId));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === `tab-${tabId}`));
-  if (tabId === 'overlays') {
+  if (tabId === 'live') {
+    pollLiveLolClient();
+  } else if (tabId === 'overlays') {
     refreshOverlaysPreview();
   }
   if (tabId === 'kpis') {
@@ -3418,6 +3436,8 @@ function switchTab(tabId) {
     loadAndRenderKpiAnalysis();
   } else if (tabId === 'matchups') {
     ensureMatchupsLoaded();
+  } else if (tabId === 'macros') {
+    ensureMacroStudioTabReady();
   }
 }
 
@@ -3899,8 +3919,9 @@ async function triggerLcuChampSelectAction({ actionType = 'pick', championId = 0
         isHovered: !lockIn,
         myPickCompleted: Boolean(lockIn)
       };
-      const poolKey = ['yasuo', 'yone', 'akali'].find(k => k === String(ddKey || name).toLowerCase());
-      if (poolKey) ld.selectedLoadoutKey = poolKey;
+      const pickedKey = String(ddKey || name).toLowerCase();
+      if (pickedKey) ld.selectedLoadoutKey = pickedKey;
+      ld.showProvisionalBuilds = true;
       showLiveLcuToast(`🧪 Simulador: ${name || ddKey} ${lockIn ? 'fijado' : 'marcado'} en tu slot.`, false);
     }
     await runLiveDraftEvaluation();
@@ -3918,6 +3939,14 @@ async function triggerLcuChampSelectAction({ actionType = 'pick', championId = 0
     showLiveLcuToast(`✓ ${j.message || `${name || ddKey} enviado al Cliente de LoL.`}`, false);
     await pollLiveLolClient();
   } catch (err) {
+    if (actionType === 'pick' && !lockIn) {
+      const pickedKey = String(ddKey || name).toLowerCase();
+      if (pickedKey) ld.selectedLoadoutKey = pickedKey;
+      ld.hideProvisionalBuilds = false;
+      showLiveLcuToast(`👁 Vista Itero de ${name || ddKey} cargada (${err.message}).`, false);
+      await runLiveDraftEvaluation();
+      return;
+    }
     showLiveLcuToast(`✕ ${err.message}`, true);
   }
 }
@@ -3926,9 +3955,27 @@ async function pollLiveLolClient() {
   try {
     const riotId = document.getElementById('riotIdInput')?.value.trim() || 'MAVA#NKP';
     const region = document.getElementById('regionSelect')?.value || 'euw';
-    const liteParam = (document.hidden || (state.liveDraft?.prevLolPhase === 'InProgress' && state.activeTab !== 'live')) ? '&inGameLite=1' : '';
-    const data = await fetch(`/api/live/state?riotId=${encodeURIComponent(riotId)}&region=${encodeURIComponent(region)}${liteParam}`).then(r => r.json());
-    if (!data?.client) return;
+    const selKey = String(state.liveDraft?.selectedLoadoutKey || '').trim();
+    const selInEval = !selKey || Boolean(state.liveDraft?.evaluation?.recommendations?.some(r =>
+      r.key === selKey || String(r.ddKey || '').toLowerCase() === selKey
+    ));
+    const needsInitialInGameEval = !state.liveDraft?.evaluation?.liveInGameAdvice || !selInEval;
+    const liteParam = (
+      !needsInitialInGameEval &&
+      state.liveDraft?.prevLolPhase === 'InProgress' &&
+      (document.hidden || state.selectedTab !== 'live')
+    ) ? '&inGameLite=1' : '';
+    const prefParam = selKey ? `&preferredChampKey=${encodeURIComponent(selKey)}` : '';
+    const data = await fetch(`/api/live/state?riotId=${encodeURIComponent(riotId)}&region=${encodeURIComponent(region)}${liteParam}${prefParam}`).then(r => r.json());
+    if (!data?.client) {
+      const idlePill = document.getElementById('liveIdleClientPill');
+      if (idlePill && data?.error) {
+        idlePill.textContent = `⚠ Error en vivo: ${data.error}`;
+        idlePill.className = 'badge badge-crimson mono';
+      }
+      if (data?.error) showLiveLcuToast(`⚠ Error en vivo: ${data.error}`, true);
+      return;
+    }
 
     state.liveDraft.lcuClient = data.client;
     const prevPhase = state.liveDraft.prevLolPhase || '';
@@ -3969,18 +4016,23 @@ async function pollLiveLolClient() {
         state.liveDraft.simulatorActive = false;
         state.liveDraft.position = cs.myPosition || 'MID';
         state.liveDraft.isBlindPick = cs.isBlindPick;
-        if (cs.enemiesPickedCount === 0 && !cs.draftCompleted) {
-          state.liveDraft.showProvisionalBuilds = false;
+        if (cs.enemiesPickedCount === 0 && !cs.draftCompleted && !cs.myChampionId) {
+          state.liveDraft.hideProvisionalBuilds = false;
         }
         state.liveDraft.allies = (cs.myTeam || []).filter(p => !p.isLocalPlayer).slice(0, 4);
         const enemyByRole = new Map((cs.theirTeam || []).map(e => [String(e.role || '').toUpperCase(), e]));
         state.liveDraft.enemies = ['TOP', 'JGL', 'MID', 'ADC', 'SUP'].map(r =>
           enemyByRole.get(r) || { role: r, predictedRole: r, roleConfidence: 0, flexRoles: [], isFlex: false, name: '', ddKey: '', id: 0, icon: '' }
         );
-        state.liveDraft.bans = [
-          ...(cs.bans || []).slice(0, 6),
-          ...Array(Math.max(0, 6 - (cs.bans || []).length)).fill(null)
+        state.liveDraft.myTeamBans = [
+          ...(cs.myTeamBans || []).slice(0, 5),
+          ...Array(Math.max(0, 5 - (cs.myTeamBans || []).length)).fill(null)
         ];
+        state.liveDraft.theirTeamBans = [
+          ...(cs.theirTeamBans || []).slice(0, 5),
+          ...Array(Math.max(0, 5 - (cs.theirTeamBans || []).length)).fill(null)
+        ];
+        state.liveDraft.bans = [...state.liveDraft.myTeamBans, ...state.liveDraft.theirTeamBans];
         state.liveDraft.myPick = {
           championId: cs.myChampionId || 0,
           name: cs.myChampionName || '',
@@ -3991,11 +4043,15 @@ async function pollLiveLolClient() {
           myPickCompleted: Boolean(cs.myPickCompleted),
           canBanNow: Boolean(cs.canBanNow),
           myBanCompleted: Boolean(cs.myBanCompleted),
-          myActionPhase: cs.myActionPhase || 'WAITING'
+          myActionPhase: cs.myActionPhase || 'WAITING',
+          timeLeftSec: Number(cs.timeLeftSec || 0)
         };
         const syncedPoolKey = data.evaluation?.context?.myCurrentPick?.poolKey || '';
         if (syncedPoolKey && syncedPoolKey !== state.liveDraft.lastSyncedPickKey) {
           state.liveDraft.selectedLoadoutKey = syncedPoolKey;
+          state.liveDraft.hideProvisionalBuilds = false;
+        } else if (!syncedPoolKey && state.liveDraft.lastSyncedPickKey) {
+          state.liveDraft.selectedLoadoutKey = null;
         }
         state.liveDraft.lastSyncedPickKey = syncedPoolKey;
         state.liveDraft.evaluation = data.evaluation;
@@ -4013,8 +4069,8 @@ async function pollLiveLolClient() {
         const ig = data.evaluation.liveInGameAdvice;
         state.liveDraft.simulatorActive = false;
         if (document.getElementById('autoSyncLcuCheck')?.checked) {
-          const igDdKey = String(data.client?.inGame?.championDdKey || ig.championName || '').replace(/[^A-Za-z]/g, '');
-          const igHit = state.staticData?.allChampions.find(c => c.ddKey.toLowerCase() === igDdKey.toLowerCase() || c.name.toLowerCase() === String(ig.championName || '').toLowerCase());
+          const igDdKey = String(data.client?.inGame?.championDdKey || ig.championName || '').replace(/[^A-Za-z0-9]/g, '');
+          const igHit = state.staticData?.allChampions?.find(c => c.ddKey.toLowerCase() === igDdKey.toLowerCase() || c.name.toLowerCase() === String(ig.championName || '').toLowerCase());
           if (data.client?.inGame?.position) state.liveDraft.position = data.client.inGame.position;
           if (Array.isArray(data.client?.inGame?.allies) && data.client.inGame.allies.length) {
             state.liveDraft.allies = data.client.inGame.allies.slice(0, 4).map(a => ({
@@ -4354,6 +4410,7 @@ async function runLiveDraftEvaluation() {
       bans: ld.bans.filter(Boolean),
       myPick: ld.myPick,
       preferredChampKey: ld.selectedLoadoutKey || null,
+      championPool: state.championPool,
       autoPredictRoles: ld.autoPredictRoles,
       riotId,
       region,
@@ -4379,13 +4436,15 @@ function openLivePickerForTarget() {
   const lcuModeRow = document.getElementById('livePickerLcuModeRow');
   if (!panel) return;
 
-  const grpName = ld.activeTarget.group === 'myPick'
-    ? `TU PICK ACTUAL (${ld.position})`
-    : ld.activeTarget.group === 'allies'
-      ? `ALIADO ${ld.allies[ld.activeTarget.index]?.role || ''}`
-      : ld.activeTarget.group === 'bans'
-        ? `BAN #${ld.activeTarget.index + 1}`
-        : `RIVAL ${ld.enemies[ld.activeTarget.index]?.role || ''}`;
+  const grpName = ld.activeTarget.group === 'evalChamp'
+    ? `EVALUAR BUILDS Y RUNAS (${ld.position})`
+    : ld.activeTarget.group === 'myPick'
+      ? `TU PICK ACTUAL (${ld.position})`
+      : ld.activeTarget.group === 'allies'
+        ? `ALIADO ${ld.allies[ld.activeTarget.index]?.role || ''}`
+        : ld.activeTarget.group === 'bans'
+          ? `BAN #${ld.activeTarget.index + 1}`
+          : `RIVAL ${ld.enemies[ld.activeTarget.index]?.role || ''}`;
   if (labelEl) labelEl.textContent = grpName;
   const inRealCs = Boolean(ld.lcuClient?.lcuConnected && ld.lcuClient?.phase === 'ChampSelect');
   if (lcuModeRow) {
@@ -4394,6 +4453,7 @@ function openLivePickerForTarget() {
     document.getElementById('pickerModeLockBtn')?.classList.toggle('active', Boolean(ld.pickerLockMode));
   }
   panel.hidden = false;
+  panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   if (searchEl) {
     searchEl.value = '';
     searchEl.focus();
@@ -4401,15 +4461,29 @@ function openLivePickerForTarget() {
   renderLivePicker();
 }
 
+function normLiveSearchText(s) {
+  return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toLowerCase();
+}
+
 function renderLivePicker() {
   if (!state.staticData) return;
   const ld = state.liveDraft;
-  const q = (document.getElementById('liveChampSearch')?.value || '').toLowerCase().trim();
-  const champs = state.staticData.allChampions.filter(c => !q || c.name.toLowerCase().includes(q) || c.ddKey.toLowerCase().includes(q));
+  const rawQ = (document.getElementById('liveChampSearch')?.value || '').toLowerCase().trim();
+  const normQ = normLiveSearchText(rawQ);
+  const champs = state.staticData.allChampions.filter(c =>
+    !rawQ ||
+    c.name.toLowerCase().includes(rawQ) ||
+    c.ddKey.toLowerCase().includes(rawQ) ||
+    (normQ && (normLiveSearchText(c.name).includes(normQ) || normLiveSearchText(c.ddKey).includes(normQ)))
+  );
   const grid = document.getElementById('liveChampGrid');
   if (!grid) return;
 
-  grid.innerHTML = champs.slice(0, 80).map(c => `
+  grid.innerHTML = champs.map(c => `
     <div class="champ-pick-item live-pick-champ" data-dd="${esc(c.ddKey)}" data-name="${esc(c.name)}" data-id="${c.id}" data-icon="${esc(c.icon)}">
       <img src="${esc(c.icon)}" loading="lazy" alt="${esc(c.name)}" />
       <span>${esc(c.name)}</span>
@@ -4426,8 +4500,22 @@ function renderLivePicker() {
       };
       const { group, index } = ld.activeTarget;
       const inRealCs = Boolean(ld.lcuClient?.lcuConnected && ld.lcuClient?.phase === 'ChampSelect');
+      const inRealInGame = Boolean(ld.lcuClient?.lcuConnected && ['GameStart', 'InProgress', 'Reconnect'].includes(ld.lcuClient?.phase || ''));
       const panel = document.getElementById('livePickerPanel');
       if (panel) panel.hidden = true;
+
+      if (group === 'evalChamp') {
+        ld.selectedLoadoutKey = picked.ddKey.toLowerCase();
+        ld.hideProvisionalBuilds = false;
+        ld.showProvisionalBuilds = true;
+        ld.toast = null;
+        if ((inRealCs || inRealInGame) && document.getElementById('autoSyncLcuCheck')?.checked) {
+          await pollLiveLolClient();
+          return;
+        }
+        await runLiveDraftEvaluation();
+        return;
+      }
 
       if (group === 'myPick') {
         if (inRealCs) {
@@ -4441,6 +4529,13 @@ function renderLivePicker() {
           });
           return;
         }
+        if (inRealInGame && document.getElementById('autoSyncLcuCheck')?.checked) {
+          ld.selectedLoadoutKey = picked.ddKey.toLowerCase();
+          ld.hideProvisionalBuilds = false;
+          ld.showProvisionalBuilds = true;
+          await pollLiveLolClient();
+          return;
+        }
         ld.myPick = {
           championId: picked.id,
           name: picked.name,
@@ -4450,8 +4545,9 @@ function renderLivePicker() {
           isMyTurnNow: false,
           myPickCompleted: Boolean(ld.pickerLockMode)
         };
-        const poolKey = ['yasuo', 'yone', 'akali'].find(k => k === picked.ddKey.toLowerCase());
-        if (poolKey) ld.selectedLoadoutKey = poolKey;
+        ld.selectedLoadoutKey = picked.ddKey.toLowerCase();
+        ld.hideProvisionalBuilds = false;
+        ld.showProvisionalBuilds = true;
       } else if (group === 'allies' && ld.allies[index]) {
         ld.allies[index] = { ...ld.allies[index], ...picked };
       } else if (group === 'bans') {
@@ -4482,41 +4578,130 @@ function renderLivePicker() {
   });
 }
 
+const SHARD_META_BY_ID = {
+  5008: { name: '+9 Fuerza Adaptable', icon: 'https://ddragon.leagueoflegends.com/cdn/img/perk-images/StatMods/StatModsAdaptiveForceIcon.png' },
+  5005: { name: '+10% Velocidad de Ataque', icon: 'https://ddragon.leagueoflegends.com/cdn/img/perk-images/StatMods/StatModsAttackSpeedIcon.png' },
+  5007: { name: '+8 Aceleración de Habilidades', icon: 'https://ddragon.leagueoflegends.com/cdn/img/perk-images/StatMods/StatModsCDRScalingIcon.png' },
+  5001: { name: '+10–180 Vida escalable', icon: 'https://ddragon.leagueoflegends.com/cdn/img/perk-images/StatMods/StatModsHealthScalingIcon.png' },
+  5011: { name: '+65 Vida plana', icon: 'https://ddragon.leagueoflegends.com/cdn/img/perk-images/StatMods/StatModsHealthPlusIcon.png' },
+  5013: { name: '+10% Tenacidad', icon: 'https://ddragon.leagueoflegends.com/cdn/img/perk-images/StatMods/StatModsTenacityIcon.png' },
+  5010: { name: '+2% Velocidad de Movimiento', icon: 'https://ddragon.leagueoflegends.com/cdn/img/perk-images/StatMods/StatModsMovementSpeedIcon.png' }
+};
+
+function resolvePerkVisual(perkId) {
+  const id = Number(perkId || 0);
+  if (SHARD_META_BY_ID[id]) return { id, ...SHARD_META_BY_ID[id], isShard: true };
+  const fromCatalog = state.staticData?.runeById?.[id] || state.staticData?.runeById?.[String(id)];
+  if (fromCatalog) return { id, name: fromCatalog.name || `Runa ${id}`, icon: fromCatalog.icon || '', isShard: false };
+  return { id, name: `Runa ${id}`, icon: '', isShard: false };
+}
+
 function renderLiveDraftBoard() {
   if (!state.staticData) return;
   const ld = state.liveDraft;
+  const ev = ld.evaluation;
+  const cs = ld.lcuClient?.champSelect;
+  const inRealCs = Boolean(ld.lcuClient?.lcuConnected && ld.lcuClient?.phase === 'ChampSelect' && cs);
 
-  document.querySelectorAll('#livePosBtns .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.lpos === ld.position));
+  // Update YOUR LANE buttons & per-role mains count
+  const poolMains = state.championPool?.mains || [];
+  document.querySelectorAll('#livePosBtns .seg-btn').forEach(b => {
+    const roleCode = b.dataset.lpos;
+    b.classList.toggle('active', roleCode === ld.position);
+    const subEl = b.querySelector('[data-lane-sub]');
+    if (subEl) {
+      const cnt = poolMains.filter(m => !m.roles?.length || m.roles.includes(roleCode)).length;
+      subEl.textContent = cnt > 0 ? `${cnt} Main${cnt > 1 ? 's' : ''} en pool` : 'Carry Meta';
+    }
+  });
   document.querySelectorAll('#liveBlindBtns .seg-btn').forEach(b => b.classList.toggle('active', (b.dataset.blind === '1') === ld.isBlindPick));
 
-  // My current hovered/locked champion (Itero-style) vs recommended fallback
-  const ev = ld.evaluation;
+  // Top status bar + Turn badge + Live Timer Clock
+  const statusTextEl = document.getElementById('tpStatusText');
+  const turnPillEl = document.getElementById('tpTurnPill');
+  const timerClockEl = document.getElementById('tpTimerClock');
   const curPick = ev?.context?.myCurrentPick || ld.myPick;
   const hasCurPick = Boolean(curPick?.name || curPick?.ddKey);
-  const chosenRec = ev?.recommendations?.find(r => r.key === ld.selectedLoadoutKey) || ev?.bestPick;
+  const selKey = String(ld.selectedLoadoutKey || '').toLowerCase();
+  const chosenRec = ev?.recommendations?.find(r => r.key === selKey || String(r.ddKey || '').toLowerCase() === selKey) || ev?.bestPick;
 
-  // Allies: 5 roles in standard order, inserting TÚ row at ld.position
+  if (statusTextEl) {
+    if (inRealCs) {
+      statusTextEl.textContent = `Champ Select · ${cs.myPosition || ld.position} y ${cs.enemiesPickedCount || 0} picks rivales cargados del Cliente LoL`;
+    } else if (ev?.liveInGameAdvice) {
+      statusTextEl.textContent = `En Partida · ${ev.liveInGameAdvice.championName} (${ev.liveInGameAdvice.gameTimeFormatted})`;
+    } else {
+      statusTextEl.textContent = `Simulador de Draft · ${ld.position} ${ev?.context?.enemyLaner ? `vs ${ev.context.enemyLaner}` : '(Blind Pick)'}`;
+    }
+  }
+  if (turnPillEl) {
+    turnPillEl.classList.remove('is-wait', 'is-ban');
+    if (inRealCs) {
+      const ph = cs.myActionPhase || 'WAITING';
+      if (ph === 'BAN_TURN') {
+        turnPillEl.textContent = 'Tu turno de banear';
+        turnPillEl.classList.add('is-ban');
+      } else if (ph === 'PICK_TURN') {
+        turnPillEl.textContent = 'Tu turno de pickear';
+      } else if (ph === 'LOCKED') {
+        turnPillEl.textContent = 'Pick fijado';
+      } else {
+        turnPillEl.textContent = cs.timerPhase === 'FINALIZATION' ? 'Finalización' : 'Esperando turno';
+        turnPillEl.classList.add('is-wait');
+      }
+    } else {
+      turnPillEl.textContent = ld.isBlindPick ? 'Simulador Blind' : 'Simulador Counter';
+      turnPillEl.classList.add('is-wait');
+    }
+  }
+  if (timerClockEl) {
+    if (inRealCs && Number(cs.timeLeftSec || 0) > 0) {
+      const sec = Number(cs.timeLeftSec || 0);
+      timerClockEl.hidden = false;
+      timerClockEl.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+    } else {
+      timerClockEl.hidden = true;
+    }
+  }
+
+  // Left 5 Ally Bans (0..4) & Right 5 Enemy Bans (5..9)
+  const paddedBans = [...(ld.bans || []), ...Array(10).fill(null)].slice(0, 10);
+  const renderBanRow = (sliceStart, isEnemy) => paddedBans.slice(sliceStart, sliceStart + 5).map((bn, offset) => {
+    const idx = sliceStart + offset;
+    const sel = ld.activeTarget.group === 'bans' && ld.activeTarget.index === idx;
+    return `
+      <button type="button" class="tp-ban-cell ${bn ? 'is-filled' : ''} ${sel ? 'selected' : ''}" data-dgroup="bans" data-didx="${idx}" title="${bn ? `Ban: ${esc(bn.name)}` : `Añadir ban ${isEnemy ? 'rival' : 'aliado'}`}">
+        ${bn?.icon ? `<img src="${esc(bn.icon)}" alt="${esc(bn.name)}" />` : `✕`}
+      </button>
+    `;
+  }).join('');
+  const allyBanEl = document.getElementById('tpAllyBanSlots');
+  const enemyBanEl = document.getElementById('tpEnemyBanSlots');
+  if (allyBanEl) allyBanEl.innerHTML = renderBanRow(0, false);
+  if (enemyBanEl) enemyBanEl.innerHTML = renderBanRow(5, true);
+
+  // Left column: YOUR TEAM (5 roles with TÚ highlighted in lime)
+  const ROLE_TAG_SHORT = { TOP: 'TOP', JGL: 'JG', MID: 'MID', ADC: 'BOT', SUP: 'SUP' };
   const allRoles = ['TOP', 'JGL', 'MID', 'ADC', 'SUP'];
   document.getElementById('liveAllySlots').innerHTML = allRoles.map(role => {
     if (role === ld.position) {
       const selMe = ld.activeTarget.group === 'myPick';
-      const displayIcon = hasCurPick ? (curPick.icon || chosenRec?.portrait) : '';
+      const displayIcon = hasCurPick ? (curPick.icon || chosenRec?.portrait) : (chosenRec?.portrait || '');
       const statusTxt = curPick?.myPickCompleted
-        ? '✓ FIJADO'
+        ? 'Tú · Fijado'
         : hasCurPick
-          ? '👁 HOVER'
+          ? 'Tú · tu pick (Hover)'
           : curPick?.isMyTurnNow
-            ? '⚡ TU TURNO'
-            : 'SIN PICK';
-      const displayName = hasCurPick ? curPick.name : (chosenRec ? `Sugerido: ${chosenRec.name}` : 'Elegir mi pick');
+            ? 'Tu turno de pickear'
+            : 'Tú · Sin pick';
+      const displayName = hasCurPick ? curPick.name : (chosenRec ? `${chosenRec.name} (Sug.)` : 'Elegir mi pick');
       return `
-        <button class="slot-row is-me ${selMe ? 'selected' : ''}" data-dgroup="myPick" data-didx="0" title="Tu campeón actual en Champ Select (clic para simular tu hover/pick)">
-          ${displayIcon
-            ? `<img src="${esc(displayIcon)}" alt="${esc(displayName)}" />`
-            : `<div class="slot-placeholder">★</div>`}
-          <div class="slot-meta">
-            <span class="slot-role mono">TÚ · ${esc(role)} · ${statusTxt}</span>
-            <span class="slot-name">${esc(displayName)}</span>
+        <button type="button" class="tp-team-slot is-me ${selMe ? 'selected' : ''}" data-dgroup="myPick" data-didx="0" title="Tu campeón actual en Champ Select (clic para cambiar o simular)">
+          <span class="tp-slot-role-tag mono">${esc(ROLE_TAG_SHORT[role] || role)}</span>
+          ${displayIcon ? `<img src="${esc(displayIcon)}" alt="${esc(displayName)}" />` : `<span class="tp-slot-ph">★</span>`}
+          <div class="tp-slot-txt">
+            <div class="tp-slot-cname">${esc(displayName)}</div>
+            <div class="tp-slot-csub">${esc(statusTxt)}</div>
           </div>
         </button>
       `;
@@ -4525,31 +4710,18 @@ function renderLiveDraftBoard() {
     const al = realIdx !== -1 ? ld.allies[realIdx] : { role, name: '', icon: '' };
     const sel = ld.activeTarget.group === 'allies' && ld.activeTarget.index === realIdx;
     return `
-      <button class="slot-row ${al.name ? 'filled' : ''} ${sel ? 'selected' : ''}" data-dgroup="allies" data-didx="${realIdx}">
-        ${al.icon
-          ? `<img src="${esc(al.icon)}" alt="${esc(al.name)}" />`
-          : `<div class="slot-placeholder">+</div>`}
-        <div class="slot-meta">
-          <span class="slot-role mono">${esc(role)}</span>
-          <span class="slot-name ${al.name ? '' : 'empty'}">${esc(al.name || 'Elegir')}</span>
+      <button type="button" class="tp-team-slot ${sel ? 'selected' : ''}" data-dgroup="allies" data-didx="${realIdx}">
+        <span class="tp-slot-role-tag mono">${esc(ROLE_TAG_SHORT[role] || role)}</span>
+        ${al.icon ? `<img src="${esc(al.icon)}" alt="${esc(al.name)}" />` : `<span class="tp-slot-ph">+</span>`}
+        <div class="tp-slot-txt">
+          <div class="tp-slot-cname">${esc(al.name || 'Por elegir')}</div>
+          <div class="tp-slot-csub">${al.name ? 'Fijado' : 'Clic para asignar'}</div>
         </div>
       </button>
     `;
   }).join('');
 
-  // Bans: 6 compact squares
-  document.getElementById('liveBanSlots').innerHTML = ld.bans.map((bn, i) => {
-    const sel = ld.activeTarget.group === 'bans' && ld.activeTarget.index === i;
-    return `
-      <button class="ban-cell ${sel ? 'selected' : ''}" data-dgroup="bans" data-didx="${i}" title="${bn ? 'Ban: ' + esc(bn.name) : 'Añadir Ban'}">
-        ${bn?.icon
-          ? `<img src="${esc(bn.icon)}" alt="${esc(bn.name)}" />`
-          : `✕`}
-      </button>
-    `;
-  }).join('');
-
-  // Sync Auto-Role toggle button state
+  // Auto-Role toggle button state
   const autoRoleBtn = document.getElementById('toggleAutoRoleBtn');
   if (autoRoleBtn) {
     autoRoleBtn.textContent = ld.autoPredictRoles ? '🤖 Auto-Rol: ON' : '🤖 Auto-Rol: OFF';
@@ -4557,27 +4729,28 @@ function renderLiveDraftBoard() {
     autoRoleBtn.style.color = ld.autoPredictRoles ? 'var(--emerald)' : 'var(--text-muted)';
   }
 
-  // Enemies: 5 roles (dynamically placed by Bayesian Role Predictor, NOT pick order!)
+  // Right column: ENEMY TEAM (5 roles predicted + mirror lane highlighted in red)
+  const ROLE_PROB_LBL = { TOP: 'top probable', JGL: 'jungla probable', MID: 'mid probable', ADC: 'bot probable', SUP: 'support probable' };
   document.getElementById('liveEnemySlots').innerHTML = ld.enemies.map((en, i) => {
     const sel = ld.activeTarget.group === 'enemies' && ld.activeTarget.index === i;
     const isMyMirror = en.role === ld.position;
     const confPct = Number(en.roleConfidence || 0);
     const flexList = Array.isArray(en.flexRoles) ? en.flexRoles : [];
     const flexTip = flexList.length
-      ? `Probabilidades por rol: ${flexList.map(f => `${f.role} ${f.pct}%`).join(' · ')}`
+      ? `Probabilidades: ${flexList.map(f => `${f.role} ${f.pct}%`).join(' · ')}`
       : `Rol probable: ${en.role}`;
-    const runnerUp = flexList.find(f => f.role !== en.role);
-    const confPill = en.name && confPct > 0
-      ? `<span class="role-conf-pill ${en.isFlex ? 'is-flex' : ''}" title="${esc(flexTip)}">${en.isFlex && runnerUp ? `FLEX ${confPct}%·${runnerUp.role}` : `${confPct}%`}</span>`
-      : '';
+    const subTxt = !en.name
+      ? (isMyMirror ? 'Tu línea (sin revelar)' : 'Por revelar')
+      : isMyMirror
+        ? `Tu línea (${confPct || 95}%)`
+        : `${ROLE_PROB_LBL[en.role] || en.role}${en.isFlex && flexList[1] ? ` · o ${flexList[1].role}` : ''}`;
     return `
-      <button class="slot-row enemy-slot-row ${en.name ? 'filled' : ''} ${sel ? 'selected' : ''}" data-dgroup="enemies" data-didx="${i}" title="${esc(flexTip)}">
-        ${en.icon
-          ? `<img src="${esc(en.icon)}" alt="${esc(en.name)}" />`
-          : `<div class="slot-placeholder">?</div>`}
-        <div class="slot-meta">
-          <span class="slot-role mono" style="${isMyMirror ? 'color: var(--gold);' : ''}">${esc(en.role)}${isMyMirror ? ' · TU LÍNEA' : ''}${confPill}</span>
-          <span class="slot-name ${en.name ? '' : 'empty'}">${esc(en.name || 'Por revelar')}</span>
+      <button type="button" class="tp-team-slot is-enemy ${isMyMirror ? 'is-enemy-lane' : ''} ${sel ? 'selected' : ''}" data-dgroup="enemies" data-didx="${i}" title="${esc(flexTip)}">
+        <span class="tp-slot-role-tag mono">${esc(ROLE_TAG_SHORT[en.role] || en.role)}</span>
+        ${en.icon ? `<img src="${esc(en.icon)}" alt="${esc(en.name)}" />` : `<span class="tp-slot-ph">?</span>`}
+        <div class="tp-slot-txt">
+          <div class="tp-slot-cname">${esc(en.name || 'Por revelar')}</div>
+          <div class="tp-slot-csub">${esc(subTxt)}</div>
         </div>
       </button>
     `;
@@ -4587,7 +4760,21 @@ function renderLiveDraftBoard() {
     btn.addEventListener('click', () => {
       const idx = Number(btn.dataset.didx);
       if (idx < 0) return;
-      ld.activeTarget = { group: btn.dataset.dgroup, index: idx };
+      const grp = btn.dataset.dgroup;
+      const inRealInGame = Boolean(ld.lcuClient?.lcuConnected && ['GameStart', 'InProgress', 'Reconnect'].includes(ld.lcuClient?.phase || ''));
+      if (inRealInGame && document.getElementById('autoSyncLcuCheck')?.checked && (grp === 'allies' || grp === 'enemies')) {
+        const slotObj = grp === 'allies' ? ld.allies[idx] : ld.enemies[idx];
+        const slotKey = String(slotObj?.ddKey || slotObj?.name || '').replace(/[^A-Za-z0-9]/g, '').toLowerCase();
+        if (slotKey) {
+          ld.selectedLoadoutKey = slotKey;
+          ld.hideProvisionalBuilds = false;
+          ld.showProvisionalBuilds = true;
+          ld.toast = `👁 Viendo builds y runas de ${slotObj.name || slotObj.ddKey}.`;
+          pollLiveLolClient();
+          return;
+        }
+      }
+      ld.activeTarget = { group: grp, index: idx };
       renderLiveDraftBoard();
       openLivePickerForTarget();
     });
@@ -4667,9 +4854,10 @@ function renderLiveEvaluationOutput() {
   const ctx = ev.context;
   const curPick = ctx.myCurrentPick || state.liveDraft.myPick || {};
   const hasCurPick = Boolean(curPick.name || curPick.ddKey);
+  const cs = state.liveDraft.lcuClient?.champSelect || null;
   const inRealCs = Boolean(state.liveDraft.lcuClient?.lcuConnected && state.liveDraft.lcuClient?.phase === 'ChampSelect');
 
-  // Render Recommended Bans (Counters vs Intended Pick + General Meta/Comp Bans)
+  // 1. Recommended Bans Strip
   const banRecBox = document.getElementById('liveBanRecsContainer');
   if (banRecBox) {
     const br = ev.banRecommendations;
@@ -4681,7 +4869,7 @@ function renderLiveEvaluationOutput() {
           data-ban-rec-dd="${esc(item.ddKey)}"
           data-ban-rec-name="${esc(item.name)}"
           data-ban-rec-icon="${esc(item.icon || '')}"
-          title="${esc(item.reason)} — Clic para ${inRealCs ? 'banear en el Cliente de LoL' : 'simular ban'}">
+          title="${esc(item.reason)} — Clic para ${inRealCs ? 'banear en el Cliente LoL' : 'simular ban'}">
           ${item.icon ? `<img src="${esc(item.icon)}" alt="${esc(item.name)}" />` : ''}
           <div class="ban-rec-chip-meta">
             <div class="ban-rec-name">${esc(item.name)}</div>
@@ -4698,7 +4886,7 @@ function renderLiveEvaluationOutput() {
           </div>
         </div>
         <div>
-          <div class="ban-rec-group-title">🔥 Meta OP / Proteger Partida</div>
+          <div class="ban-rec-group-title">🔥 Bans Meta / Proteger Partida</div>
           <div class="ban-rec-grid">
             ${(br.generalMeta || []).slice(0, 4).map(it => renderChip(it, true)).join('') || '<span class="text-muted" style="font-size:0.68rem;">Sin amenazas abiertas</span>'}
           </div>
@@ -4721,135 +4909,74 @@ function renderLiveEvaluationOutput() {
     }
   }
 
-  const pickBannerEl = document.getElementById('liveCurrentPickBanner');
-  if (pickBannerEl) {
-    const bannerClass = curPick.myPickCompleted
-      ? 'is-locked'
-      : curPick.isMyTurnNow
-        ? 'is-turn'
-        : '';
-    const pickTitle = curPick.myPickCompleted
-      ? `✓ PICK FIJADO: ${curPick.name}`
-      : hasCurPick
-        ? `👁 PICKEANDO AHORA (HOVER): ${curPick.name}`
-        : curPick.isMyTurnNow
-          ? `⚡ ES TU TURNO PARA PICKEAR (${ctx.position})`
-          : `SIN PICK AÚN · MEJOR OPCIÓN: ${ev.bestPick.name}`;
-    const pickSub = hasCurPick
-      ? (curPick.poolKey
-          ? `Campeón de tu pool activo · ${curPick.isMyTurnNow ? 'Tu turno en curso' : curPick.myPickCompleted ? 'Bloqueado en Champ Select' : 'Preseleccionado (hover)'}`
-          : 'Campeón fuera del núcleo Yasuo/Yone/Akali — puedes comparar o cambiar tu hover en el slot TÚ')
-      : 'Elige o lockea un campeón abajo con 1 clic o desde el slot «TÚ» de la izquierda';
-    const pickImg = hasCurPick ? (curPick.icon || ev.bestPick.portrait) : ev.bestPick.portrait;
-    const bannerTargetId = hasCurPick ? curPick.championId : ev.bestPick.id;
-    const bannerTargetName = hasCurPick ? curPick.name : ev.bestPick.name;
-    const bannerTargetDd = hasCurPick ? curPick.ddKey : ev.bestPick.ddKey;
-    const bannerTargetIcon = hasCurPick ? (curPick.icon || ev.bestPick.portrait) : ev.bestPick.portrait;
+  const selKey = String(state.liveDraft.selectedLoadoutKey || '').toLowerCase();
+  const poolKey = String(curPick.poolKey || '').toLowerCase();
+  const chosenRec = (selKey ? ev.recommendations.find(r => r.key === selKey || String(r.ddKey || '').toLowerCase() === selKey) : null)
+    || (poolKey ? ev.recommendations.find(r => r.key === poolKey || String(r.ddKey || '').toLowerCase() === poolKey) : null)
+    || ev.bestPick;
 
-    pickBannerEl.innerHTML = `
-      <div class="current-pick-banner ${bannerClass}">
-        <div style="display: flex; align-items: center; gap: 9px; min-width: 0;">
-          <img src="${esc(pickImg)}" style="width: 36px; height: 36px; border-radius: 8px; border: 1.5px solid ${curPick.myPickCompleted ? 'var(--emerald)' : 'var(--cyan)'}; flex-shrink: 0;" alt="${esc(bannerTargetName)}" />
-          <div style="min-width: 0;">
-            <div style="font-size: 0.82rem; font-weight: 800; color: ${curPick.myPickCompleted ? 'var(--emerald)' : hasCurPick ? 'var(--cyan)' : 'var(--text-main)'};">${esc(pickTitle)}</div>
-            <div style="font-size: 0.7rem; color: var(--text-muted);">${esc(pickSub)}</div>
-          </div>
-        </div>
-        <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap;">
-          ${!curPick.myPickCompleted && bannerTargetId ? `
-            <button type="button" id="bannerLcuLockBtn" class="btn btn-emerald btn-xs" title="Pickear y bloquear directamente en League of Legends">🔒 Pick + Lock ${esc(bannerTargetName)}</button>
-          ` : ''}
-          ${ctx.teamsCompleted
-            ? `<span class="badge badge-emerald mono">✓ EQUIPOS COMPLETOS (5v5)</span>`
-            : `<span class="badge badge-gold mono">Draft ${ctx.alliesCount + 1}/5 vs ${ctx.enemiesCount}/5</span>`}
-        </div>
-      </div>
-    `;
-    document.getElementById('bannerLcuLockBtn')?.addEventListener('click', () => {
-      triggerLcuChampSelectAction({
-        actionType: 'pick',
-        championId: bannerTargetId,
-        name: bannerTargetName,
-        ddKey: bannerTargetDd,
-        icon: bannerTargetIcon,
-        lockIn: true
-      });
-    });
+  // Subtitle & Filter Tabs inside BEST PICKS FOR THIS GAME
+  const bestSubEl = document.getElementById('tpBestPicksSub');
+  if (bestSubEl) {
+    bestSubEl.textContent = ctx.enemyLaner
+      ? `· ${ctx.position.toLowerCase()} vs ${ctx.enemyLaner} (${ctx.enemyLanerConfidence >= 90 ? 'confirmado' : 'estimado'})`
+      : `· ${ctx.position.toLowerCase()} (Blind Pick)`;
   }
 
-  document.getElementById('liveContextPills').innerHTML = `
-    <span class="badge badge-cyan mono">${esc(ctx.position)}</span>
-    <span class="badge ${ctx.isBlindPick ? 'badge-gold' : 'badge-emerald'} mono">${ctx.isBlindPick ? 'Blind' : `vs ${esc(ctx.enemyLaner || 'Rival')}`}</span>
-    <span class="badge badge-cyan mono">Aliados ${esc(ctx.allyDamageSplit)}</span>
-    ${ctx.allyKnockups.length ? `<span class="badge badge-emerald mono">Knockups: ${esc(ctx.allyKnockups.join(', '))}</span>` : ''}
-    <span class="badge badge-crimson mono">Rival ${esc(ctx.enemyDamageSplit)}${ctx.highEnemyHeal ? ' · CORTACURAS' : ''}${ctx.highEnemyCC ? ' · ALTO CC' : ''}</span>
-  `;
+  document.querySelectorAll('#tpPickFilterGroup [data-pfilter]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.pfilter === (state.liveDraft.pickFilter || 'all'));
+  });
 
-  const chosenRec = ev.recommendations.find(r => r.key === state.liveDraft.selectedLoadoutKey)
-    || (curPick.poolKey ? ev.recommendations.find(r => r.key === curPick.poolKey) : null)
-    || ev.bestPick;
-  if (!state.liveDraft.expandedFactors) state.liveDraft.expandedFactors = {};
+  const filterMode = state.liveDraft.pickFilter || 'all';
+  let visiblePicks = [...ev.recommendations];
+  if (filterMode === 'mains') {
+    visiblePicks = ev.recommendations.filter(r => r.isUserMain || r.key === chosenRec.key);
+  } else if (filterMode === 'meta') {
+    visiblePicks = ev.recommendations.filter(r => !r.isUserMain || r.key === chosenRec.key);
+  }
+  visiblePicks = visiblePicks.slice(0, 7);
+  if (!visiblePicks.some(r => r.key === chosenRec.key)) {
+    visiblePicks.unshift(chosenRec);
+    visiblePicks = visiblePicks.slice(0, 7);
+  }
 
-  document.getElementById('liveScoreCards').innerHTML = ev.recommendations.map((r, rankIdx) => {
-    const pct = typeof r.scorePct === 'number' ? r.scorePct : Math.round(r.score * 10);
-    const barColor = !r.available ? '#64748b' : pct >= 82 ? '#34d399' : pct >= 70 ? '#38bdf8' : pct >= 60 ? '#fbbf24' : '#fb7185';
+  document.getElementById('liveScoreCards').innerHTML = visiblePicks.map(r => {
     const isSelected = r.key === chosenRec.key;
-    const showAll = isSelected || Boolean(state.liveDraft.expandedFactors[r.key]);
-    const sortedFactors = [...r.factors].sort((a, b) => Math.abs(b.deltaPct ?? Math.round(b.delta * 10)) - Math.abs(a.deltaPct ?? Math.round(a.delta * 10)));
-    const visibleFactors = showAll ? sortedFactors : sortedFactors.slice(0, 2);
-    const hiddenCount = Math.max(0, sortedFactors.length - visibleFactors.length);
-
+    const wr = r.matchupVerdict?.winRatePct ?? (50 + (r.score - 7.3) * 2).toFixed(1);
+    const wrColor = !r.available ? '#64748b' : Number(wr) >= 51.0 ? '#84cc16' : Number(wr) >= 49.0 ? '#fbbf24' : '#fb7185';
     return `
-      <div class="rec-row ${isSelected ? 'selected-loadout' : ''} ${!r.available ? 'unavailable' : ''}" data-selchamp="${r.key}">
-        <div class="rec-row-top">
-          <div class="rec-row-id">
-            <span class="rec-rank mono">#${rankIdx + 1}</span>
-            <img class="rec-portrait" src="${esc(r.portrait)}" alt="${esc(r.name)}" />
-            <div style="min-width: 0;">
-              <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap;">
-                <strong style="font-size: 0.94rem;">${esc(r.name)}</strong>
-                <span class="badge mono" style="background: rgba(255,255,255,0.05); color: ${barColor}; border: 1px solid ${barColor};">
-                  ${r.available ? esc(r.tierLabel) : `${pct}% · ${esc(r.unavailableReason)}`}
-                </span>
-                ${r.isMyCurrentPick ? `<span class="badge badge-cyan">${r.myPickStatus === 'LOCKED' ? '✓ FIJADO' : '👁 PICKEANDO'}</span>` : ''}
-                ${rankIdx === 0 && r.available ? `<span class="badge badge-emerald">★ ÓPTIMO</span>` : ''}
-              </div>
-              <div style="font-size: 0.7rem; color: var(--text-muted); margin-top: 2px;">
-                ${esc(r.summonerSpells.map(s => s.name).join(' + '))} · <span style="color: var(--cyan);">${esc(r.runes.keystoneName)}</span>
-              </div>
+      <div class="tp-pick-row ${isSelected ? 'selected-loadout' : ''} ${!r.available ? 'unavailable' : ''}" data-selchamp="${esc(r.ddKey || r.key)}">
+        <div class="tp-pick-left">
+          <img src="${esc(r.portrait)}" alt="${esc(r.name)}" />
+          <div style="min-width: 0;">
+            <div class="tp-pick-name-row">
+              <span class="tp-pick-name">${esc(r.name)}</span>
+              ${r.isUserMain ? `<span class="tp-tag-main mono">★ ${r.userPoolTier === 'POCKET' ? 'POCKET' : 'MAIN'}</span>` : `<span class="tp-tag-meta mono">⚡ CARRY META</span>`}
+              ${r.isMyCurrentPick ? `<span class="badge badge-cyan mono" style="font-size:0.56rem; padding:1px 5px;">${r.myPickStatus === 'LOCKED' ? 'FIJADO' : 'HOVER'}</span>` : ''}
+              ${!r.available ? `<span class="badge badge-crimson mono" style="font-size:0.56rem; padding:1px 5px;">${esc(r.unavailableReason)}</span>` : ''}
             </div>
-          </div>
-
-          <div style="text-align: right; flex-shrink: 0;">
-            <div class="rec-pct-val mono" style="color: ${barColor};">${pct}%</div>
+            <div class="tp-pick-reason">${esc(r.teamFitSummary || `${r.matchupVerdict?.gamesLabel || ''} · ${r.tierLabel}`)}</div>
           </div>
         </div>
-
-        <div class="pct-bar">
-          <div class="pct-fill" style="width: ${pct}%; background: ${barColor};"></div>
+        <div class="tp-pick-right">
+          ${r.available ? `
+            <div class="tp-pick-quick-btns">
+              <button type="button" class="btn btn-xs" data-lcu-pick="hover" data-cid="${r.id}" data-cname="${esc(r.name)}" data-cdd="${esc(r.ddKey)}" data-cicon="${esc(r.portrait)}" title="Hover en LoL">👁</button>
+              <button type="button" class="btn btn-emerald btn-xs" data-lcu-pick="lock" data-cid="${r.id}" data-cname="${esc(r.name)}" data-cdd="${esc(r.ddKey)}" data-cicon="${esc(r.portrait)}" title="Pick + Lock en LoL">🔒</button>
+            </div>
+          ` : ''}
+          <span class="tp-pick-wr mono" style="color: ${wrColor};">${wr}%</span>
         </div>
-
-        <div class="rec-factors">
-          ${visibleFactors.map(f => {
-            const dp = typeof f.deltaPct === 'number' ? f.deltaPct : Math.round(f.delta * 10);
-            return `
-              <span class="factor-chip ${dp >= 0 ? 'pos' : 'neg'}" title="${esc(f.text)}">
-                <strong class="mono">${dp >= 0 ? '+' : ''}${dp}%</strong> ${esc(f.text)}
-              </span>
-            `;
-          }).join('')}
-          ${hiddenCount > 0 ? `<span class="factor-more-link" data-expand-factors="${r.key}">+${hiddenCount} motivos</span>` : ''}
-        </div>
-
-        ${r.available ? `
-          <div class="rec-lcu-actions">
-            <button type="button" class="btn btn-xs" data-lcu-pick="hover" data-cid="${r.id}" data-cname="${esc(r.name)}" data-cdd="${esc(r.ddKey)}" data-cicon="${esc(r.portrait)}">👁 Marcar (Hover)</button>
-            <button type="button" class="btn btn-emerald btn-xs" data-lcu-pick="lock" data-cid="${r.id}" data-cname="${esc(r.name)}" data-cdd="${esc(r.ddKey)}" data-cicon="${esc(r.portrait)}">🔒 Pickear y Lockear en LoL</button>
-          </div>
-        ` : ''}
       </div>
     `;
   }).join('');
+
+  // Team Needs pills
+  const needsEl = document.getElementById('tpTeamNeedsRow');
+  if (needsEl) {
+    const needs = Array.isArray(ctx.teamNeeds) && ctx.teamNeeds.length ? ctx.teamNeeds : [{ label: 'Daño equilibrado' }];
+    needsEl.innerHTML = needs.map(n => `<span class="tp-need-pill">${esc(n.label)}</span>`).join('');
+  }
 
   document.querySelectorAll('[data-lcu-pick]').forEach(btn => {
     btn.addEventListener('click', e => {
@@ -4865,19 +4992,12 @@ function renderLiveEvaluationOutput() {
     });
   });
 
-  document.querySelectorAll('[data-expand-factors]').forEach(el => {
-    el.addEventListener('click', e => {
-      e.stopPropagation();
-      state.liveDraft.expandedFactors[el.dataset.expandFactors] = true;
-      renderLiveEvaluationOutput();
-    });
-  });
-
   document.querySelectorAll('[data-selchamp]').forEach(card => {
     card.addEventListener('click', () => {
-      state.liveDraft.selectedLoadoutKey = card.dataset.selchamp;
+      state.liveDraft.selectedLoadoutKey = String(card.dataset.selchamp || '').toLowerCase();
       state.liveDraft.toast = null;
-      if (!curPick.ddKey && !curPick.name) {
+      const inRealLive = Boolean(state.liveDraft.lcuClient?.lcuConnected && ['ChampSelect', 'GameStart', 'InProgress', 'Reconnect'].includes(state.liveDraft.lcuClient?.phase || ''));
+      if (!inRealLive && !curPick.ddKey && !curPick.name) {
         runLiveDraftEvaluation();
       } else {
         renderLiveDraftBoard();
@@ -4886,261 +5006,305 @@ function renderLiveEvaluationOutput() {
     });
   });
 
-  // Compact Real-Time 3-Build Loadout Card (Comp Optimal vs Early Lane Dominance vs Off-Meta Snowball 1v9)
-  // Gated until Draft is Complete (5 enemies revealed / FINALIZATION / In-Game), unless provisional toggle is enabled
+  // Loadout & Matchup Verdict Section (#liveLoadoutContainer)
   const c = chosenRec;
-  const cPct = typeof c.scorePct === 'number' ? c.scorePct : Math.round(c.score * 10);
+  const isSingleCarry = Boolean(c.singleCarryMode);
   const compB = c.compBuild || c;
   const laneB = c.laneBuild || c;
   const snowB = c.snowballBuild || c;
-  const buildMode = ['lane', 'snowball'].includes(state.liveDraft.buildMode) ? state.liveDraft.buildMode : 'comp';
-  const activeB = buildMode === 'lane' ? laneB : buildMode === 'snowball' ? snowB : compB;
-  const shortRoute = (activeB.selectedRouteName || c.selectedRouteName).replace(/★\s*/g, '').split('(')[0].trim();
-  const modeBadgeCls = buildMode === 'snowball' ? 'badge-crimson' : buildMode === 'lane' ? 'badge-gold' : 'badge-cyan';
-  const modeBadgeTxt = buildMode === 'snowball' ? '🔥 OFF-META 1v9' : buildMode === 'lane' ? '⚔️ DOMINAR LÍNEA' : '🏆 ÓPTIMA VS COMPO';
-  const borderCol = buildMode === 'snowball' ? 'var(--crimson)' : buildMode === 'lane' ? 'var(--gold)' : 'var(--emerald)';
+  const offB = c.offmetaBuild || null;
+  const allowedModes = offB ? ['lane', 'comp', 'snowball', 'offmeta'] : ['lane', 'comp', 'snowball'];
+  const buildMode = isSingleCarry ? 'comp' : (allowedModes.includes(state.liveDraft.buildMode) ? state.liveDraft.buildMode : 'comp');
+  const activeB = buildMode === 'lane'
+    ? laneB
+    : buildMode === 'snowball'
+      ? snowB
+      : (buildMode === 'offmeta' && offB)
+        ? offB
+        : compB;
   const draftDone = Boolean(ctx.draftCompleted || ev.liveInGameAdvice);
-  const showBuildsNow = draftDone || Boolean(state.liveDraft.showProvisionalBuilds);
+  const showBuildsNow = draftDone || hasCurPick || !state.liveDraft.hideProvisionalBuilds;
 
   if (!showBuildsNow) {
     const enemyCount = Number(ctx.enemiesCount || 0);
     const pctDone = Math.min(100, Math.round((enemyCount / 5) * 100));
-    const flexList = Array.isArray(ctx.flexAlerts) ? ctx.flexAlerts : [];
-    const previewB = c.compBuild || c;
-
     document.getElementById('liveLoadoutContainer').innerHTML = `
       <div class="draft-wait-card">
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <span class="badge badge-gold mono">⏳ DRAFT EN CURSO (${enemyCount}/5 RIVALES)</span>
-            <strong style="font-size: 0.86rem;">Esperando a que termine el draft para las Builds Finales</strong>
-          </div>
-          <span class="mono" style="font-size: 0.72rem; color: var(--gold); font-weight: 800;">${pctDone}%</span>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+          <span class="badge badge-gold mono">⏳ DRAFT EN CURSO (${enemyCount}/5 RIVALES)</span>
+          <button id="toggleProvisionalBuildsBtn" class="btn btn-gold">👁 Ver matchup y build ahora (${enemyCount}/5)</button>
         </div>
-
-        <div class="pct-bar" style="margin-top: 2px;">
-          <div class="pct-fill" style="width: ${pctDone}%; background: var(--gold);"></div>
-        </div>
-
-        <div style="display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
-          ${ctx.enemyLaner
-            ? `<span class="badge badge-cyan mono">🎯 Rival probable en ${esc(ctx.position)}: ${esc(ctx.enemyLaner)} (${ctx.enemyLanerConfidence}%)</span>`
-            : `<span class="badge badge-emerald mono">🔍 Tu rival en ${esc(ctx.position)} aún está por confirmar</span>`}
-          ${flexList.map(fl => `
-            <span class="badge badge-gold mono" title="${esc(fl.alternatives)}">⚡ Flex ${esc(fl.name)}: ${esc(fl.assignedRole)} ${fl.confidence}% (o ${esc(fl.alternatives)})</span>
-          `).join('')}
-        </div>
-
-        <div style="font-size: 0.72rem; color: var(--text-muted); line-height: 1.4;">
-          Cada rival elegido se coloca automáticamente en su <strong>rol más probable</strong> (sin usar el orden de pick). Cuando se completen los <strong>5 campeones rivales</strong> se generarán automáticamente las 3 Builds definitivas, Top 3 Backs, Situacionales y Super Build Min 40+.
-        </div>
-
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-top: 4px; border-top: 1px solid rgba(148, 163, 184, 0.16);">
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <img src="${esc(c.portrait)}" style="width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--cyan);" alt="${esc(c.name)}" />
-            <span style="font-size: 0.72rem;">Pick en vista: <strong>${esc(c.name)}</strong> (${cPct}%) · Runas guía: <span style="color: var(--cyan);">${esc(previewB.runes.keystoneName)}</span></span>
-          </div>
-          <button id="toggleProvisionalBuildsBtn" class="btn btn-gold">👁 Ver builds provisionales (${enemyCount}/5)</button>
-        </div>
+        <div class="pct-bar" style="margin-top:6px;"><div class="pct-fill" style="width:${pctDone}%; background:var(--gold);"></div></div>
       </div>
     `;
-
     document.getElementById('toggleProvisionalBuildsBtn')?.addEventListener('click', () => {
+      state.liveDraft.hideProvisionalBuilds = false;
       state.liveDraft.showProvisionalBuilds = true;
       renderLiveEvaluationOutput();
     });
     return;
   }
 
+  const enemyMirrorIdx = state.liveDraft.enemies.findIndex(e => e.role === ctx.position);
+  const enemyMirrorObj = enemyMirrorIdx !== -1 ? state.liveDraft.enemies[enemyMirrorIdx] : null;
+  const enemySplashUrl = enemyMirrorObj?.ddKey
+    ? `https://ddragon.leagueoflegends.com/cdn/img/champion/splash/${enemyMirrorObj.ddKey}_0.jpg`
+    : '';
+  const mySplashUrl = c.splash || `https://ddragon.leagueoflegends.com/cdn/img/champion/splash/${c.ddKey}_0.jpg`;
+  const ROLE_FULL_LABEL = { MID: 'Mid lane', TOP: 'Top lane', JGL: 'Jungla', ADC: 'Bot lane', SUP: 'Support' };
+  const verdict = c.matchupVerdict || { code: 'EVEN', headline: 'IGUALADO', subtitle: 'Skill matchup', bars: 3, color: 'gold', winRatePct: 51.0, gamesLabel: 'Parche 26.23', summaryLine: '' };
+
+  // Live LCU Sync Checks (Runes · Spells · Build)
+  const recPerks = (activeB.runes?.selectedPerkIds || []).slice(0, 9).map(Number);
+  const lcuPerks = (cs?.lcuRunePage?.selectedPerkIds || []).slice(0, 9).map(Number);
+  const runesSynced = Boolean(cs && recPerks.length >= 6 && lcuPerks.length >= 6 && recPerks.every((id, idx) => id === lcuPerks[idx]));
+  const recSpells = (activeB.summonerSpells || []).map(s => Number(s.id)).sort((a, b) => a - b);
+  const lcuSpells = cs ? [Number(cs.mySpell1Id || 0), Number(cs.mySpell2Id || 0)].sort((a, b) => a - b) : [];
+  const spellsSynced = Boolean(cs && recSpells.length === 2 && lcuSpells[0] === recSpells[0] && lcuSpells[1] === recSpells[1]);
+  const buildSynced = Boolean(cs?.lcuSyncedItemSets?.some(s =>
+    (c.id > 0 && s.associatedChampions.includes(Number(c.id))) ||
+    s.uid.includes(String(c.ddKey || '').toLowerCase()) ||
+    s.title.toLowerCase().includes(String(c.ddKey || '').toLowerCase())
+  ));
+
+  const perkList = (activeB.runes?.selectedPerkIds || []).slice(0, 9);
+  const primaryPerks = perkList.slice(0, 4).map(resolvePerkVisual);
+  const secPerks = perkList.slice(4, 6).map(resolvePerkVisual);
+  const shardPerks = perkList.slice(6, 9).map(resolvePerkVisual);
+  const skillChars = String(activeB.skillMax || c.skillMax || 'Q > E > W').split('>').map(s => s.trim()).filter(Boolean);
+
   document.getElementById('liveLoadoutContainer').innerHTML = `
-    <div class="loadout-card">
-      ${!draftDone ? `
-        <div class="provisional-strip">
-          <span>⚠ <strong>Vista provisional (${ctx.enemiesCount}/5 rivales):</strong> las builds se actualizarán automáticamente al completarse los 5 picks del draft.</span>
-          <button id="hideProvisionalBuildsBtn" class="btn btn-xs">⏳ Esperar a 5/5</button>
+    <!-- 3. YOU vs ENEMY LANER BANNER -->
+    <div class="tp-matchup-hero">
+      <div class="tp-hero-side" id="tpChangeMyChampBtn" title="Clic para evaluar o elegir cualquiera de los 173 campeones">
+        <div class="tp-hero-splash" style="background-image: url('${esc(mySplashUrl)}');"></div>
+        <img class="tp-hero-portrait" src="${esc(c.portrait)}" alt="${esc(c.name)}" />
+        <div class="tp-hero-info">
+          <div class="tp-hero-kicker mono">TÚ · ${c.isUserMain ? 'TU MAIN' : 'CARRY META'}</div>
+          <div class="tp-hero-name">${esc(c.name)}</div>
+          <div class="tp-hero-hint">${esc(ROLE_FULL_LABEL[ctx.position] || ctx.position)} · clic para cambiar campeón</div>
+        </div>
+      </div>
+
+      <div class="tp-vs-badge mono">VS</div>
+
+      <div class="tp-hero-side is-enemy" id="tpChangeEnemyChampBtn" title="Clic para cambiar el oponente de tu línea">
+        ${enemySplashUrl ? `<div class="tp-hero-splash" style="background-image: url('${esc(enemySplashUrl)}');"></div>` : ''}
+        ${enemyMirrorObj?.icon ? `<img class="tp-hero-portrait" src="${esc(enemyMirrorObj.icon)}" alt="${esc(enemyMirrorObj.name)}" />` : `<span class="tp-slot-ph" style="width:48px;height:48px;z-index:1;">?</span>`}
+        <div class="tp-hero-info">
+          <div class="tp-hero-kicker mono">RIVAL DE ${esc((ROLE_FULL_LABEL[ctx.position] || ctx.position).toUpperCase())}</div>
+          <div class="tp-hero-name">${esc(enemyMirrorObj?.name || 'Blind Pick')}</div>
+          <div class="tp-hero-hint">${enemyMirrorObj?.name ? `<span class="badge badge-gold mono" style="font-size:0.56rem;padding:1px 5px;">${ctx.enemyLanerConfidence >= 90 ? 'CONFIRMADO' : 'ESTIMADO'}</span> de sus picks · clic para cambiar` : 'Sin rival asignado · clic para elegir'}</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ENEMY TEAM HORIZONTAL STRIP -->
+    <div class="tp-enemy-strip">
+      <span class="tp-col-label" style="margin:0;">EQUIPO RIVAL</span>
+      <div class="tp-enemy-strip-icons">
+        ${state.liveDraft.enemies.map((en, idx) => `
+          <button type="button" class="tp-strip-en-btn ${en.role === ctx.position ? 'is-active' : ''}" data-strip-enemy-idx="${idx}" title="${en.name ? `${en.name} (${en.role}) · Clic para editar` : `Asignar ${en.role}`}">
+            ${en.icon ? `<img src="${esc(en.icon)}" alt="${esc(en.name)}" />` : `<span class="tp-strip-en-ph">?</span>`}
+            <span class="mono">${esc(en.role === 'ADC' ? 'BOT' : en.role === 'JGL' ? 'JG' : en.role)}</span>
+          </button>
+        `).join('')}
+      </div>
+      <span style="font-size:0.71rem; color:var(--text-muted); margin-left:auto;">Tu rival de línea define la 3.ª build (Contra Matchup) de LoLalytics</span>
+    </div>
+
+    <!-- 4. MATCHUP VERDICT BANNER -->
+    <div class="tp-verdict-card tone-${esc(verdict.color || 'gold')}">
+      ${enemySplashUrl ? `<div class="tp-verdict-splash" style="background-image: url('${esc(enemySplashUrl)}');"></div>` : ''}
+      <div class="tp-verdict-left">
+        <div class="tp-verdict-title mono">${esc(verdict.headline)}</div>
+        <div style="font-size:0.74rem; color:var(--text-muted); margin-top:2px;">${esc(verdict.subtitle)}</div>
+        <div class="tp-verdict-bars">
+          ${[1, 2, 3, 4].map(n => `<span class="tp-vbar ${n <= Number(verdict.bars || 2) ? 'on' : ''}"></span>`).join('')}
+        </div>
+        <div class="tp-verdict-summary">${esc(verdict.summaryLine)}</div>
+      </div>
+      <div class="tp-verdict-right">
+        <div class="tp-verdict-wr mono">${verdict.winRatePct}%</div>
+        <div class="tp-verdict-wr-sub">${esc(c.name)} ${enemyMirrorObj?.name ? `vs ${esc(enemyMirrorObj.name)}` : ctx.position}</div>
+        <div class="tp-verdict-wr-sub mono">${esc(verdict.gamesLabel)}</div>
+      </div>
+    </div>
+
+    <!-- 5. YOUR SETUP CARD -->
+    <div class="tp-setup-card">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
+        <div class="tp-col-label" style="margin:0;">TU CONFIGURACIÓN (YOUR SETUP)</div>
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+          ${c.lolalyticsMeta ? `<span class="badge badge-emerald mono" style="font-size:0.62rem;">📊 LoLalytics 1Trick (${Number(c.lolalyticsMeta.oneTrickGames || 0).toLocaleString('es-MX')}p · ${c.lolalyticsMeta.oneTrickWr}% WR)${snowB.hasMatchupData ? ` · Matchup ${snowB.matchupTierUsed === 'diamond_plus' ? 'D+' : '1Trick'}` : ''}</span>` : ''}
+          ${activeB.bootReason ? `<span class="badge badge-cyan mono" style="font-size:0.64rem;">🥾 ${esc(activeB.bootReason)}</span>` : ''}
+        </div>
+      </div>
+
+      ${isSingleCarry ? `
+        <div class="tp-setup-modes is-single">
+          <div class="tp-mode-card active">
+            <span class="tp-suggested-pill mono">SUGERIDA · 1v9</span>
+            <strong>Build Única Óptima — Ganar Línea + Carrilear</strong>
+            <span>${esc(activeB.routeReason)}</span>
+          </div>
         </div>
       ` : `
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; flex-wrap: wrap;">
-          <span class="badge badge-emerald mono">✅ DRAFT COMPLETO (5v5) · BUILDS FINALES LISTAS</span>
-          ${ctx.enemyLaner ? `<span class="badge badge-cyan mono">Matchup ${esc(ctx.position)}: vs ${esc(ctx.enemyLaner)} (${ctx.enemyLanerConfidence}%)</span>` : ''}
+        <div class="tp-setup-modes ${offB ? 'has-4' : ''}">
+          <button type="button" class="tp-mode-card ${buildMode === 'lane' ? 'active' : ''}" data-buildmode="lane">
+            <strong>1. ${esc(laneB.label || 'Mayor Winrate')}${laneB.lolalyticsStats ? ` · ${esc(laneB.lolalyticsStats)}` : ''}</strong>
+            <span>${esc(laneB.routeReason)}</span>
+          </button>
+          <button type="button" class="tp-mode-card ${buildMode === 'comp' ? 'active' : ''}" data-buildmode="comp">
+            ${!snowB.hasMatchupData ? '<span class="tp-suggested-pill mono">SUGERIDA</span>' : ''}
+            <strong>2. ${esc(compB.label || 'Más Común')}${compB.lolalyticsStats ? ` · ${esc(compB.lolalyticsStats)}` : ''}</strong>
+            <span>${esc(compB.routeReason)}</span>
+          </button>
+          <button type="button" class="tp-mode-card ${buildMode === 'snowball' ? 'active' : ''}" data-buildmode="snowball">
+            ${snowB.hasMatchupData ? '<span class="tp-suggested-pill mono">SUGERIDA</span>' : ''}
+            <strong>3. ${esc(snowB.label || 'Contra Matchup')}${snowB.lolalyticsStats ? ` · ${esc(snowB.lolalyticsStats)}` : ''}</strong>
+            <span>${esc(snowB.routeReason)}</span>
+          </button>
+          ${offB ? `
+            <button type="button" class="tp-mode-card ${buildMode === 'offmeta' ? 'active' : ''}" data-buildmode="offmeta">
+              <strong>4. ${esc(offB.label || 'Custom Carry')}${offB.lolalyticsStats ? ` · ${esc(offB.lolalyticsStats)}` : ''}</strong>
+              <span>${esc(offB.routeReason)}</span>
+            </button>
+          ` : ''}
         </div>
       `}
-      <div class="loadout-head">
-        <div style="display: flex; align-items: center; gap: 8px; min-width: 0;">
-          <img src="${esc(c.portrait)}" style="width: 40px; height: 40px; border-radius: 9px; border: 1.5px solid ${borderCol}; flex-shrink: 0;" alt="${esc(c.name)}" />
-          <div style="min-width: 0;">
-            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-              <strong style="font-size: 0.94rem;">${esc(c.name)}</strong>
-              <span class="badge badge-emerald mono">${cPct}%</span>
-              <span class="badge ${modeBadgeCls}">${modeBadgeTxt}</span>
-              <span class="badge badge-gold">${esc(shortRoute)}</span>
-            </div>
-            <div style="font-size: 0.71rem; color: var(--text-muted); margin-top: 2px;">${esc(activeB.routeReason)}</div>
+
+      <!-- HORIZONTAL RUNES | SPELLS | START | CORE | SKILLS -->
+      <div class="tp-setup-strip">
+        <div class="tp-strip-block" title="${esc(activeB.runes?.summary || '')}">
+          <div class="tp-col-label" style="margin:0;">RUNAS</div>
+          <div class="tp-runes-line">
+            ${primaryPerks.map((p, idx) => idx === 0
+              ? `<img class="tp-rune-keystone" src="${esc(p.icon)}" data-fallback="${esc(activeB.runes?.primaryStyleIcon || '')}" onerror="if(!this.dataset.fb&&this.dataset.fallback){this.dataset.fb='1';this.src=this.dataset.fallback;}" title="${esc(p.name)}" alt="${esc(p.name)}" />`
+              : `<img class="tp-rune-ico" src="${esc(p.icon)}" title="${esc(p.name)}" alt="${esc(p.name)}" />`).join('')}
+            ${activeB.runes?.subStyleIcon ? `<img class="tp-rune-tree-ico" src="${esc(activeB.runes.subStyleIcon)}" alt="" />` : ''}
+            ${secPerks.map(p => `<img class="tp-rune-ico" src="${esc(p.icon)}" title="${esc(p.name)}" alt="${esc(p.name)}" />`).join('')}
+            ${shardPerks.map(p => `<img class="tp-shard-ico" src="${esc(p.icon)}" title="${esc(p.name)}" alt="${esc(p.name)}" />`).join('')}
           </div>
         </div>
-      </div>
 
-      <div class="dual-build-grid">
-        <button type="button" class="dual-build-card ${buildMode === 'comp' ? 'active-comp' : ''}" data-buildmode="comp">
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
-            <strong style="font-size: 0.74rem; color: var(--emerald);">🏆 1. VS COMPO</strong>
-            ${ctx.teamsCompleted ? `<span class="badge badge-emerald mono">FINAL</span>` : ''}
-          </div>
-          <div class="dual-build-mini-items">
-            <img src="${esc(compB.starterItem.icon)}" title="Inicio: ${esc(compB.starterItem.name)} (${compB.starterItem.gold}G)" alt="${esc(compB.starterItem.name)}" />
-            <span style="color: var(--text-dim); font-size: 0.7rem;">→</span>
-            ${compB.buildItems.map(it => `<img src="${esc(it.icon)}" title="${esc(it.name)}" alt="${esc(it.name)}" />`).join('')}
-          </div>
-          <div style="font-size: 0.67rem; color: var(--text-muted); line-height: 1.3;">${esc(compB.routeReason)}</div>
-        </button>
+        <div class="tp-strip-divider"></div>
 
-        <button type="button" class="dual-build-card ${buildMode === 'lane' ? 'active-lane' : ''}" data-buildmode="lane">
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
-            <strong style="font-size: 0.74rem; color: var(--gold);">⚔️ 2. LÍNEA ${ctx.enemyLaner ? `(${esc(ctx.enemyLaner)})` : '(EARLY)'}</strong>
-            <span class="badge badge-gold mono">${esc(laneB.summonerSpells.find(s => s.id !== 4)?.name || laneB.summonerSpells[0].name)}</span>
+        <div class="tp-strip-block">
+          <div class="tp-col-label" style="margin:0;">HECHIZOS</div>
+          <div class="tp-items-line">
+            ${activeB.summonerSpells.map((sp, i) => `<img src="${esc(sp.icon)}" title="${i === 0 ? 'D' : 'F'}: ${esc(sp.name)} — ${esc(activeB.spellReason)}" alt="${esc(sp.name)}" />`).join('')}
           </div>
-          <div class="dual-build-mini-items">
-            <img src="${esc(laneB.starterItem.icon)}" title="Inicio: ${esc(laneB.starterItem.name)} (${laneB.starterItem.gold}G)" alt="${esc(laneB.starterItem.name)}" />
-            <span style="color: var(--text-dim); font-size: 0.7rem;">→</span>
-            ${laneB.buildItems.map(it => `<img src="${esc(it.icon)}" title="${esc(it.name)}" alt="${esc(it.name)}" />`).join('')}
-          </div>
-          <div style="font-size: 0.67rem; color: var(--text-muted); line-height: 1.3;">${esc(laneB.routeReason)}</div>
-        </button>
+        </div>
 
-        <button type="button" class="dual-build-card ${buildMode === 'snowball' ? 'active-snowball' : ''}" data-buildmode="snowball">
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
-            <strong style="font-size: 0.74rem; color: var(--crimson);">🔥 3. OFF-META 1v9</strong>
-            <span class="badge badge-crimson mono">${esc(snowB.runes.keystoneName)}</span>
-          </div>
-          <div class="dual-build-mini-items">
-            <img src="${esc(snowB.starterItem.icon)}" title="Inicio: ${esc(snowB.starterItem.name)} (${snowB.starterItem.gold}G)" alt="${esc(snowB.starterItem.name)}" />
-            <span style="color: var(--text-dim); font-size: 0.7rem;">→</span>
-            ${snowB.buildItems.map(it => `<img src="${esc(it.icon)}" title="${esc(it.name)}" alt="${esc(it.name)}" />`).join('')}
-          </div>
-          <div style="font-size: 0.67rem; color: var(--text-muted); line-height: 1.3;">${esc(snowB.routeReason)}</div>
-        </button>
-      </div>
+        <div class="tp-strip-divider"></div>
 
-      <div class="loadout-subgrid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
-        <div class="loadout-mini-box">
-          <div class="kpi-label">SUMMONERS (D + F)</div>
-          <div class="icon-row">
-            ${activeB.summonerSpells.map((sp, idx) => `
-              <img class="ico-30" src="${esc(sp.icon)}" title="${idx === 0 ? 'D' : 'F'}: ${esc(sp.name)} — ${esc(activeB.spellReason)}" alt="${esc(sp.name)}" />
+        <div class="tp-strip-block">
+          <div class="tp-col-label" style="margin:0;">INICIO</div>
+          <div class="tp-items-line">
+            ${(activeB.starterItems?.length ? activeB.starterItems : [activeB.starterItem, { id: '2003', name: 'Poción de Vida', gold: 50, icon: 'https://ddragon.leagueoflegends.com/cdn/16.23.1/img/item/2003.png' }]).filter(Boolean).map(st => `<img src="${esc(st.icon)}" title="${esc(st.name)}${st.gold ? ` (${st.gold}G)` : ''}" alt="${esc(st.name)}" />`).join('')}
+          </div>
+        </div>
+
+        <div class="tp-strip-divider"></div>
+
+        <div class="tp-strip-block">
+          <div class="tp-col-label" style="margin:0;">BUILD CORE (1→6 · ${esc(activeB.totalGold)})</div>
+          <div class="tp-items-line">
+            ${activeB.buildItems.map((it, idx) => `
+              ${idx > 0 ? `<span class="tp-arrow-sep">›</span>` : ''}
+              <img src="${esc(it.icon)}" title="${idx + 1}.º ${esc(it.name)} (${it.gold}G) · ${esc(it.note)}" alt="${esc(it.name)}" />
             `).join('')}
-            <span style="font-size: 0.74rem; font-weight: 700;">D: ${esc(activeB.summonerSpells[0].name)} · F: ${esc(activeB.summonerSpells[1].name)}</span>
           </div>
         </div>
 
-        <div class="loadout-mini-box" title="${esc(activeB.runes.summary)}">
-          <div class="kpi-label">RUNAS (${esc(activeB.runes.keystoneName)})</div>
-          <div class="icon-row">
-            ${activeB.runes.keystoneIcon ? `<img class="ico-30" src="${esc(activeB.runes.keystoneIcon)}" alt="${esc(activeB.runes.keystoneName)}" />` : ''}
-            ${activeB.runes.subStyleIcon ? `<img class="ico-18" src="${esc(activeB.runes.subStyleIcon)}" alt="Secundarias" />` : ''}
-            <span style="font-size: 0.71rem; font-weight: 700; color: var(--cyan);">${esc(activeB.runes.shortSubLabel || (activeB.runes.keystoneName + ' + Valor'))}</span>
-          </div>
-        </div>
-      </div>
+        <div class="tp-strip-divider"></div>
 
-      ${(() => {
-        const backs = Array.isArray(activeB.bestBacks) && activeB.bestBacks.length ? activeB.bestBacks : [activeB.firstBackCart];
-        return `
-          <div class="loadout-section-panel">
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;">
-              <span class="kpi-label">INICIO (${esc(activeB.starterItem.name)} ${activeB.starterItem.gold}G) → TOP ${backs.length} MEJORES BACKS DE ESTA BUILD</span>
-              <div class="icon-row">
-                <img class="ico-18" src="${esc(activeB.starterItem.icon)}" title="Inicio: ${esc(activeB.starterItem.name)}" alt="${esc(activeB.starterItem.name)}" />
-                <span style="font-size: 0.67rem; color: var(--text-muted);">${esc(activeB.starterItem.name)}</span>
-              </div>
-            </div>
-            <div class="backs-3-grid">
-              ${backs.map((bk, bIdx) => `
-                <div class="back-tier-card ${bIdx === 0 ? 'rank-1' : ''}" title="${esc(bk.desc || bk.name)}">
-                  <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
-                    <span class="badge ${bIdx === 0 ? 'badge-emerald' : 'badge-cyan'} mono">#${bIdx + 1} · ${bk.gold}G</span>
-                    ${bk.scoreLane ? `<span class="mono" style="font-size: 0.64rem; color: var(--text-dim);">${bk.scoreLane}%</span>` : ''}
-                  </div>
-                  <div class="icon-row">
-                    ${(bk.resolvedItems || []).map(it => `<img class="ico-30" src="${esc(it.icon)}" title="${esc(it.name)} (${it.gold}G)" alt="${esc(it.name)}" />`).join('')}
-                  </div>
-                  <div style="font-size: 0.67rem; font-weight: 700; color: var(--text-main); line-height: 1.2;">${esc(bk.name.replace(/★\s*/g, ''))}</div>
-                </div>
-              `).join('')}
-            </div>
+        <div class="tp-strip-block">
+          <div class="tp-col-label" style="margin:0;">HABILIDADES</div>
+          <div class="tp-skills-line">
+            ${skillChars.map((sk, idx) => `${idx > 0 ? `<span class="tp-arrow-sep">›</span>` : ''}<span class="tp-skill-box mono">${esc(sk)}</span>`).join('')}
           </div>
-        `;
-      })()}
-
-      <div class="loadout-section-panel">
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; margin-bottom: 5px;">
-          <span class="kpi-label">BUILD CORE EN ORDEN (1→6)</span>
-          <span class="mono" style="font-size: 0.69rem; color: var(--emerald);">Total ${esc(activeB.totalGold)} · ${esc(activeB.routeMetrics.dmg)} · ${esc(activeB.routeMetrics.ehp40)}</span>
-        </div>
-        <div class="item-ico-row" style="margin: 2px 0;">
-          ${activeB.buildItems.map(it => `
-            <div class="item-ico" title="${it.slot}.º ${esc(it.name)} · ${it.gold}G · ${esc(it.note)}">
-              <span class="item-ico-ord">${it.slot}</span>
-              <img src="${esc(it.icon)}" alt="${esc(it.name)}" />
-            </div>
-          `).join('')}
         </div>
       </div>
 
       ${Array.isArray(activeB.situationalPivots) && activeB.situationalPivots.length ? `
-        <div class="loadout-section-panel">
-          <div class="kpi-label">SITUACIONALES ORGANIZADOS (${esc(modeBadgeTxt)})</div>
-          <div class="sit-organized-grid">
-            ${activeB.situationalPivots.map(pv => `
-              <div class="sit-pivot-card ${pv.applied ? 'is-applied' : ''}">
-                <img src="${esc(pv.icon)}" alt="${esc(pv.name)}" />
-                <div style="min-width: 0;">
-                  <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">
-                    <strong style="font-size: 0.71rem; color: var(--text-main);">${esc(pv.name)}</strong>
-                    ${pv.tag ? `<span class="badge ${pv.applied ? 'badge-emerald' : 'badge-gold'} mono" style="font-size: 0.58rem; padding: 1px 4px;">${esc(pv.tag)}${pv.applied ? ' ✓' : ''}</span>` : ''}
-                  </div>
-                  <div style="font-size: 0.65rem; color: var(--text-muted); line-height: 1.25; margin-top: 2px;">${esc(pv.reason)}</div>
+        <div class="sit-organized-grid" style="margin-bottom: 10px;">
+          ${activeB.situationalPivots.map(pv => `
+            <div class="sit-pivot-card ${pv.applied ? 'is-applied' : ''}">
+              <img src="${esc(pv.icon)}" alt="${esc(pv.name)}" />
+              <div style="min-width:0;">
+                <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap;">
+                  <strong style="font-size:0.71rem;">${esc(pv.name)}</strong>
+                  ${pv.tag ? `<span class="badge ${pv.applied ? 'badge-emerald' : 'badge-gold'} mono" style="font-size:0.57rem;padding:1px 4px;">${esc(pv.tag)}${pv.applied ? ' ✓' : ''}</span>` : ''}
                 </div>
+                <div style="font-size:0.65rem; color:var(--text-muted); margin-top:2px;">${esc(pv.reason)}</div>
               </div>
-            `).join('')}
-          </div>
+            </div>
+          `).join('')}
         </div>
       ` : ''}
 
       ${activeB.superBuild ? `
-        <div class="superbuild-box">
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;">
-            <span class="badge badge-gold mono">SUPER BUILD MIN 40+ (SIN BOTAS · ${esc(modeBadgeTxt)})</span>
-            <span class="mono" style="font-size: 0.66rem; color: var(--gold);">${esc(activeB.superBuild.metrics)}</span>
+        <div class="superbuild-box" style="margin-bottom: 8px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
+            <span class="badge badge-gold mono">SUPER BUILD MIN 40+ · ${esc(activeB.superBuild.title.replace(/★\s*/g, ''))}</span>
+            <span class="mono" style="font-size:0.65rem; color:var(--gold);">${esc(activeB.superBuild.metrics || '')}</span>
           </div>
-          <div style="font-size: 0.72rem; font-weight: 800; color: var(--text-main);">${esc(activeB.superBuild.title)}</div>
-          <div class="item-ico-row" style="margin: 2px 0;">
+          <div class="tp-items-line" style="margin-top:4px;">
             ${(activeB.superBuild.resolvedItems || []).map((it, sIdx) => `
-              <div class="item-ico" title="${sIdx + 1}.º ${esc(it.name)} (${it.gold}G)">
-                <span class="item-ico-ord">${sIdx + 1}</span>
-                <img src="${esc(it.icon)}" alt="${esc(it.name)}" />
-              </div>
+              ${sIdx > 0 ? `<span class="tp-arrow-sep">›</span>` : ''}
+              <img src="${esc(it.icon)}" title="${sIdx + 1}.º ${esc(it.name)} (${it.gold}G)" alt="${esc(it.name)}" />
             `).join('')}
           </div>
-          <div style="font-size: 0.66rem; color: var(--text-muted); line-height: 1.28;">${esc(activeB.superBuild.desc)}</div>
         </div>
       ` : ''}
 
-      <div class="loadout-actions">
-        <button id="importAllClientBtn" class="btn btn-primary" title="Importa SOLO esta build seleccionada (con sus 3 backs, situacionales y Super Build) + Runas + Summoners">⬇ Importar SOLO ${esc(modeBadgeTxt)} + Runas + F/D</button>
-        <button id="importBuildClientBtn" class="btn" title="Importar SOLO el Set de objetos de esta build al Cliente LoL">📥 Solo Set (${esc(modeBadgeTxt)})</button>
-        <button id="importRunesClientBtn" class="btn" title="Importar solo Runas al Cliente LoL">⚡ Runas</button>
-        <button id="applySpellsClientBtn" class="btn" title="Equipar Summoners en Champ Select">🔥 Summoners</button>
-        <button id="copyItemSetJsonBtn" class="btn" title="Copiar JSON de esta build">📋 JSON</button>
-        <button id="askGeminiLiveDraftBtn" class="btn" title="Abrir Plan Oleadas 1-4 con Coach IA">🧠 Plan IA</button>
+      <!-- BOTTOM CTA BAR + LIVE LCU SYNC STATUS -->
+      <div class="tp-cta-bar">
+        <div class="tp-cta-btns">
+          <button id="importAllClientBtn" type="button" class="btn btn-tp-send">⚡ Enviar todo al LoL</button>
+          <button id="importRunesClientBtn" type="button" class="btn btn-xs">Solo Runas</button>
+          <button id="applySpellsClientBtn" type="button" class="btn btn-xs">Solo Hechizos</button>
+          <button id="importBuildClientBtn" type="button" class="btn btn-xs">Solo Build</button>
+          <button id="copyItemSetJsonBtn" type="button" class="btn btn-xs">📋 JSON</button>
+          <button id="askGeminiLiveDraftBtn" type="button" class="btn btn-xs">🧠 Plan IA</button>
+        </div>
+        <div class="tp-lcu-sync-pills">
+          <span>En LoL:</span>
+          <span class="tp-sync-chip ${cs ? (runesSynced ? 'is-ok' : 'is-diff') : ''}">Runas ${cs ? (runesSynced ? '✓' : '≠') : '-'}</span>
+          <span class="tp-sync-chip ${cs ? (spellsSynced ? 'is-ok' : 'is-diff') : ''}">Hechizos ${cs ? (spellsSynced ? '✓' : '≠') : '-'}</span>
+          <span class="tp-sync-chip ${cs ? (buildSynced ? 'is-ok' : '') : ''}">Build ${cs ? (buildSynced ? '✓' : '-') : '-'}</span>
+        </div>
       </div>
 
       ${state.liveDraft.toast ? `<div class="toast-banner">${esc(state.liveDraft.toast)}</div>` : ''}
     </div>
+
+    <!-- 6. HOW TO PLAY VS ENEMY -->
+    <div class="tp-howto-card">
+      <div class="tp-col-label" style="margin:0;">CÓMO JUGAR ${enemyMirrorObj?.name ? `VS ${esc(enemyMirrorObj.name.toUpperCase())}` : `EN ${esc(ctx.position)}`}</div>
+      <ul class="tp-howto-list">
+        ${(c.howToPlayTips || []).map(tip => `<li>${esc(tip)}</li>`).join('')}
+      </ul>
+    </div>
   `;
 
-  document.getElementById('hideProvisionalBuildsBtn')?.addEventListener('click', () => {
-    state.liveDraft.showProvisionalBuilds = false;
-    renderLiveEvaluationOutput();
+  // Wire Hero Side Pickers & Enemy Strip
+  document.getElementById('tpChangeMyChampBtn')?.addEventListener('click', () => {
+    state.liveDraft.activeTarget = { group: inRealCs ? 'myPick' : 'evalChamp', index: 0 };
+    openLivePickerForTarget();
+  });
+  document.getElementById('tpChangeEnemyChampBtn')?.addEventListener('click', () => {
+    const idx = state.liveDraft.enemies.findIndex(e => e.role === ctx.position);
+    state.liveDraft.activeTarget = { group: 'enemies', index: idx !== -1 ? idx : 2 };
+    openLivePickerForTarget();
+  });
+  document.querySelectorAll('[data-strip-enemy-idx]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.liveDraft.activeTarget = { group: 'enemies', index: Number(btn.dataset.stripEnemyIdx) };
+      openLivePickerForTarget();
+    });
   });
 
   document.querySelectorAll('[data-buildmode]').forEach(btn => {
@@ -5148,7 +5312,13 @@ function renderLiveEvaluationOutput() {
       const nextMode = btn.dataset.buildmode;
       state.liveDraft.buildMode = nextMode;
       state.liveDraft.toast = null;
-      const pickedBuild = nextMode === 'snowball' ? snowB : nextMode === 'lane' ? laneB : compB;
+      const pickedBuild = nextMode === 'snowball'
+        ? snowB
+        : nextMode === 'lane'
+          ? laneB
+          : (nextMode === 'offmeta' && offB)
+            ? offB
+            : compB;
       syncDraftBuildSelectionToServer(c.ddKey, pickedBuild);
       renderLiveEvaluationOutput();
     });
@@ -5226,15 +5396,19 @@ function renderLiveEvaluationOutput() {
     const enemiesTxt = state.liveDraft.enemies.filter(e => e.name).map(e => `${e.role}:${e.name}`).join(', ') || 'Blind Pick';
     switchTab('coach');
     document.getElementById('coachProtocolSelect').value = 'matchup';
-    document.getElementById('coachChampSelect').value = c.key;
+    const coachSel = document.getElementById('coachChampSelect');
+    if (coachSel) {
+      const hasOpt = [...coachSel.options].some(o => o.value === c.key);
+      if (hasOpt) coachSel.value = c.key;
+    }
     document.getElementById('coachEnemyLaner').value = ctx.enemyLaner || 'Blind Pick';
     toggleMatchupFields();
     sendCoachQuery({
       protocol: 'matchup',
-      champion: c.key,
+      champion: c.name || c.key,
       enemyLaner: ctx.enemyLaner || 'Blind Pick',
       enemyJungler: state.liveDraft.enemies.find(e => e.role === 'JGL')?.name || 'Desconocido',
-      message: `Estoy en Champ Select jugando ${ctx.position} (${ctx.isBlindPick ? 'Blind Pick' : 'Counter Pick'}). Modo elegido: ${buildMode === 'lane' ? 'Dominar línea early' : 'Óptima vs Compo'}. Aliados: [${alliesTxt}]. Rivales vistos: [${enemiesTxt}]. Dame plan exacto de oleadas 1-4, condición 1v1 y gestión del riesgo.`
+      message: `Estoy en Champ Select jugando ${ctx.position} (${ctx.isBlindPick ? 'Blind Pick' : 'Counter Pick'}). Modo elegido: ${buildMode === 'lane' ? 'Mayor Winrate (LoLalytics)' : buildMode === 'snowball' ? 'Contra Matchup (LoLalytics)' : buildMode === 'offmeta' ? `${offB?.label || 'Custom Carry'}` : 'Más Común (LoLalytics)'}. Aliados: [${alliesTxt}]. Rivales vistos: [${enemiesTxt}]. Dame plan exacto de oleadas 1-4, condición 1v1 y gestión del riesgo.`
     });
   });
 }
@@ -5254,10 +5428,13 @@ function bindLiveDraftEvents() {
   document.getElementById('exitLiveSimBtn')?.addEventListener('click', () => {
     state.liveDraft.simulatorActive = false;
     state.liveDraft.selectedLoadoutKey = null;
-    state.liveDraft.showProvisionalBuilds = false;
+    state.liveDraft.hideProvisionalBuilds = false;
+    state.liveDraft.showProvisionalBuilds = true;
     state.liveDraft.toast = null;
-    state.liveDraft.bans = [null, null, null, null, null, null];
-    state.liveDraft.myPick = { championId: 0, name: '', ddKey: '', icon: '', isHovered: false, isMyTurnNow: false, myPickCompleted: false, canBanNow: false, myActionPhase: 'WAITING' };
+    state.liveDraft.bans = Array(10).fill(null);
+    state.liveDraft.myTeamBans = Array(5).fill(null);
+    state.liveDraft.theirTeamBans = Array(5).fill(null);
+    state.liveDraft.myPick = { championId: 0, name: '', ddKey: '', icon: '', isHovered: false, isMyTurnNow: false, myPickCompleted: false, canBanNow: false, myActionPhase: 'WAITING', timeLeftSec: 0 };
     syncAllyRolesForPosition(state.liveDraft.position);
     state.liveDraft.allies.forEach(a => Object.assign(a, { name: '', ddKey: '', id: 0, icon: '' }));
     state.liveDraft.enemies.forEach(en => Object.assign(en, { name: '', ddKey: '', id: 0, icon: '' }));
@@ -5322,8 +5499,11 @@ function bindLiveDraftEvents() {
 
   document.getElementById('clearActiveDraftSlotBtn')?.addEventListener('click', () => {
     const { group, index } = state.liveDraft.activeTarget;
-    if (group === 'myPick') {
+    if (group === 'evalChamp') {
+      state.liveDraft.selectedLoadoutKey = state.liveDraft.lastSyncedPickKey || null;
+    } else if (group === 'myPick') {
       state.liveDraft.myPick = { championId: 0, name: '', ddKey: '', icon: '', isHovered: false, isMyTurnNow: false, myPickCompleted: false };
+      state.liveDraft.selectedLoadoutKey = null;
     } else if (group === 'allies' && state.liveDraft.allies[index]) {
       state.liveDraft.allies[index] = { ...state.liveDraft.allies[index], name: '', ddKey: '', id: 0, icon: '' };
     } else if (group === 'bans') {
@@ -5337,7 +5517,12 @@ function bindLiveDraftEvents() {
     }
     const panel = document.getElementById('livePickerPanel');
     if (panel) panel.hidden = true;
-    runLiveDraftEvaluation();
+    const inRealLive = Boolean(state.liveDraft.lcuClient?.lcuConnected && ['ChampSelect', 'GameStart', 'InProgress', 'Reconnect'].includes(state.liveDraft.lcuClient?.phase || ''));
+    if (inRealLive && document.getElementById('autoSyncLcuCheck')?.checked) {
+      pollLiveLolClient();
+    } else {
+      runLiveDraftEvaluation();
+    }
   });
 
   document.getElementById('lcuStatusPill')?.addEventListener('click', () => {
@@ -5355,6 +5540,12 @@ function bindLiveDraftEvents() {
     await fetchAndRenderLiveLobbyScout(true);
   });
 
+  document.getElementById('evalAnyChampBtn')?.addEventListener('click', () => {
+    state.liveDraft.activeTarget = { group: 'evalChamp', index: 0 };
+    renderLiveDraftBoard();
+    openLivePickerForTarget();
+  });
+
   const mkChamp = ddKey => {
     const hit = state.staticData?.allChampions.find(c => c.ddKey.toLowerCase() === ddKey.toLowerCase());
     return hit
@@ -5366,10 +5557,13 @@ function bindLiveDraftEvents() {
     const sc = e.target.value;
     if (!sc) return;
     state.liveDraft.selectedLoadoutKey = null;
-    state.liveDraft.showProvisionalBuilds = false;
+    state.liveDraft.hideProvisionalBuilds = false;
+    state.liveDraft.showProvisionalBuilds = true;
     state.liveDraft.toast = null;
-    state.liveDraft.bans = [null, null, null, null, null, null];
-    state.liveDraft.myPick = { championId: 0, name: '', ddKey: '', icon: '', isHovered: false, isMyTurnNow: false, myPickCompleted: false };
+    state.liveDraft.bans = Array(10).fill(null);
+    state.liveDraft.myTeamBans = Array(5).fill(null);
+    state.liveDraft.theirTeamBans = Array(5).fill(null);
+    state.liveDraft.myPick = { championId: 0, name: '', ddKey: '', icon: '', isHovered: false, isMyTurnNow: false, myPickCompleted: false, canBanNow: false, myActionPhase: 'WAITING', timeLeftSec: 0 };
 
     if (sc === 'blind_mid' || sc === 'clear') {
       state.liveDraft.position = 'MID';
@@ -5428,12 +5622,61 @@ function bindLiveDraftEvents() {
         { role: 'ADC', ...mkChamp('Ashe') },
         { role: 'SUP', ...mkChamp('Leona') }
       ];
+    } else if (sc === 'akshan_onhit') {
+      state.liveDraft.position = 'MID';
+      state.liveDraft.isBlindPick = false;
+      syncAllyRolesForPosition('MID');
+      state.liveDraft.myPick = { ...mkChamp('Akshan'), championId: mkChamp('Akshan').id, isHovered: true, isMyTurnNow: false, myPickCompleted: false };
+      state.liveDraft.selectedLoadoutKey = 'akshan';
+      state.liveDraft.hideProvisionalBuilds = false;
+      state.liveDraft.showProvisionalBuilds = true;
+      state.liveDraft.buildMode = 'snowball';
+      state.liveDraft.allies = [
+        { role: 'TOP', ...mkChamp('Ornn') },
+        { role: 'JGL', ...mkChamp('Diana') },
+        { role: 'ADC', ...mkChamp('Jinx') },
+        { role: 'SUP', ...mkChamp('Nautilus') }
+      ];
+      state.liveDraft.enemies = [
+        { role: 'TOP', ...mkChamp('Darius') },
+        { role: 'JGL', ...mkChamp('Viego') },
+        { role: 'MID', ...mkChamp('Ahri') },
+        { role: 'ADC', ...mkChamp('Kaisa') },
+        { role: 'SUP', ...mkChamp('Lulu') }
+      ];
+    } else if (sc === 'locke_raidboss') {
+      state.liveDraft.position = 'MID';
+      state.liveDraft.isBlindPick = false;
+      syncAllyRolesForPosition('MID');
+      state.liveDraft.myPick = { ...mkChamp('Locke'), championId: mkChamp('Locke').id, isHovered: true, isMyTurnNow: false, myPickCompleted: false };
+      state.liveDraft.selectedLoadoutKey = 'locke';
+      state.liveDraft.hideProvisionalBuilds = false;
+      state.liveDraft.showProvisionalBuilds = true;
+      state.liveDraft.buildMode = 'snowball';
+      state.liveDraft.allies = [
+        { role: 'TOP', ...mkChamp('Gnar') },
+        { role: 'JGL', ...mkChamp('Sejuani') },
+        { role: 'ADC', ...mkChamp('Ashe') },
+        { role: 'SUP', ...mkChamp('Thresh') }
+      ];
+      state.liveDraft.enemies = [
+        { role: 'TOP', ...mkChamp('Aatrox') },
+        { role: 'JGL', ...mkChamp('Briar') },
+        { role: 'MID', ...mkChamp('Syndra') },
+        { role: 'ADC', ...mkChamp('Caitlyn') },
+        { role: 'SUP', ...mkChamp('Soraka') }
+      ];
     }
 
     e.target.value = '';
     const panel = document.getElementById('livePickerPanel');
     if (panel) panel.hidden = true;
-    runLiveDraftEvaluation();
+    const inRealLive = Boolean(state.liveDraft.lcuClient?.lcuConnected && ['ChampSelect', 'GameStart', 'InProgress', 'Reconnect'].includes(state.liveDraft.lcuClient?.phase || ''));
+    if (inRealLive && document.getElementById('autoSyncLcuCheck')?.checked) {
+      pollLiveLolClient();
+    } else {
+      runLiveDraftEvaluation();
+    }
   });
 
   // Coherent Role-Based Random Draft Generator (TOP / JGL / MID / ADC / SUP)
@@ -5462,7 +5705,8 @@ function bindLiveDraftEvents() {
 
     // Reset
     ld.selectedLoadoutKey = null;
-    ld.showProvisionalBuilds = false;
+    ld.hideProvisionalBuilds = false;
+    ld.showProvisionalBuilds = true;
     ld.toast = null;
     syncAllyRolesForPosition(ld.position);
 
@@ -5481,7 +5725,9 @@ function bindLiveDraftEvents() {
       used.add(b);
       chosenBans.push(mkChamp(b));
     }
-    ld.bans = [...chosenBans, ...Array(6 - chosenBans.length).fill(null)];
+    ld.bans = [...chosenBans, ...Array(Math.max(0, 10 - chosenBans.length)).fill(null)].slice(0, 10);
+    ld.myTeamBans = ld.bans.slice(0, 5);
+    ld.theirTeamBans = ld.bans.slice(5, 10);
 
     if (ld.isBlindPick) {
       // Blind Pick: 2-3 allies + 1-2 non-mirror enemies revealed
@@ -5510,8 +5756,46 @@ function bindLiveDraftEvents() {
 
     const panel = document.getElementById('livePickerPanel');
     if (panel) panel.hidden = true;
-    runLiveDraftEvaluation();
+    const inRealLive = Boolean(state.liveDraft.lcuClient?.lcuConnected && ['ChampSelect', 'GameStart', 'InProgress', 'Reconnect'].includes(state.liveDraft.lcuClient?.phase || ''));
+    if (inRealLive && document.getElementById('autoSyncLcuCheck')?.checked) {
+      pollLiveLolClient();
+    } else {
+      runLiveDraftEvaluation();
+    }
   });
+
+  document.querySelectorAll('#tpPickFilterGroup [data-pfilter]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.liveDraft.pickFilter = btn.dataset.pfilter || 'all';
+      renderLiveEvaluationOutput();
+    });
+  });
+
+  document.getElementById('openChampPoolModalBtn')?.addEventListener('click', () => openChampPoolModal());
+  document.getElementById('idleOpenChampPoolBtn')?.addEventListener('click', () => openChampPoolModal());
+  document.getElementById('closeChampPoolModalBtn')?.addEventListener('click', () => closeChampPoolModal());
+  document.getElementById('cancelChampPoolBtn')?.addEventListener('click', () => closeChampPoolModal());
+  document.getElementById('champPoolModal')?.addEventListener('click', e => {
+    if (e.target === e.currentTarget) closeChampPoolModal();
+  });
+  document.getElementById('poolSuggestOutsideCheck')?.addEventListener('change', e => {
+    if (state.championPoolDraft) state.championPoolDraft.suggestOutsidePool = Boolean(e.target.checked);
+  });
+  document.getElementById('champPoolSearchInput')?.addEventListener('input', () => renderChampPoolModal());
+  document.getElementById('resetChampPoolBtn')?.addEventListener('click', () => {
+    state.championPoolDraft = {
+      suggestOutsidePool: true,
+      mains: [
+        { ddKey: 'Yasuo', roles: ['MID', 'TOP'], tier: 'MAIN' },
+        { ddKey: 'Yone', roles: ['MID', 'TOP'], tier: 'MAIN' },
+        { ddKey: 'Akali', roles: ['MID', 'TOP'], tier: 'MAIN' }
+      ]
+    };
+    const suggestEl = document.getElementById('poolSuggestOutsideCheck');
+    if (suggestEl) suggestEl.checked = true;
+    renderChampPoolModal();
+  });
+  document.getElementById('saveChampPoolBtn')?.addEventListener('click', () => saveChampPoolModal());
 
   // Native Desktop App Shell Controls (Electron / Itero Companion Mode)
   if (window.mavaDesktop?.isDesktop) {
@@ -5543,6 +5827,194 @@ function bindLiveDraftEvents() {
       const st = await window.mavaDesktop.toggleAlwaysOnTop();
       applyWinState(st);
     });
+  }
+}
+
+const ALL_ROLE_ORDER = ['TOP', 'JGL', 'MID', 'ADC', 'SUP'];
+
+function closeChampPoolModal() {
+  const modal = document.getElementById('champPoolModal');
+  if (!modal) return;
+  modal.hidden = true;
+  modal.classList.remove('open');
+  state.championPoolDraft = null;
+}
+
+function openChampPoolModal() {
+  const modal = document.getElementById('champPoolModal');
+  if (!modal) return;
+  const current = state.championPool || {
+    suggestOutsidePool: true,
+    mains: [
+      { ddKey: 'Yasuo', roles: ['MID', 'TOP'], tier: 'MAIN' },
+      { ddKey: 'Yone', roles: ['MID', 'TOP'], tier: 'MAIN' },
+      { ddKey: 'Akali', roles: ['MID', 'TOP'], tier: 'MAIN' }
+    ]
+  };
+  state.championPoolDraft = {
+    suggestOutsidePool: current.suggestOutsidePool !== false,
+    mains: (current.mains || []).map(m => ({
+      ddKey: m.ddKey,
+      roles: Array.isArray(m.roles) && m.roles.length ? [...m.roles] : ['MID'],
+      tier: m.tier === 'POCKET' ? 'POCKET' : 'MAIN'
+    }))
+  };
+  const suggestEl = document.getElementById('poolSuggestOutsideCheck');
+  if (suggestEl) suggestEl.checked = state.championPoolDraft.suggestOutsidePool;
+  const searchEl = document.getElementById('champPoolSearchInput');
+  if (searchEl) searchEl.value = '';
+  modal.hidden = false;
+  modal.classList.add('open');
+  renderChampPoolModal();
+  setTimeout(() => searchEl?.focus(), 40);
+}
+
+function renderChampPoolModal() {
+  const draft = state.championPoolDraft;
+  if (!draft || !state.staticData) return;
+
+  const allChamps = state.staticData.allChampions || [];
+  const byDd = new Map(allChamps.map(c => [c.ddKey.toLowerCase(), c]));
+  const countEl = document.getElementById('poolMainsCount');
+  if (countEl) countEl.textContent = String(draft.mains.length);
+
+  const selectedList = document.getElementById('champPoolSelectedList');
+  if (selectedList) {
+    if (!draft.mains.length) {
+      selectedList.innerHTML = `<div class="empty-note" style="font-size:0.75rem; color:var(--text-dim); padding:10px;">Sin Mains añadidos todavía. Haz clic en cualquier campeón de la derecha para añadirlo a tu pool.</div>`;
+    } else {
+      selectedList.innerHTML = draft.mains.map((m, idx) => {
+        const meta = byDd.get(String(m.ddKey || '').toLowerCase());
+        const dispName = meta?.name || m.ddKey;
+        const iconUrl = meta?.icon || `https://ddragon.leagueoflegends.com/cdn/16.23.1/img/champion/${m.ddKey}.png`;
+        const isPocket = m.tier === 'POCKET';
+        return `
+          <div class="tp-pool-main-row" data-pool-idx="${idx}">
+            <div class="tp-pool-main-top">
+              <div class="tp-pool-main-id">
+                <img src="${esc(iconUrl)}" alt="${esc(dispName)}" />
+                <div>
+                  <strong style="font-size:0.8rem;">${esc(dispName)}</strong>
+                  <div style="font-size:0.65rem; color:var(--text-dim);">${esc((m.roles || []).join(' / ') || 'Sin rol')}</div>
+                </div>
+              </div>
+              <div style="display:flex; gap:5px; align-items:center;">
+                <button type="button" class="tp-pool-role-chip ${!isPocket ? 'on' : ''}" data-pool-tier-toggle="${idx}" title="Alternar entre MAIN (+prioridad) y POCKET">
+                  ${isPocket ? 'POCKET' : '★ MAIN'}
+                </button>
+                <button type="button" class="btn btn-xs" data-pool-remove="${idx}" title="Quitar de tu pool">✕</button>
+              </div>
+            </div>
+            <div class="tp-pool-role-chips">
+              ${ALL_ROLE_ORDER.map(r => `
+                <button type="button" class="tp-pool-role-chip ${m.roles.includes(r) ? 'on' : ''}" data-pool-role-toggle="${idx}" data-role="${r}">${r}</button>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      selectedList.querySelectorAll('[data-pool-tier-toggle]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const i = Number(btn.dataset.poolTierToggle);
+          if (!draft.mains[i]) return;
+          draft.mains[i].tier = draft.mains[i].tier === 'POCKET' ? 'MAIN' : 'POCKET';
+          renderChampPoolModal();
+        });
+      });
+
+      selectedList.querySelectorAll('[data-pool-remove]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const i = Number(btn.dataset.poolRemove);
+          draft.mains.splice(i, 1);
+          renderChampPoolModal();
+        });
+      });
+
+      selectedList.querySelectorAll('[data-pool-role-toggle]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const i = Number(btn.dataset.poolRoleToggle);
+          const role = btn.dataset.role;
+          const entry = draft.mains[i];
+          if (!entry) return;
+          if (entry.roles.includes(role)) {
+            if (entry.roles.length > 1) entry.roles = entry.roles.filter(r => r !== role);
+          } else {
+            entry.roles = [...entry.roles, role];
+          }
+          renderChampPoolModal();
+        });
+      });
+    }
+  }
+
+  const searchGrid = document.getElementById('champPoolSearchGrid');
+  if (searchGrid) {
+    const rawQ = (document.getElementById('champPoolSearchInput')?.value || '').toLowerCase().trim();
+    const normQ = normLiveSearchText(rawQ);
+    const inPoolSet = new Set(draft.mains.map(m => String(m.ddKey || '').toLowerCase()));
+    const filtered = allChamps.filter(c =>
+      !rawQ ||
+      c.name.toLowerCase().includes(rawQ) ||
+      c.ddKey.toLowerCase().includes(rawQ) ||
+      (normQ && (normLiveSearchText(c.name).includes(normQ) || normLiveSearchText(c.ddKey).includes(normQ)))
+    );
+
+    searchGrid.innerHTML = filtered.map(c => {
+      const added = inPoolSet.has(c.ddKey.toLowerCase());
+      return `
+        <div class="champ-pick-item ${added ? 'tp-pool-added' : ''}" data-pool-add="${esc(c.ddKey)}" title="${added ? 'Ya en tu Pool (clic para quitar)' : 'Clic para añadir a tu Champion Pool'}">
+          <img src="${esc(c.icon)}" loading="lazy" alt="${esc(c.name)}" />
+          <span>${added ? '★ ' : ''}${esc(c.name)}</span>
+        </div>
+      `;
+    }).join('');
+
+    searchGrid.querySelectorAll('[data-pool-add]').forEach(el => {
+      el.addEventListener('click', () => {
+        const ddKey = el.dataset.poolAdd;
+        const existingIdx = draft.mains.findIndex(m => m.ddKey.toLowerCase() === ddKey.toLowerCase());
+        if (existingIdx !== -1) {
+          draft.mains.splice(existingIdx, 1);
+        } else {
+          const curRole = state.liveDraft.position || 'MID';
+          const defaultRoles = curRole === 'MID' ? ['MID', 'TOP'] : [curRole];
+          draft.mains.push({ ddKey, roles: defaultRoles, tier: 'MAIN' });
+        }
+        renderChampPoolModal();
+      });
+    });
+  }
+}
+
+async function saveChampPoolModal() {
+  const draft = state.championPoolDraft;
+  if (!draft) return closeChampPoolModal();
+  const suggestEl = document.getElementById('poolSuggestOutsideCheck');
+  const payload = {
+    suggestOutsidePool: suggestEl ? Boolean(suggestEl.checked) : true,
+    mains: draft.mains
+  };
+  try {
+    const res = await fetch('/api/champion-pool', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const saved = await res.json();
+    if (!res.ok || saved.error) throw new Error(saved.error || `HTTP ${res.status}`);
+    state.championPool = saved;
+    if (state.staticData) state.staticData.championPool = saved;
+    closeChampPoolModal();
+    state.liveDraft.toast = `⭐ Champion Pool guardado (${saved.mains?.length || 0} Mains${saved.suggestOutsidePool ? ' + Carry Meta fuera de pool' : ''}).`;
+    if (state.liveDraft.simulatorActive || (state.liveDraft.lcuClient?.lcuConnected && ['ChampSelect', 'GameStart', 'InProgress', 'Reconnect'].includes(state.liveDraft.lcuClient?.phase || ''))) {
+      await runLiveDraftEvaluation();
+    } else {
+      renderLiveDraftBoard();
+    }
+  } catch (err) {
+    state.liveDraft.toast = `✕ Error guardando Champion Pool: ${err.message}`;
+    closeChampPoolModal();
   }
 }
 
@@ -6296,7 +6768,7 @@ function renderMayhemTab() {
               <span class="badge badge-gold mono">Parche ${esc(g.patch)}</span>
             </div>
             <div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 2px;">
-              Muestra analizada: <strong class="mono">${Number(ch.games || 0).toLocaleString('es-ES')}</strong> partidas de ${esc(ch.name)} en ARAM Mayhem (${Number(g.totalMatches || 0).toLocaleString('es-ES')} totales)
+              Muestra analizada: <strong class="mono">${Number(ch.games || 0).toLocaleString('es-MX')}</strong> partidas de ${esc(ch.name)} en ARAM Mayhem (${Number(g.totalMatches || 0).toLocaleString('es-MX')} totales)
             </div>
           </div>
         </div>
@@ -6318,7 +6790,7 @@ function renderMayhemTab() {
         </div>
         <div style="display: flex; align-items: baseline; justify-content: space-between;">
           <strong style="font-size: 0.92rem;">${esc(b.archetypeLabel)}</strong>
-          <span class="mono" style="font-size: 0.68rem; color: var(--text-muted);">${Number(b.games || 0).toLocaleString('es-ES')} partidas</span>
+          <span class="mono" style="font-size: 0.68rem; color: var(--text-muted);">${Number(b.games || 0).toLocaleString('es-MX')} partidas</span>
         </div>
 
         ${b.starters?.length ? `
@@ -6482,6 +6954,213 @@ async function initMayhemTab() {
   });
 
   await loadMayhemChampionGuide(mayhemUiState.champKey);
+}
+
+// ==================== TAB: TEMPEST YASUO MACRO STUDIO ====================
+const macroStudioUiState = {
+  bound: false,
+  busy: false,
+  userStopped: false,
+  loadedUrl: '',
+  lastStatus: null,
+  pollTimer: null
+};
+
+function renderMacroStudioState(st, explicitError = '') {
+  if (st && typeof st === 'object') {
+    macroStudioUiState.lastStatus = st;
+  }
+  const statusBadge = document.getElementById('macroStudioStatusBadge');
+  const countBadge = document.getElementById('macroStudioMacrosCount');
+  const modeBadge = document.getElementById('macroStudioModeBadge');
+  const toggleBtn = document.getElementById('macroStudioToggleBtn');
+  const panicBtn = document.getElementById('macroStudioPanicBtn');
+  const startBtn = document.getElementById('macroStudioStartBtn');
+  const stopBtn = document.getElementById('macroStudioStopBtn');
+  const adminBtn = document.getElementById('macroStudioAdminBtn');
+  const extLink = document.getElementById('macroStudioExternalLink');
+  const banner = document.getElementById('macroStudioBanner');
+  const bannerText = document.getElementById('macroStudioBannerText');
+  const placeholder = document.getElementById('macroStudioPlaceholder');
+  const placeholderSub = document.getElementById('macroStudioPlaceholderSub');
+  const frame = document.getElementById('macroStudioFrame');
+
+  const running = Boolean(st?.running && st?.url);
+  const engine = st?.engine || null;
+  const enabled = Boolean(engine?.engine_enabled);
+  const panicKey = String(engine?.panic_key || 'F10').toUpperCase();
+  const errMsg = explicitError || st?.error || '';
+
+  if (statusBadge) {
+    if (macroStudioUiState.busy) {
+      statusBadge.textContent = '⏳ CONECTANDO...';
+      statusBadge.className = 'phase-pill';
+    } else if (!running) {
+      statusBadge.textContent = '⚪ APAGADO';
+      statusBadge.className = 'phase-pill';
+    } else if (enabled) {
+      statusBadge.textContent = '🟢 MOTOR ACTIVO';
+      statusBadge.className = 'phase-pill phase-pill-live';
+    } else {
+      statusBadge.textContent = '🟡 MOTOR EN PAUSA';
+      statusBadge.className = 'phase-pill';
+    }
+  }
+
+  if (countBadge) {
+    countBadge.hidden = !running || !engine;
+    if (running && engine) {
+      countBadge.textContent = `${engine.active_macros_count ?? 0}/${engine.total_macros_count ?? 0} activas · Pánico ${panicKey}`;
+    }
+  }
+
+  if (modeBadge) {
+    modeBadge.hidden = !running;
+    if (running) {
+      modeBadge.textContent = st.external
+        ? `Externo :${st.port}`
+        : `Embebido :${st.port}`;
+    }
+  }
+
+  if (toggleBtn) {
+    toggleBtn.disabled = !running || macroStudioUiState.busy;
+    toggleBtn.textContent = enabled ? `⏸ Pausar (${panicKey})` : `▶ Activar (${panicKey})`;
+  }
+  if (panicBtn) panicBtn.disabled = !running || macroStudioUiState.busy;
+  if (startBtn) {
+    startBtn.disabled = macroStudioUiState.busy;
+    startBtn.textContent = running ? '🔄 Reiniciar' : '▶ Iniciar';
+  }
+  if (stopBtn) stopBtn.disabled = !running || macroStudioUiState.busy;
+  if (adminBtn) adminBtn.disabled = macroStudioUiState.busy;
+
+  if (extLink) {
+    extLink.hidden = !running;
+    if (running) extLink.href = st.url;
+  }
+
+  if (banner && bannerText) {
+    if (errMsg) {
+      banner.hidden = false;
+      bannerText.textContent = errMsg;
+    } else {
+      banner.hidden = true;
+      bannerText.textContent = '';
+    }
+  }
+
+  if (running && frame) {
+    if (placeholder) placeholder.style.display = 'none';
+    frame.hidden = false;
+    if (macroStudioUiState.loadedUrl !== st.url) {
+      macroStudioUiState.loadedUrl = st.url;
+      frame.src = st.url;
+    }
+  } else {
+    macroStudioUiState.loadedUrl = '';
+    if (frame) {
+      frame.hidden = true;
+      const curSrc = frame.getAttribute('src');
+      if (curSrc && curSrc !== 'about:blank') frame.src = 'about:blank';
+    }
+    if (placeholder) {
+      placeholder.style.display = 'flex';
+      if (placeholderSub) {
+        if (errMsg) {
+          placeholderSub.textContent = errMsg;
+        } else if (macroStudioUiState.busy) {
+          placeholderSub.textContent = 'Iniciando servidor local Python de TEMPEST // Yasuo Macro Studio...';
+        } else {
+          placeholderSub.textContent = 'El motor Python de macros está detenido. Pulsa Iniciar para abrir el estudio aquí.';
+        }
+      }
+    }
+  }
+}
+
+async function refreshMacroStudioStatus() {
+  try {
+    const res = await fetch('/api/macro-studio/status');
+    const data = await res.json();
+    renderMacroStudioState(data);
+    return data;
+  } catch (err) {
+    renderMacroStudioState(null, `No se pudo consultar el estado de Macro Studio: ${err.message}`);
+    return null;
+  }
+}
+
+async function callMacroStudioAction(endpoint, body = null) {
+  if (macroStudioUiState.busy) return null;
+  macroStudioUiState.busy = true;
+  const fallbackSt = macroStudioUiState.lastStatus
+    ? { ...macroStudioUiState.lastStatus, running: Boolean(macroStudioUiState.loadedUrl), url: macroStudioUiState.loadedUrl }
+    : { running: false };
+  renderMacroStudioState(fallbackSt);
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : '{}'
+    });
+    const data = await res.json();
+    const st = data?.status && typeof data.status === 'object' ? data.status : data;
+    const errText = data?.ok === false ? (data.error || st?.error || '') : (st?.error || '');
+    macroStudioUiState.busy = false;
+    renderMacroStudioState(st, errText);
+    return data;
+  } catch (err) {
+    macroStudioUiState.busy = false;
+    renderMacroStudioState(null, `Error comunicando con Macro Studio: ${err.message}`);
+    return null;
+  }
+}
+
+function bindMacroStudioControls() {
+  if (macroStudioUiState.bound) return;
+  macroStudioUiState.bound = true;
+
+  const startFn = async () => {
+    macroStudioUiState.userStopped = false;
+    const isRunning = Boolean(macroStudioUiState.loadedUrl);
+    await callMacroStudioAction(isRunning ? '/api/macro-studio/restart' : '/api/macro-studio/start');
+  };
+
+  const adminFn = async () => {
+    macroStudioUiState.userStopped = false;
+    await callMacroStudioAction('/api/macro-studio/launch-admin');
+  };
+
+  document.getElementById('macroStudioStartBtn')?.addEventListener('click', startFn);
+  document.getElementById('macroStudioRetryBtn')?.addEventListener('click', startFn);
+  document.getElementById('macroStudioRetryAdminBtn')?.addEventListener('click', adminFn);
+  document.getElementById('macroStudioAdminBtn')?.addEventListener('click', adminFn);
+  document.getElementById('macroStudioToggleBtn')?.addEventListener('click', () => {
+    callMacroStudioAction('/api/macro-studio/toggle');
+  });
+  document.getElementById('macroStudioPanicBtn')?.addEventListener('click', () => {
+    callMacroStudioAction('/api/macro-studio/panic');
+  });
+  document.getElementById('macroStudioStopBtn')?.addEventListener('click', async () => {
+    macroStudioUiState.userStopped = true;
+    await callMacroStudioAction('/api/macro-studio/stop');
+  });
+}
+
+async function ensureMacroStudioTabReady() {
+  bindMacroStudioControls();
+  if (!macroStudioUiState.pollTimer) {
+    macroStudioUiState.pollTimer = setInterval(() => {
+      if (state.selectedTab === 'macros' && !macroStudioUiState.busy) {
+        refreshMacroStudioStatus();
+      }
+    }, 2500);
+  }
+  const st = await refreshMacroStudioStatus();
+  if (st?.installed && !st.running && !macroStudioUiState.userStopped && !macroStudioUiState.busy) {
+    await callMacroStudioAction('/api/macro-studio/start');
+  }
 }
 
 init();

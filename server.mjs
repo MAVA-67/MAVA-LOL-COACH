@@ -8,8 +8,9 @@ import { resolveProStreamerProfileBySlug, lookupStreamerByRiotId, toCompactBadge
 import { ITEMS_DB, CHAMPIONS_MATH, TACTICAL_PLAYBOOK, ENEMY_ARCHETYPES } from './src/lolMathData.mjs';
 import { getCoachConfig, setCoachConfig, askGeminiCoach } from './src/geminiCoach.mjs';
 import { getLiveClientSnapshot, getOverlayLiveContext, getLcuPhaseFast, readLolHudConfig, importBuildToLolClient, importRunesToLolClient, applySummonerSpellsInChampSelect, performChampSelectActionInLolClient } from './src/lcuBridge.mjs';
-import { getChampionRoleRates } from './src/rolePredictor.mjs';
+import { getChampionRoleRates, normalizeRoleCode, predictTeamRoles } from './src/rolePredictor.mjs';
 import { evaluateLiveDraft } from './src/liveDraftEngine.mjs';
+import { loadLolalyticsCache, ensureLolalyticsForChampions, ensureLolalyticsMatchups } from './src/lolalyticsClient.mjs';
 import { computeDiamondCsBenchmark, computeSkillLevelUpPlan, computeTabGoldDiff, computeJungleWardAdvisor, computeAdaptiveInGameBuild, computeLiveCooldownBoard, buildSimulatedInGamePreviewData } from './src/overlayEngine.mjs';
 import {
   getMayhemStaticCatalog,
@@ -26,6 +27,14 @@ import {
 } from './src/loadingScoutEngine.mjs';
 import { computeKpiConstellation } from './src/profileKpiEngine.mjs';
 import { getMatchupVods } from './src/matchupVodsEngine.mjs';
+import {
+  getMacroStudioStatus,
+  startMacroStudio,
+  stopMacroStudio,
+  controlMacroStudio,
+  launchAdminMacroStudio,
+  killManagedMacroStudioSync
+} from './src/macroStudioBridge.mjs';
 
 const overlayStateTracker = {
   lastGameTimeSec: 0,
@@ -76,6 +85,62 @@ const overlayStateTracker = {
   }
 };
 
+const CHAMPION_POOL_FILE = path.resolve(process.cwd(), '.cache', 'champion-pool.json');
+const DEFAULT_CHAMPION_POOL = {
+  suggestOutsidePool: true,
+  mains: [
+    { ddKey: 'Yasuo', roles: ['MID', 'TOP'], tier: 'MAIN' },
+    { ddKey: 'Yone', roles: ['MID', 'TOP'], tier: 'MAIN' },
+    { ddKey: 'Akali', roles: ['MID', 'TOP'], tier: 'MAIN' }
+  ]
+};
+
+function sanitizeChampionPool(raw) {
+  const validRoles = new Set(['TOP', 'JGL', 'MID', 'ADC', 'SUP']);
+  const srcList = Array.isArray(raw?.mains) ? raw.mains : DEFAULT_CHAMPION_POOL.mains;
+  const seen = new Set();
+  const mains = [];
+  for (const item of srcList) {
+    const ddKey = String(typeof item === 'string' ? item : (item?.ddKey || item?.name || '')).replace(/[^A-Za-z0-9]/g, '');
+    if (!ddKey) continue;
+    const low = ddKey.toLowerCase();
+    if (seen.has(low)) continue;
+    seen.add(low);
+    const rawRoles = Array.isArray(item?.roles) ? item.roles.map(r => String(r).toUpperCase()).filter(r => validRoles.has(r)) : [];
+    mains.push({
+      ddKey,
+      roles: rawRoles.length ? rawRoles : ['MID', 'TOP', 'JGL', 'ADC', 'SUP'],
+      tier: String(item?.tier || 'MAIN').toUpperCase() === 'POCKET' ? 'POCKET' : 'MAIN'
+    });
+  }
+  return {
+    suggestOutsidePool: raw?.suggestOutsidePool !== false,
+    mains: mains.length ? mains : [...DEFAULT_CHAMPION_POOL.mains]
+  };
+}
+
+function getChampionPoolConfig() {
+  try {
+    if (fs.existsSync(CHAMPION_POOL_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(CHAMPION_POOL_FILE, 'utf8'));
+      return sanitizeChampionPool(parsed);
+    }
+  } catch { /* ignore */ }
+  return {
+    suggestOutsidePool: true,
+    mains: DEFAULT_CHAMPION_POOL.mains.map(m => ({ ...m, roles: [...m.roles] }))
+  };
+}
+
+function saveChampionPoolConfig(nextPool) {
+  const clean = sanitizeChampionPool(nextPool);
+  try {
+    fs.mkdirSync(path.dirname(CHAMPION_POOL_FILE), { recursive: true });
+    fs.writeFileSync(CHAMPION_POOL_FILE, JSON.stringify(clean, null, 2), 'utf8');
+  } catch { /* ignore */ }
+  return clean;
+}
+
 function cacheTierFromBundle(bundle) {
   const raw = bundle?.summoner?.soloQueue?.tier || bundle?.summoner?.flexQueue?.tier || '';
   const up = String(raw || '').toUpperCase();
@@ -118,11 +183,13 @@ function cacheDraftEvaluationBuilds(evaluation) {
     const comp = serializeDraftBuildEntry(r.compBuild, 'comp');
     const lane = serializeDraftBuildEntry(r.laneBuild, 'lane');
     const snowball = serializeDraftBuildEntry(r.snowballBuild, 'snowball');
-    if (comp || lane || snowball) {
+    const offmeta = serializeDraftBuildEntry(r.offmetaBuild, 'offmeta');
+    if (comp || lane || snowball || offmeta) {
       overlayStateTracker.draftRecommendationsByChamp[k] = {
         comp: comp || overlayStateTracker.draftRecommendationsByChamp[k]?.comp || null,
         lane: lane || overlayStateTracker.draftRecommendationsByChamp[k]?.lane || null,
         snowball: snowball || overlayStateTracker.draftRecommendationsByChamp[k]?.snowball || null,
+        offmeta: offmeta || overlayStateTracker.draftRecommendationsByChamp[k]?.offmeta || null,
         updatedAt: Date.now()
       };
     }
@@ -130,7 +197,7 @@ function cacheDraftEvaluationBuilds(evaluation) {
 }
 
 function setSelectedDraftBuild({ championName = '', buildMode = 'comp', buildLabel = '', itemIds = [] } = {}) {
-  const mode = ['comp', 'lane', 'snowball'].includes(String(buildMode || '').toLowerCase())
+  const mode = ['comp', 'lane', 'snowball', 'offmeta'].includes(String(buildMode || '').toLowerCase())
     ? String(buildMode).toLowerCase()
     : 'comp';
   overlayStateTracker.activeDraftBuildMode = mode;
@@ -155,7 +222,7 @@ function getDraftBuildContext(championName = '', overrideMode = null) {
   const allModes = overlayStateTracker.draftRecommendationsByChamp[k] || null;
   const saved = overlayStateTracker.selectedDraftBuildByChamp[k] || null;
   const explicit = Boolean(overrideMode || saved?.explicit);
-  const selectedMode = overrideMode && ['comp', 'lane', 'snowball'].includes(String(overrideMode).toLowerCase())
+  const selectedMode = overrideMode && ['comp', 'lane', 'snowball', 'offmeta'].includes(String(overrideMode).toLowerCase())
     ? String(overrideMode).toLowerCase()
     : (saved?.mode || overlayStateTracker.activeDraftBuildMode || 'comp');
   const modeSpec = (saved?.mode === selectedMode && saved?.itemIds?.length)
@@ -166,7 +233,7 @@ function getDraftBuildContext(championName = '', overrideMode = null) {
     explicit,
     label: modeSpec?.label || '',
     itemIds: modeSpec?.itemIds || [],
-    allModes: allModes ? { comp: allModes.comp, lane: allModes.lane, snowball: allModes.snowball } : null
+    allModes: allModes ? { comp: allModes.comp, lane: allModes.lane, snowball: allModes.snowball, offmeta: allModes.offmeta || null } : null
   };
 }
 
@@ -246,6 +313,8 @@ const server = http.createServer(async (req, res) => {
         playbook: TACTICAL_PLAYBOOK,
         archetypes: ENEMY_ARCHETYPES,
         allChampions: catalog.champList,
+        runeById: catalog.runeById || {},
+        championPool: getChampionPoolConfig(),
         gemini: getCoachConfig()
       });
     }
@@ -375,6 +444,17 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    // API: User Champion Pool (Mains Config) Get/Set
+    if (pathname === '/api/champion-pool') {
+      if (req.method === 'GET') {
+        return sendJson(res, 200, getChampionPoolConfig());
+      }
+      if (req.method === 'POST') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, saveChampionPoolConfig(body));
+      }
+    }
+
     // API: Ask Gemini Tactical Coach
     if (req.method === 'POST' && pathname === '/api/coach') {
       const body = await readJsonBody(req);
@@ -422,14 +502,29 @@ const server = http.createServer(async (req, res) => {
         const riotId = url.searchParams.get('riotId') || 'MAVA#NKP';
         const region = url.searchParams.get('region') || 'euw';
         const { gameName, tagLine } = parseRiotId(riotId);
-        summonerBundle = await getSummonerBundle(gameName, tagLine, region, false);
-        cacheTierFromBundle(summonerBundle);
+        summonerBundle = await Promise.race([
+          getSummonerBundle(gameName, tagLine, region, false),
+          new Promise(r => setTimeout(() => r(null), 900))
+        ]);
+        if (summonerBundle) cacheTierFromBundle(summonerBundle);
       } catch { /* ignore */ }
 
+      const preferredChampKey = url.searchParams.get('preferredChampKey') || null;
       let evaluation = null;
       if (snapshot.champSelect) {
         const myPos = snapshot.champSelect.myPosition || 'MID';
-        const csLaner = (snapshot.champSelect.theirTeam || []).find(e => e.role === myPos && e.name);
+        const poolCfg = getChampionPoolConfig();
+        const warmTargets = [
+          preferredChampKey,
+          snapshot.champSelect.myChampionDdKey,
+          ...(poolCfg.mains || []).slice(0, 3).map(m => m.ddKey)
+        ].filter(Boolean);
+        const csLaner = (snapshot.champSelect.theirTeam || []).find(e => e.role === myPos && (e.ddKey || e.name));
+        const csEnemyKey = csLaner?.ddKey || csLaner?.name || '';
+        await Promise.all([
+          ensureLolalyticsForChampions(warmTargets, myPos, 1800),
+          csEnemyKey ? ensureLolalyticsMatchups(warmTargets, csEnemyKey, myPos, 2000) : Promise.resolve([])
+        ]).catch(() => {});
         if (csLaner?.name) overlayStateTracker.lastEnemyLaner = csLaner.name;
         if ((snapshot.champSelect.theirTeam || []).some(e => e.name)) {
           overlayStateTracker.lastEnemies = snapshot.champSelect.theirTeam.filter(e => e.name);
@@ -449,8 +544,13 @@ const server = http.createServer(async (req, res) => {
             isMyTurnNow: Boolean(snapshot.champSelect.isMyTurnNow),
             myPickCompleted: Boolean(snapshot.champSelect.myPickCompleted)
           },
+          preferredChampKey,
+          championPool: poolCfg,
           summonerBundle,
           allChampions: catalog.champList,
+          itemCatalog: catalog.items,
+          runeById: catalog.runeById,
+          ddragonVersion: catalog.version,
           roleRates,
           autoPredictRoles: false, // theirTeam already solved via predictTeamRoles in lcuBridge!
           draftCompleted: Boolean(snapshot.champSelect.draftCompleted),
@@ -459,6 +559,15 @@ const server = http.createServer(async (req, res) => {
         });
         cacheDraftEvaluationBuilds(evaluation);
       } else if (snapshot.inGame) {
+        const poolCfg = getChampionPoolConfig();
+        const igPos = snapshot.inGame.position || 'MID';
+        const igTargets = [snapshot.inGame.championDdKey || snapshot.inGame.championName, preferredChampKey].filter(Boolean);
+        const igLaner = (snapshot.inGame.enemies || []).find(e => normalizeRoleCode(e.position || e.role) === igPos && (e.ddKey || e.championName || e.name));
+        const igEnemyKey = igLaner?.ddKey || igLaner?.championName || igLaner?.name || '';
+        await Promise.all([
+          ensureLolalyticsForChampions(igTargets, igPos, 1800),
+          igEnemyKey ? ensureLolalyticsMatchups(igTargets, igEnemyKey, igPos, 2000) : Promise.resolve([])
+        ]).catch(() => {});
         const [champUltCds, runeMetaMap] = await Promise.all([
           getChampionUltCdsCatalog(),
           warmChampionRunesMeta(snapshot.inGame.rawAllPlayers || [], 1200).catch(() => getCachedChampionRunesMetaMap())
@@ -492,8 +601,13 @@ const server = http.createServer(async (req, res) => {
                 myPickCompleted: true
               }
             : null,
+          preferredChampKey,
+          championPool: poolCfg,
           summonerBundle,
           allChampions: catalog.champList,
+          itemCatalog: catalog.items,
+          runeById: catalog.runeById,
+          ddragonVersion: catalog.version,
           roleRates,
           autoPredictRoles: (snapshot.inGame.enemies || []).some(e => !e.position || e.position === 'FLEX'),
           draftCompleted: true,
@@ -501,7 +615,7 @@ const server = http.createServer(async (req, res) => {
         });
         cacheDraftEvaluationBuilds(evaluation);
         evaluation.adaptiveBuild = computeAdaptiveInGameBuild({
-          championName: snapshot.inGame.championName || 'Yasuo',
+          championName: snapshot.inGame.championDdKey || snapshot.inGame.championName || 'Yasuo',
           level: snapshot.inGame.level || 1,
           currentGold: snapshot.inGame.currentGold || 0,
           myItems: snapshot.inGame.myItems || [],
@@ -509,7 +623,8 @@ const server = http.createServer(async (req, res) => {
           activePlayer: snapshot.inGame.rawActivePlayer || null,
           itemCatalog: catalog.items,
           ddragonVersion: catalog.version,
-          draftBuildContext: getDraftBuildContext(snapshot.inGame.championName || 'Yasuo')
+          allChampions: catalog.champList,
+          draftBuildContext: getDraftBuildContext(snapshot.inGame.championDdKey || snapshot.inGame.championName || 'Yasuo')
         });
         evaluation.cooldownBoard = computeLiveCooldownBoard({
           allPlayers: snapshot.inGame.rawAllPlayers || [],
@@ -692,8 +807,8 @@ const server = http.createServer(async (req, res) => {
         if (isClassicSR) {
           const enemyJungler = enemies.find(e =>
             String(e.position || '').toUpperCase() === 'JUNGLE' ||
-            /smite|aplastar/i.test(e.summonerSpells?.summonerSpellOne?.displayName || '') ||
-            /smite|aplastar/i.test(e.summonerSpells?.summonerSpellTwo?.displayName || '')
+            /smite|aplastar|castigo/i.test(e.summonerSpells?.summonerSpellOne?.displayName || '') ||
+            /smite|aplastar|castigo/i.test(e.summonerSpells?.summonerSpellTwo?.displayName || '')
           );
           if (enemyJungler) {
             const myWardScore = Number(me.scores?.wardScore || 0);
@@ -763,7 +878,7 @@ const server = http.createServer(async (req, res) => {
         const adaptiveBuild = isMayhemMode
           ? null
           : computeAdaptiveInGameBuild({
-              championName: me.championName || 'Yasuo',
+              championName: champLookup || me.championName || 'Yasuo',
               level: Number(ap.level || me.level || 1),
               currentGold: Number(ap.currentGold || 0),
               myItems: me.items || [],
@@ -771,7 +886,8 @@ const server = http.createServer(async (req, res) => {
               activePlayer: ap,
               itemCatalog: catalog.items,
               ddragonVersion: catalog.version,
-              draftBuildContext: getDraftBuildContext(me.championName || 'Yasuo')
+              allChampions: catalog.champList,
+              draftBuildContext: getDraftBuildContext(champLookup || me.championName || 'Yasuo')
             });
         const cooldownBoard = computeLiveCooldownBoard({
           allPlayers,
@@ -1119,19 +1235,49 @@ const server = http.createServer(async (req, res) => {
       if (!summonerBundle) {
         try {
           const { gameName, tagLine } = parseRiotId(body.riotId || 'MAVA#NKP');
-          summonerBundle = await getSummonerBundle(gameName, tagLine, body.region || 'euw', false);
+          summonerBundle = await Promise.race([
+            getSummonerBundle(gameName, tagLine, body.region || 'euw', false),
+            new Promise(r => setTimeout(() => r(null), 1100))
+          ]);
         } catch { /* ignore */ }
       }
+      const poolCfg = body.championPool ? sanitizeChampionPool(body.championPool) : getChampionPoolConfig();
+      const targetPos = body.position || 'MID';
+      const evalTargets = [
+        body.preferredChampKey,
+        body.myPick?.ddKey || body.myPick?.name,
+        ...(poolCfg.mains || []).filter(m => !m.roles?.length || m.roles.includes(targetPos)).slice(0, 3).map(m => m.ddKey)
+      ].filter(Boolean);
+      const rawEnemies = Array.isArray(body.enemies) ? body.enemies.filter(e => e && (e.name || e.ddKey)) : [];
+      let predictedEnemyLanerKey = '';
+      if (rawEnemies.length) {
+        const directEnemy = rawEnemies.find(e => normalizeRoleCode(e.role) === targetPos);
+        if (directEnemy) {
+          predictedEnemyLanerKey = directEnemy.ddKey || directEnemy.name || '';
+        } else if (body.autoPredictRoles !== false) {
+          const solved = predictTeamRoles(rawEnemies, roleRates);
+          const solvedMirror = solved.find(e => normalizeRoleCode(e.role) === targetPos);
+          if (solvedMirror) predictedEnemyLanerKey = solvedMirror.ddKey || solvedMirror.name || '';
+        }
+      }
+      await Promise.all([
+        ensureLolalyticsForChampions(evalTargets, targetPos, 2000),
+        predictedEnemyLanerKey ? ensureLolalyticsMatchups(evalTargets, predictedEnemyLanerKey, targetPos, 2200) : Promise.resolve([])
+      ]).catch(() => {});
       const evaluation = evaluateLiveDraft({
-        position: body.position || 'MID',
+        position: targetPos,
         isBlindPick: Boolean(body.isBlindPick),
         allies: body.allies || [],
         enemies: body.enemies || [],
         bans: body.bans || [],
         myPick: body.myPick || null,
         preferredChampKey: body.preferredChampKey || null,
+        championPool: poolCfg,
         summonerBundle,
         allChampions: catalog.champList,
+        itemCatalog: catalog.items,
+        runeById: catalog.runeById,
+        ddragonVersion: catalog.version,
         roleRates,
         autoPredictRoles: body.autoPredictRoles !== false,
         draftCompleted: typeof body.draftCompleted === 'boolean' ? body.draftCompleted : null,
@@ -1213,6 +1359,32 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, out);
     }
 
+    // API: TEMPEST // Yasuo Macro Studio Process Control & Status Bridge
+    if (req.method === 'GET' && pathname === '/api/macro-studio/status') {
+      return sendJson(res, 200, await getMacroStudioStatus());
+    }
+    if (req.method === 'POST' && pathname === '/api/macro-studio/start') {
+      const body = await readJsonBody(req);
+      return sendJson(res, 200, await startMacroStudio({ startPaused: Boolean(body?.startPaused) }));
+    }
+    if (req.method === 'POST' && pathname === '/api/macro-studio/stop') {
+      return sendJson(res, 200, await stopMacroStudio({ onlyManaged: false }));
+    }
+    if (req.method === 'POST' && pathname === '/api/macro-studio/restart') {
+      const body = await readJsonBody(req);
+      await stopMacroStudio({ onlyManaged: false });
+      return sendJson(res, 200, await startMacroStudio({ startPaused: Boolean(body?.startPaused) }));
+    }
+    if (req.method === 'POST' && pathname === '/api/macro-studio/toggle') {
+      return sendJson(res, 200, await controlMacroStudio('toggle'));
+    }
+    if (req.method === 'POST' && pathname === '/api/macro-studio/panic') {
+      return sendJson(res, 200, await controlMacroStudio('panic'));
+    }
+    if (req.method === 'POST' && pathname === '/api/macro-studio/launch-admin') {
+      return sendJson(res, 200, await launchAdminMacroStudio());
+    }
+
     // Static files from public/
     const safePath = pathname === '/' ? '/index.html' : pathname;
     const filePath = path.normalize(path.join(PUBLIC_DIR, safePath));
@@ -1244,6 +1416,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 export function startCoachServer(preferredPort = PORT) {
+  loadLolalyticsCache();
   return new Promise(resolve => {
     const onError = err => {
       if (err && err.code === 'EADDRINUSE') {
@@ -1264,6 +1437,15 @@ export function startCoachServer(preferredPort = PORT) {
   });
 }
 
+export { stopMacroStudio, killManagedMacroStudioSync };
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   startCoachServer(PORT);
+  const cleanupOnSignal = () => {
+    killManagedMacroStudioSync();
+    process.exit(0);
+  };
+  process.once('SIGINT', cleanupOnSignal);
+  process.once('SIGTERM', cleanupOnSignal);
+  process.once('exit', () => killManagedMacroStudioSync());
 }

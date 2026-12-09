@@ -539,20 +539,58 @@ export async function getChampionUltCdsCatalog() {
   }
 }
 
+const CHAMP_SLUG_ALIASES = {
+  wukong: 'monkeyking',
+  monkeyking: 'monkeyking',
+  bardo: 'bard',
+  bard: 'bard',
+  nunuywillump: 'nunu',
+  nunuwillump: 'nunu',
+  nunu: 'nunu',
+  renataglasc: 'renata',
+  renata: 'renata',
+  maestroyi: 'masteryi',
+  masteryi: 'masteryi',
+  fiddlesticks: 'fiddlesticks',
+  fiddlestick: 'fiddlesticks',
+  jarvaniv: 'jarvaniv',
+  xinzhao: 'xinzhao',
+  leesin: 'leesin',
+  twistedfate: 'twistedfate',
+  missfortune: 'missfortune',
+  tahmkench: 'tahmkench',
+  aurelionsol: 'aurelionsol',
+  drmundo: 'drmundo',
+  mundo: 'drmundo',
+  belveth: 'belveth',
+  chogath: 'chogath',
+  kaisa: 'kaisa',
+  khazix: 'khazix',
+  kogmaw: 'kogmaw',
+  ksante: 'ksante',
+  reksai: 'reksai',
+  velkoz: 'velkoz'
+};
+
+function cleanChampSlug(v = '') {
+  return String(v || '').replace(/[^a-z0-9]/gi, '').toLowerCase();
+}
+
 // Data Dragon metadata cache (champions, runes, spells)
 let ddragonCatalog = null;
 export async function getDDragonCatalog() {
   if (ddragonCatalog) return ddragonCatalog;
   try {
     const [champRes, runesRes, itemEsRes, itemEnRes] = await Promise.all([
-      fetch(`https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/data/es_ES/champion.json`).then(r => r.json()),
-      fetch(`https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/data/es_ES/runesReforged.json`).then(r => r.json()),
-      fetch(`https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/data/es_ES/item.json`).then(r => r.json()),
+      fetch(`https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/data/es_MX/champion.json`).then(r => r.json()),
+      fetch(`https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/data/es_MX/runesReforged.json`).then(r => r.json()),
+      fetch(`https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/data/es_MX/item.json`).then(r => r.json()),
       fetch(`https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/data/en_US/item.json`).then(r => r.json())
     ]);
 
     const champById = {};
     const champByName = {};
+    const champBySlug = {};
     const champList = [];
     for (const [ddKey, ch] of Object.entries(champRes.data || {})) {
       const numId = Number(ch.key);
@@ -569,23 +607,34 @@ export async function getDDragonCatalog() {
       champById[numId] = entry;
       champByName[ch.name.toLowerCase()] = entry;
       champByName[ddKey.toLowerCase()] = entry;
+      const slugDd = cleanChampSlug(ddKey);
+      const slugEs = cleanChampSlug(ch.name);
+      if (slugDd) champBySlug[slugDd] = entry;
+      if (slugEs) champBySlug[slugEs] = entry;
       champList.push(entry);
     }
     champList.sort((a, b) => a.name.localeCompare(b.name, 'es'));
 
     const runeById = {};
     for (const tree of runesRes || []) {
+      const treeIconUrl = `https://ddragon.leagueoflegends.com/cdn/img/${tree.icon}`;
       runeById[tree.id] = {
         id: tree.id,
         name: tree.name,
-        icon: `https://ddragon.leagueoflegends.com/cdn/img/${tree.icon}`
+        icon: treeIconUrl,
+        treeId: tree.id,
+        treeName: tree.name,
+        treeIcon: treeIconUrl
       };
       for (const slot of tree.slots || []) {
         for (const r of slot.runes || []) {
           runeById[r.id] = {
             id: r.id,
             name: r.name,
-            icon: `https://ddragon.leagueoflegends.com/cdn/img/${r.icon}`
+            icon: `https://ddragon.leagueoflegends.com/cdn/img/${r.icon}`,
+            treeId: tree.id,
+            treeName: tree.name,
+            treeIcon: treeIconUrl
           };
         }
       }
@@ -610,24 +659,27 @@ export async function getDDragonCatalog() {
       }
     }
 
-    ddragonCatalog = { version: DDRAGON_VER, champById, champByName, champList, runeById, items };
+    ddragonCatalog = { version: DDRAGON_VER, champById, champByName, champBySlug, champList, runeById, items };
     return ddragonCatalog;
   } catch (err) {
     console.error('DataDragon catalog load warning:', err.message);
-    return { version: DDRAGON_VER, champById: {}, champByName: {}, champList: [], runeById: {}, items: {} };
+    return { version: DDRAGON_VER, champById: {}, champByName: {}, champBySlug: {}, champList: [], runeById: {}, items: {} };
   }
 }
 
 const SPELL_FILES = {
-  1: { name: 'Limpiar', file: 'SummonerBoost.png' },
-  3: { name: 'Extenuar', file: 'SummonerExhaust.png' },
+  1: { name: 'Purificación', file: 'SummonerBoost.png' },
+  3: { name: 'Extenuación', file: 'SummonerExhaust.png' },
   4: { name: 'Destello', file: 'SummonerFlash.png' },
-  6: { name: 'Fantasmal', file: 'SummonerHaste.png' },
-  7: { name: 'Curar', file: 'SummonerHeal.png' },
-  11: { name: 'Aplastar', file: 'SummonerSmite.png' },
-  12: { name: 'Teleportar', file: 'SummonerTeleport.png' },
-  14: { name: 'Prender', file: 'SummonerDot.png' },
-  21: { name: 'Barrera', file: 'SummonerBarrier.png' }
+  6: { name: 'Fantasma', file: 'SummonerHaste.png' },
+  7: { name: 'Curación', file: 'SummonerHeal.png' },
+  11: { name: 'Castigo', file: 'SummonerSmite.png' },
+  12: { name: 'Teleportación', file: 'SummonerTeleport.png' },
+  14: { name: 'Ignición', file: 'SummonerDot.png' },
+  21: { name: 'Barrera', file: 'SummonerBarrier.png' },
+  30: { name: '¡Por el Rey!', file: 'SummonerPoroRecall.png' },
+  31: { name: 'Disporo', file: 'SummonerPoroThrow.png' },
+  32: { name: 'Marca', file: 'SummonerSnowball.png' }
 };
 
 export function resolveSpell(spellId) {
@@ -640,25 +692,36 @@ export function resolveSpell(spellId) {
 }
 
 export function resolveChampImages(catalog, champId, champName) {
-  const byId = catalog.champById?.[champId];
-  const byName = champName ? catalog.champByName?.[champName.toLowerCase()] : null;
-  const hit = byId || byName;
+  const cid = Number(champId || 0);
+  const byId = cid > 0 ? catalog?.champById?.[cid] : null;
+  const lowName = champName ? String(champName).trim().toLowerCase() : '';
+  const slug = cleanChampSlug(champName);
+  const aliased = CHAMP_SLUG_ALIASES[slug] || slug;
+  const byName = lowName ? catalog?.champByName?.[lowName] : null;
+  const bySlug = aliased
+    ? (catalog?.champBySlug?.[aliased] || catalog?.champBySlug?.[slug] || catalog?.champByName?.[aliased])
+    : null;
+  const hit = byId || byName || bySlug;
   if (hit) {
     return {
+      id: hit.id,
       name: hit.name,
       ddKey: hit.ddKey,
       icon: hit.icon,
-      fallbackIcon: `https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/champion-icons/${champId || -1}.png`,
+      fallbackIcon: `https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/champion-icons/${hit.id || cid || -1}.png`,
       splash: hit.splash
     };
   }
-  const safeKey = (champName || 'Unknown').replace(/[^A-Za-z]/g, '');
+  const safeKey = (champName || 'Unknown').replace(/[^A-Za-z0-9]/g, '');
   return {
-    name: champName || `Champ ${champId}`,
+    id: cid > 0 ? cid : 0,
+    name: champName || `Champ ${cid || champId || ''}`.trim(),
     ddKey: safeKey,
-    icon: `https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/champion-icons/${champId || -1}.png`,
+    icon: cid > 0
+      ? `https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/champion-icons/${cid}.png`
+      : `https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/img/champion/${safeKey}.png`,
     fallbackIcon: `https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/img/champion/${safeKey}.png`,
-    splash: `https://ddragon.leagueoflegends.com/cdn/img/champion/splash/Yasuo_0.jpg`
+    splash: `https://ddragon.leagueoflegends.com/cdn/img/champion/splash/${safeKey || 'Yasuo'}_0.jpg`
   };
 }
 
@@ -741,17 +804,17 @@ function buildHighEloDiagnostics(summoner, matches, catalog, mayhemItemsById = {
 
     if (c.id === 157) { // Yasuo
       leakTitle = 'Sobreextensión sin Visión Profunda (Pinks = 0.12/partida · 6.0 muertes)';
-      leakDiagnosis = `Dominas el microjuego 1v1 (${soloKillsPg.toFixed(2)} solo kills/partida; sacas solo kill en el ${soloKillGameRate.toFixed(0)}% de tus partidas y ${csAt10?.toFixed(1) || '77.7'} CS@10), y conviertes presión lateral en ${turretKillsPg.toFixed(2)} torres/partida (${Math.round(turretDmgPg).toLocaleString('es-ES')} daño a estructuras). Sin embargo, promedias ${deathsPg.toFixed(2)} muertes/partida con solo ${controlWardsPg.toFixed(2)} Control Wards/partida (${b.vision_ward || 0} pinks en ${games} partidas), entregando shutdowns en sidelane o tras pushear oleada 3–4 sin trackear jungla/support.`;
+      leakDiagnosis = `Dominas el microjuego 1v1 (${soloKillsPg.toFixed(2)} solo kills/partida; sacas solo kill en el ${soloKillGameRate.toFixed(0)}% de tus partidas y ${csAt10?.toFixed(1) || '77.7'} CS@10), y conviertes presión lateral en ${turretKillsPg.toFixed(2)} torres/partida (${Math.round(turretDmgPg).toLocaleString('es-MX')} daño a estructuras). Sin embargo, promedias ${deathsPg.toFixed(2)} muertes/partida con solo ${controlWardsPg.toFixed(2)} Control Wards/partida (${b.vision_ward || 0} pinks en ${games} partidas), entregando shutdowns en sidelane o tras pushear oleada 3–4 sin trackear jungla/support.`;
       targets = [
         `Bajar muertes medias de ${deathsPg.toFixed(1)} → ≤ 4.2 muertes/partida abortando trades en T2 enemiga cuando jungla/support desaparecen del minimapa > 6s.`,
         `Subir Control Wards de ${controlWardsPg.toFixed(2)} → ≥ 1.8/partida colocadas en bush profundo del cuadrante donde haces splitpush 45s antes de objetivo.`
       ];
     } else if (c.id === 84) { // Akali
       leakTitle = 'Caída de CS/min Post-14 y Baja Conversión Estructural tras Snowball';
-      leakDiagnosis = `Generas ventaja de asesinato brutal (${soloKillsPg.toFixed(2)} solo kills/partida en el ${soloKillGameRate.toFixed(0)}% de partidas), pero tu WR cae al ${winRate.toFixed(1)}% porque tu CS global baja a ${csPerMin.toFixed(2)} CS/min (abandonas la recogida de oleadas laterales en mid-game), tu conversión en estructuras/objetivos es la mitad que con Yasuo (${turretKillsPg.toFixed(2)} torres y ${Math.round(objDmgPg).toLocaleString('es-ES')} daño a objetivos/partida) y mueres ${deathsPg.toFixed(2)} veces/partida entregando recompensas de Sello Oscuro/Mejai.`;
+      leakDiagnosis = `Generas ventaja de asesinato brutal (${soloKillsPg.toFixed(2)} solo kills/partida en el ${soloKillGameRate.toFixed(0)}% de partidas), pero tu WR cae al ${winRate.toFixed(1)}% porque tu CS global baja a ${csPerMin.toFixed(2)} CS/min (abandonas la recogida de oleadas laterales en mid-game), tu conversión en estructuras/objetivos es la mitad que con Yasuo (${turretKillsPg.toFixed(2)} torres y ${Math.round(objDmgPg).toLocaleString('es-MX')} daño a objetivos/partida) y mueres ${deathsPg.toFixed(2)} veces/partida entregando recompensas de El Sello de la Oscuridad/Mejai.`;
       targets = [
         `Subir de ${csPerMin.toFixed(2)} → ≥ 7.3 CS/min cobrando siempre la oleada de sidelane a T-50s antes de rotar al bolsillo de flanqueo con W/TP.`,
-        `Reducir muertes de ${deathsPg.toFixed(1)} → ≤ 4.0/partida respetando la ventana de 2.5s (R1→W→R2) y comprando Bastón del Vacío en 3.er slot + Zhonya en 4.º.`
+        `Reducir muertes de ${deathsPg.toFixed(1)} → ≤ 4.0/partida respetando la ventana de 2.5s (R1→W→R2) y comprando Báculo del Vacío en 3.er slot + Zhonya en 4.º.`
       ];
     } else if (c.id === 777) { // Yone
       leakTitle = 'Disciplina de Ventana de E en Sidelane y Preparación de Visión';

@@ -21,18 +21,57 @@ import {
 const POSSIBLE_LOL_DIRS = [
   process.env.LOL_INSTALL_DIR,
   'C:\\Riot Games\\League of Legends',
+  'C:\\Program Files\\Riot Games\\League of Legends',
+  'C:\\Program Files (x86)\\Riot Games\\League of Legends',
+  'C:\\Games\\Riot Games\\League of Legends',
   'D:\\Riot Games\\League of Legends',
-  'E:\\Riot Games\\League of Legends'
+  'D:\\Program Files\\Riot Games\\League of Legends',
+  'D:\\Games\\Riot Games\\League of Legends',
+  'D:\\Juegos\\Riot Games\\League of Legends',
+  'E:\\Riot Games\\League of Legends',
+  'F:\\Riot Games\\League of Legends',
+  'G:\\Riot Games\\League of Legends'
 ].filter(Boolean);
 
 // Riot's local LCU & LiveClientData servers use Riot's local self-signed cert on 127.0.0.1
 const localHttpsAgent = new https.Agent({ rejectUnauthorized: false });
 
+function readRiotMetadataLolPath() {
+  const candidates = [
+    path.join(process.env.ProgramData || 'C:\\ProgramData', 'Riot Games', 'Metadata', 'league_of_legends.live', 'league_of_legends.live.product_settings.yaml'),
+    path.join(process.env.LOCALAPPDATA || '', 'Riot Games', 'League of Legends')
+  ];
+  try {
+    if (fs.existsSync(candidates[0])) {
+      const txt = fs.readFileSync(candidates[0], 'utf8');
+      const m = txt.match(/product_install_full_path:\s*"?([^"\r\n]+)"?/i);
+      if (m?.[1]) {
+        const clean = m[1].trim().replace(/\//g, path.sep);
+        if (fs.existsSync(clean)) return clean;
+      }
+    }
+  } catch { /* ignore */ }
+  try {
+    if (candidates[1] && fs.existsSync(path.join(candidates[1], 'lockfile'))) return candidates[1];
+  } catch { /* ignore */ }
+  return null;
+}
+
+let _cachedLolDir = null;
 export function findLolDirectory() {
+  if (_cachedLolDir && fs.existsSync(_cachedLolDir)) return _cachedLolDir;
   for (const dir of POSSIBLE_LOL_DIRS) {
     try {
-      if (fs.existsSync(dir)) return dir;
+      if (fs.existsSync(dir)) {
+        _cachedLolDir = dir;
+        return dir;
+      }
     } catch { /* ignore */ }
+  }
+  const metaPath = readRiotMetadataLolPath();
+  if (metaPath) {
+    _cachedLolDir = metaPath;
+    return metaPath;
   }
   return null;
 }
@@ -614,20 +653,50 @@ export async function getOverlayLiveContext(catalog) {
   };
 }
 
+function extractRawChampAlias(rawChampionName = '') {
+  const raw = String(rawChampionName || '').trim();
+  if (!raw) return '';
+  if (raw.includes('/')) {
+    const m = raw.match(/Characters\/([^/]+)/i);
+    if (m?.[1]) return m[1];
+  }
+  return raw.split('_').pop() || '';
+}
+
+function resolveLivePlayerChamp(catalog, rawChampionName, championName) {
+  const rawAlias = extractRawChampAlias(rawChampionName);
+  if (rawAlias) {
+    const first = resolveChampImages(catalog || {}, 0, rawAlias);
+    if (first?.id > 0) return first;
+  }
+  if (championName) {
+    const second = resolveChampImages(catalog || {}, 0, championName);
+    if (second?.id > 0 || !rawAlias) return second;
+  }
+  return resolveChampImages(catalog || {}, 0, rawAlias || championName);
+}
+
 function buildInGameSnapshotFromLiveData(liveData, catalog, { queueId = 0, queueGameMode = '', gameflowSession = null } = {}) {
   if (!liveData?.allPlayers?.length) return null;
   const ap = liveData.activePlayer || {};
   const allPlayers = Array.isArray(liveData.allPlayers) ? liveData.allPlayers : [];
   const toItems = raw => (Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? Object.values(raw) : []));
-  const meRow = allPlayers.find(p =>
-    (ap.riotId && p.riotId === ap.riotId) ||
-    (ap.summonerName && p.summonerName === ap.summonerName)
-  ) || allPlayers[0] || {};
+  const normId = s => String(s || '').trim().toLowerCase();
+  const apRiot = normId(ap.riotId || (ap.riotIdGameName && ap.riotIdTagLine ? `${ap.riotIdGameName}#${ap.riotIdTagLine}` : ''));
+  const apSum = normId(ap.summonerName || ap.riotIdGameName || '');
+  const apBase = apRiot.includes('#') ? apRiot.split('#')[0] : '';
+  const meRow = allPlayers.find(p => {
+    const pRiot = normId(p.riotId || (p.riotIdGameName && p.riotIdTagLine ? `${p.riotIdGameName}#${p.riotIdTagLine}` : ''));
+    const pSum = normId(p.summonerName || p.riotIdGameName || '');
+    return (apRiot && pRiot && pRiot === apRiot) ||
+      (apSum && pSum && pSum === apSum) ||
+      (apBase && pSum && pSum === apBase);
+  }) || allPlayers[0] || {};
   const myTeamTag = meRow.team || 'ORDER';
 
   const toParticipant = (e) => {
-    const rawAlias = String(e.rawChampionName || '').split('_').pop() || '';
-    const imgs = resolveChampImages(catalog || {}, 0, rawAlias || e.championName);
+    const rawAlias = extractRawChampAlias(e.rawChampionName);
+    const imgs = resolveLivePlayerChamp(catalog, e.rawChampionName, e.championName);
     const pos = normalizePosition(e.position);
     return {
       id: imgs.id || 0,
@@ -635,7 +704,7 @@ function buildInGameSnapshotFromLiveData(liveData, catalog, { queueId = 0, queue
       ddKey: imgs.ddKey || rawAlias,
       icon: imgs.icon || '',
       role: pos,
-      championName: e.championName,
+      championName: imgs.name || e.championName,
       position: pos,
       level: e.level,
       kills: e.scores?.kills || 0,
@@ -655,14 +724,14 @@ function buildInGameSnapshotFromLiveData(liveData, catalog, { queueId = 0, queue
   const enemyJunglerRow = allPlayers.find(p =>
     p.team !== myTeamTag &&
     (normalizePosition(p.position) === 'JGL' ||
-      /smite|aplastar/i.test(p.summonerSpells?.summonerSpellOne?.displayName || '') ||
-      /smite|aplastar/i.test(p.summonerSpells?.summonerSpellTwo?.displayName || ''))
+      /smite|aplastar|castigo/i.test(p.summonerSpells?.summonerSpellOne?.displayName || '') ||
+      /smite|aplastar|castigo/i.test(p.summonerSpells?.summonerSpellTwo?.displayName || ''))
   );
   const directEnemyRow = enemies.find(e => e.position === myPos) || enemies[0] || null;
 
   const effectiveMode = String(liveData.gameData?.gameMode || queueGameMode || 'CLASSIC');
-  const rawChampAlias = String(meRow.rawChampionName || '').split('_').pop() || '';
-  const myImgs = resolveChampImages(catalog || {}, 0, rawChampAlias || meRow.championName);
+  const rawChampAlias = extractRawChampAlias(meRow.rawChampionName);
+  const myImgs = resolveLivePlayerChamp(catalog, meRow.rawChampionName, meRow.championName);
   return {
     gameTimeSec,
     gameTimeFormatted: `${Math.floor(gameTimeSec / 60)}:${String(Math.floor(gameTimeSec % 60)).padStart(2, '0')}`,
@@ -697,7 +766,10 @@ function buildInGameSnapshotFromLiveData(liveData, catalog, { queueId = 0, queue
 function buildLoadingDraftFromSession(gameflowSession, currentSummoner, catalog, { queueId = 0, queueGameMode = '' } = {}) {
   const t1 = Array.isArray(gameflowSession?.gameData?.teamOne) ? gameflowSession.gameData.teamOne : [];
   const t2 = Array.isArray(gameflowSession?.gameData?.teamTwo) ? gameflowSession.gameData.teamTwo : [];
-  if (!t1.length && !t2.length) return null;
+  const selections = Array.isArray(gameflowSession?.gameData?.playerChampionSelections)
+    ? gameflowSession.gameData.playerChampionSelections
+    : [];
+  if (!t1.length && !t2.length && !selections.length) return null;
   const myPuuid = currentSummoner?.puuid || '';
   const mySumId = currentSummoner?.summonerId || 0;
   const myRiot = currentSummoner?.gameName && currentSummoner?.tagLine ? `${currentSummoner.gameName}#${currentSummoner.tagLine}`.toLowerCase() : '';
@@ -705,13 +777,23 @@ function buildLoadingDraftFromSession(gameflowSession, currentSummoner, catalog,
   const inT1 = t1.some(isMe);
   const myRaw = inT1 ? t1 : (t2.some(isMe) ? t2 : t1);
   const enRaw = myRaw === t1 ? t2 : t1;
+  const findSelectionCid = (p) => {
+    const direct = Number(p?.championId || 0);
+    if (direct > 0) return direct;
+    const hit = selections.find(s =>
+      (p?.puuid && s?.puuid === p.puuid) ||
+      (p?.summonerId && Number(s?.summonerId) === Number(p.summonerId)) ||
+      (p?.summonerInternalName && s?.summonerInternalName === p.summonerInternalName)
+    );
+    return Number(hit?.championId || 0);
+  };
   const mapSlot = (p) => {
-    const cid = Number(p?.championId || 0);
-    const imgs = cid ? resolveChampImages(catalog || {}, cid, null) : { id: 0, name: '', ddKey: '', icon: '' };
+    const cid = findSelectionCid(p);
+    const imgs = cid > 0 ? resolveChampImages(catalog || {}, cid, null) : { id: 0, name: '', ddKey: '', icon: '' };
     const role = normalizePosition(p?.selectedPosition) || 'FLEX';
     return { id: imgs.id || cid, name: imgs.name || '', ddKey: imgs.ddKey || '', icon: imgs.icon || '', role, position: role, championName: imgs.name || '' };
   };
-  const meRaw = myRaw.find(isMe) || myRaw[0];
+  const meRaw = myRaw.find(isMe) || myRaw[0] || selections.find(isMe) || selections[0];
   const meSlot = mapSlot(meRaw);
   const allies = myRaw.filter(p => p !== meRaw).map(mapSlot).filter(s => s.id > 0);
   const enemies = enRaw.map(mapSlot).filter(s => s.id > 0);
@@ -745,7 +827,7 @@ export async function getLiveClientSnapshot(catalog, roleRates = null) {
   const lock = readLockfile();
 
   if (!lock) {
-    const liveNoLock = await fetchLiveInGameData(450);
+    const liveNoLock = await fetchLiveInGameData(950);
     const inGameNoLock = buildInGameSnapshotFromLiveData(liveNoLock, catalog);
     if (inGameNoLock) {
       return {
@@ -800,13 +882,18 @@ export async function getLiveClientSnapshot(catalog, roleRates = null) {
   let champSelect = null;
   if (phase === 'ChampSelect') {
     try {
-      const [session, rates] = await Promise.all([
+      const [session, rates, currentRunePage, itemSetsDoc] = await Promise.all([
         lcuRequest(lock, 'GET', '/lol-champ-select/v1/session'),
-        roleRates ? Promise.resolve(roleRates) : getChampionRoleRates()
+        roleRates ? Promise.resolve(roleRates) : getChampionRoleRates(),
+        lcuRequest(lock, 'GET', '/lol-perks/v1/currentpage', null, 700).catch(() => null),
+        currentSummoner?.summonerId
+          ? lcuRequest(lock, 'GET', `/lol-item-sets/v1/item-sets/${currentSummoner.summonerId}/sets`, null, 700).catch(() => null)
+          : Promise.resolve(null)
       ]);
       if (session) {
         const localCellId = session.localPlayerCellId;
-        const flatActions = (session.actions || []).flat();
+        const flatActions = (Array.isArray(session.actions) ? session.actions : []).flat().filter(Boolean);
+        const allyCellIds = new Set((session.myTeam || []).map(p => p.cellId));
 
         const myPickAction = flatActions.find(a => a.actorCellId === localCellId && a.type === 'pick' && !a.completed)
           || flatActions.find(a => a.actorCellId === localCellId && a.type === 'pick');
@@ -814,10 +901,14 @@ export async function getLiveClientSnapshot(catalog, roleRates = null) {
           || flatActions.find(a => a.actorCellId === localCellId && a.type === 'ban');
         const soloPractice = (session.myTeam || []).length === 1;
         const buildRawSlot = (player, isAlly) => {
-          const actionChampId = player.cellId === localCellId ? (myPickAction?.championId || 0) : 0;
-          const champId = player.championId || actionChampId || (isAlly ? player.championPickIntent : 0) || 0;
-          const isHover = !player.championId && Boolean(actionChampId || player.championPickIntent);
-          const imgs = champId ? resolveChampImages(catalog, champId, null) : null;
+          const lockedOrSelected = Number(player.championId) > 0 ? Number(player.championId) : 0;
+          const actorPick = flatActions.find(a => a.actorCellId === player.cellId && a.type === 'pick' && !a.completed && Number(a.championId) > 0)
+            || flatActions.find(a => a.actorCellId === player.cellId && a.type === 'pick' && Number(a.championId) > 0);
+          const actionChampId = Number(actorPick?.championId || 0);
+          const intentChampId = isAlly && Number(player.championPickIntent) > 0 ? Number(player.championPickIntent) : 0;
+          const champId = lockedOrSelected || actionChampId || intentChampId || 0;
+          const isHover = !lockedOrSelected && Boolean(actionChampId || intentChampId);
+          const imgs = champId > 0 ? resolveChampImages(catalog, champId, null) : null;
           const explicitPos = normalizePosition(player.assignedPosition) || (soloPractice && player.cellId === localCellId ? 'MID' : '');
           return {
             cellId: player.cellId,
@@ -851,7 +942,7 @@ export async function getLiveClientSnapshot(catalog, roleRates = null) {
           .filter(p => p.championId > 0);
         const theirTeam = predictTeamRoles(rawTheirPicked, rates, catalog?.champList || []);
 
-        const me = rawMyTeam.find(p => p.isLocalPlayer) || myTeam.find(p => p.isLocalPlayer) || { role: 'MID' };
+        const me = myTeam.find(p => p.isLocalPlayer) || rawMyTeam.find(p => p.isLocalPlayer) || { role: 'MID' };
         const myPos = me.role || 'MID';
 
         const enemySameRole = theirTeam.find(e => e.role === myPos && e.championId > 0);
@@ -860,16 +951,42 @@ export async function getLiveClientSnapshot(catalog, roleRates = null) {
         const draftCompleted = enemiesLockedCount >= 5 || timerPhase.toUpperCase() === 'FINALIZATION';
         const isBlindPick = !enemySameRole && !draftCompleted;
 
-        const allBanIds = [
+        const myRawBanIds = [
           ...(session.bans?.myTeamBans || []),
+          ...flatActions.filter(a => a.type === 'ban' && a.completed && a.championId > 0 && allyCellIds.has(a.actorCellId)).map(a => a.championId)
+        ].filter(id => id > 0);
+        const theirRawBanIds = [
           ...(session.bans?.theirTeamBans || []),
-          ...flatActions.filter(a => a.type === 'ban' && a.completed && a.championId > 0).map(a => a.championId)
-        ];
-        const uniqueBanIds = [...new Set(allBanIds.filter(id => id > 0))];
-        const bans = uniqueBanIds.map(id => {
+          ...flatActions.filter(a => a.type === 'ban' && a.completed && a.championId > 0 && !allyCellIds.has(a.actorCellId)).map(a => a.championId)
+        ].filter(id => id > 0);
+        const mapBanIds = list => [...new Set(list)].map(id => {
           const imgs = resolveChampImages(catalog, id, null);
           return { id, name: imgs.name, ddKey: imgs.ddKey, icon: imgs.icon };
         });
+        const myTeamBans = mapBanIds(myRawBanIds);
+        const theirTeamBans = mapBanIds(theirRawBanIds);
+        const allBanIds = [...myRawBanIds, ...theirRawBanIds];
+        const bans = mapBanIds(allBanIds);
+
+        const rawLocalMyTeam = (session.myTeam || []).find(p => p.cellId === localCellId) || {};
+        const mySpell1Id = Number(me.spell1Id || rawLocalMyTeam.spell1Id || 0);
+        const mySpell2Id = Number(me.spell2Id || rawLocalMyTeam.spell2Id || 0);
+        const timeLeftSec = Math.max(0, Math.ceil(Number(session.timer?.adjustedTimeLeftInPhase || session.timer?.timeLeftInPhase || 0) / 1000));
+        const lcuRunePage = currentRunePage ? {
+          name: String(currentRunePage.name || ''),
+          primaryStyleId: Number(currentRunePage.primaryStyleId || 0),
+          subStyleId: Number(currentRunePage.subStyleId || 0),
+          selectedPerkIds: Array.isArray(currentRunePage.selectedPerkIds) ? currentRunePage.selectedPerkIds.map(Number) : []
+        } : null;
+        const lcuSyncedItemSets = Array.isArray(itemSetsDoc?.itemSets)
+          ? itemSetsDoc.itemSets
+              .filter(s => String(s.uid || '').startsWith('mava-coach-') || String(s.title || '').startsWith('[MAVA COACH]'))
+              .map(s => ({
+                uid: String(s.uid || ''),
+                title: String(s.title || ''),
+                associatedChampions: Array.isArray(s.associatedChampions) ? s.associatedChampions.map(Number) : []
+              }))
+          : [];
 
         const benchChampions = (session.benchChampions || []).map(bc => {
           const cid = Number(bc?.championId || bc || 0);
@@ -907,28 +1024,44 @@ export async function getLiveClientSnapshot(catalog, roleRates = null) {
           draftCompleted,
           enemiesPickedCount: enemiesLockedCount,
           timerPhase,
+          timeLeftSec,
+          mySpell1Id,
+          mySpell2Id,
+          lcuRunePage,
+          lcuSyncedItemSets,
           benchEnabled: Boolean(session.benchEnabled),
           benchChampions,
           myTeam,
           theirTeam,
+          myTeamBans,
+          theirTeamBans,
           bans
         };
       }
     } catch { /* ignore transient session end */ }
   }
 
+  let effectivePhase = phase;
   let inGame = null;
   if (phase === 'GameStart' || phase === 'InProgress' || phase === 'Reconnect') {
-    const liveData = await fetchLiveInGameData(phase === 'GameStart' ? 500 : 1000);
+    const liveData = await fetchLiveInGameData(phase === 'GameStart' ? 650 : 1000);
     inGame = buildInGameSnapshotFromLiveData(liveData, catalog, { queueId, queueGameMode, gameflowSession })
       || buildLoadingDraftFromSession(gameflowSession, currentSummoner, catalog, { queueId, queueGameMode });
+  } else if (phase !== 'ChampSelect') {
+    // Also probe LiveClientData port 2999 directly in case Practice Tool / Custom lagged on LCU gameflow-phase
+    const liveData = await fetchLiveInGameData(550);
+    const liveSnap = buildInGameSnapshotFromLiveData(liveData, catalog, { queueId, queueGameMode, gameflowSession });
+    if (liveSnap) {
+      inGame = liveSnap;
+      effectivePhase = 'InProgress';
+    }
   }
 
   return {
     lcuConnected: true,
     lolInstalled: true,
     lolDir: lock.lolDir,
-    phase,
+    phase: effectivePhase,
     queueId,
     gameMode: inGame?.gameMode || queueGameMode,
     isMayhem: Boolean(inGame?.isMayhem || isMayhemQueue(queueId, queueGameMode, { gfSession: gameflowSession })),

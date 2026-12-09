@@ -6,70 +6,72 @@ const RUNE_DD = 'https://ddragon.leagueoflegends.com/cdn/img/perk-images/Styles'
 
 export const ITEMS_DB = {
   dbow: { id: '1086', name: 'Arco de Doran', en: "Doran's Bow", gold: 400, icon: `${DD}/1086.png`, stats: '+7 AD · +15% Velocidad de Ataque · +1.5% Omnisucción' },
-  dring: { id: '1056', name: 'Anillo de Doran', en: "Doran's Ring", gold: 400, icon: `${DD}/1056.png`, stats: '+18 AP · +90 HP · Drenaje (cura sin maná) · +5 daño a súbditos' },
+  dring: { id: '1056', name: 'Sortija de Doran', en: "Doran's Ring", gold: 400, icon: `${DD}/1056.png`, stats: '+18 AP · +90 HP · Drenaje (cura sin maná) · +5 daño a súbditos' },
   dblade: { id: '1055', name: 'Espada de Doran', en: "Doran's Blade", gold: 450, icon: `${DD}/1055.png`, stats: '+10 AD · +80 HP · +3% Robo de vida' },
   dshield: { id: '1054', name: 'Escudo de Doran', en: "Doran's Shield", gold: 450, icon: `${DD}/1054.png`, stats: '+110 HP · Regeneración anti-poke post-daño' },
   boots: { id: '1001', name: 'Botas', en: 'Boots', gold: 300, icon: `${DD}/1001.png`, stats: '+25 Velocidad de Movimiento' },
   dagger: { id: '1042', name: 'Daga', en: 'Dagger', gold: 250, icon: `${DD}/1042.png`, stats: '+10% Velocidad de Ataque' },
   longsword: { id: '1036', name: 'Espada Larga', en: 'Long Sword', gold: 350, icon: `${DD}/1036.png`, stats: '+10 AD' },
   cloak: { id: '1018', name: 'Capa de Agilidad', en: 'Cloak of Agility', gold: 600, icon: `${DD}/1018.png`, stats: '+15% Probabilidad de Crítico (30% en Yasuo/Yone)' },
-  pickaxe: { id: '1037', name: 'Pico', en: 'Pickaxe', gold: 875, icon: `${DD}/1037.png`, stats: '+25 AD' },
+  pickaxe: { id: '1037', name: 'Picacha', en: 'Pickaxe', gold: 875, icon: `${DD}/1037.png`, stats: '+25 AD' },
   bfsword: { id: '1038', name: 'Espadón', en: 'B.F. Sword', gold: 1300, icon: `${DD}/1038.png`, stats: '+40 AD' },
-  slingshot: { id: '3144', name: 'Honda de Explorador', en: "Scout's Slingshot", gold: 600, icon: `${DD}/3144.png`, stats: '+20% Velocidad de Ataque · Daño extra de ráfaga' },
-  recurve: { id: '1043', name: 'Arco Curvo', en: 'Recurve Bow', gold: 700, icon: `${DD}/1043.png`, stats: '+15% AS · +15 daño físico al impacto' },
+  slingshot: { id: '3144', name: 'Honda del Explorador', en: "Scout's Slingshot", gold: 600, icon: `${DD}/3144.png`, stats: '+20% Velocidad de Ataque · Daño extra de ráfaga' },
+  recurve: { id: '1043', name: 'Arco Recurvado', en: 'Recurve Bow', gold: 700, icon: `${DD}/1043.png`, stats: '+15% AS · +15 daño físico al impacto' },
   vamp: { id: '1053', name: 'Cetro Vampírico', en: 'Vampiric Scepter', gold: 900, icon: `${DD}/1053.png`, stats: '+15 AD · +7% Robo de vida' },
-  noonquiver: { id: '6670', name: 'Carcaj del Mediodía', en: 'Noonquiver', gold: 1300, icon: `${DD}/6670.png`, stats: '+25 AD · +20% Crítico' },
-  exec: { id: '3123', name: 'Llamada del Verdugo', en: "Executioner's Calling", gold: 800, icon: `${DD}/3123.png`, stats: '+15 AD · 40% Heridas Graves' },
+  noonquiver: { id: '6670', name: 'Carcaj de Mediodía', en: 'Noonquiver', gold: 1300, icon: `${DD}/6670.png`, stats: '+25 AD · +20% Crítico' },
+  exec: { id: '3123', name: 'El Llamado del Verdugo', en: "Executioner's Calling", gold: 800, icon: `${DD}/3123.png`, stats: '+15 AD · 40% Heridas Graves' },
   qss: { id: '3140', name: 'Fajín de Mercurio', en: 'Quicksilver Sash', gold: 1300, icon: `${DD}/3140.png`, stats: '+30 MR · Activa: Limpia CC' },
 
   // Boots T2 & T3 (Patch 26.23)
-  berserkers: { id: '3006', name: 'Grebas de Berserker', en: "Berserker's Greaves", gold: 1100, icon: `${DD}/3006.png`, stats: '+25% AS · +45 MS (Tier 2)' },
-  gunmetal: { id: '3172', name: 'Gunmetal Greaves (T3)', en: 'Gunmetal Greaves', gold: 1100, icon: `${DD}/3172.png`, stats: '+45% AS · +5% Lifesteal · +45 MS (Tier 3 Nv.11)' },
-  immortalPath: { id: '3168', name: 'Immortal Path (T3)', en: 'Immortal Path', gold: 1100, icon: `${DD}/3168.png`, stats: 'Botas T3 Defensivas (0% AS — rompe cap Q)' },
-  armoredAdv: { id: '3174', name: 'Avance Blindado (T3)', en: 'Armored Advance', gold: 1200, icon: `${DD}/3174.png`, stats: 'Armadura + Reducción AA + Escudo físico T3' },
-  chainlaced: { id: '3173', name: 'Trituradoras Encadenadas (T3)', en: 'Chainlaced Crushers', gold: 1250, icon: `${DD}/3173.png`, stats: 'MR + Tenacidad + Escudo mágico T3' },
-  sorcs: { id: '3020', name: 'Botas de Hechicero', en: "Sorcerer's Shoes", gold: 1100, icon: `${DD}/3020.png`, stats: '+12 Penetración Mágica · +45 MS (Tier 2)' },
-  spellslingers: { id: '3175', name: "Spellslinger's Shoes (T3)", en: "Spellslinger's Shoes", gold: 1100, icon: `${DD}/3175.png`, stats: '+20 MPen plana · +8% MPen · +45 MS (Tier 3 Nv.11)' },
+  berserkers: { id: '3006', name: 'Grebas del Berserker', en: "Berserker's Greaves", gold: 1100, icon: `${DD}/3006.png`, stats: '+25% AS · +45 MS (Tier 2)' },
+  gunmetal: { id: '3172', name: 'Grebas de Armacero (T3)', en: 'Gunmetal Greaves', gold: 1100, icon: `${DD}/3172.png`, stats: '+45% AS · +5% Lifesteal · +45 MS (Tier 3 Nv.11)' },
+  immortalPath: { id: '3168', name: 'Camino Inmortal (T3)', en: 'Immortal Path', gold: 1100, icon: `${DD}/3168.png`, stats: 'Botas T3 Defensivas (0% AS — rompe cap Q)' },
+  armoredAdv: { id: '3174', name: 'Blindadas de Avance (T3)', en: 'Armored Advance', gold: 1200, icon: `${DD}/3174.png`, stats: 'Armadura + Reducción AA + Escudo físico T3' },
+  steelcaps: { id: '3047', name: 'Punteras de Acero Revestidas', en: 'Plated Steelcaps', gold: 1200, icon: `${DD}/3047.png`, stats: '+25 Armadura · Reduce daño de ataques básicos (Tier 2)' },
+  chainlaced: { id: '3173', name: 'Trituradoras Aceradas (T3)', en: 'Chainlaced Crushers', gold: 1250, icon: `${DD}/3173.png`, stats: 'MR + Tenacidad + Escudo mágico T3' },
+  mercs: { id: '3111', name: 'Botas de Mercurio', en: "Mercury's Treads", gold: 1250, icon: `${DD}/3111.png`, stats: '+20 MR · +30% Tenacidad (Tier 2)' },
+  sorcs: { id: '3020', name: 'Botas del Hechicero', en: "Sorcerer's Shoes", gold: 1100, icon: `${DD}/3020.png`, stats: '+12 Penetración Mágica · +45 MS (Tier 2)' },
+  spellslingers: { id: '3175', name: 'Zapatos de Lanzahechizos (T3)', en: "Spellslinger's Shoes", gold: 1100, icon: `${DD}/3175.png`, stats: '+20 MPen plana · +8% MPen · +45 MS (Tier 3 Nv.11)' },
 
   // AD / Skirmisher Legendaries
-  bork: { id: '3153', name: 'Hoja del Rey Arruinado', en: 'Blade of The Ruined King', gold: 3200, icon: `${DD}/3153.png`, stats: '+40 AD · +25% AS · +10% Lifesteal · %HP actual on-hit' },
+  bork: { id: '3153', name: 'Espada del Rey Arruinado', en: 'Blade of The Ruined King', gold: 3200, icon: `${DD}/3153.png`, stats: '+40 AD · +25% AS · +10% Lifesteal · %HP actual on-hit' },
   shieldbow: { id: '6673', name: 'Arcoescudo Inmortal', en: 'Immortal Shieldbow', gold: 3000, icon: `${DD}/6673.png`, stats: '+55 AD · +25% Crit (50% Yasuo/Yone) · Escudo Salvavidas' },
-  ie: { id: '3031', name: 'Filo Infinito', en: 'Infinity Edge', gold: 3500, icon: `${DD}/3031.png`, stats: '+65 AD · +25% Crit (50% Yasuo/Yone) · +40% Daño Crítico' },
-  dd: { id: '6333', name: 'Baile de la Muerte', en: "Death's Dance", gold: 3300, icon: `${DD}/6333.png`, stats: '+60 AD · +50 Armadura · 30% Daño físico/mágico diferido' },
+  ie: { id: '3031', name: 'Filo del Infinito', en: 'Infinity Edge', gold: 3500, icon: `${DD}/3031.png`, stats: '+65 AD · +25% Crit (50% Yasuo/Yone) · +40% Daño Crítico' },
+  dd: { id: '6333', name: 'Danza de la Muerte', en: "Death's Dance", gold: 3300, icon: `${DD}/6333.png`, stats: '+60 AD · +50 Armadura · 30% Daño físico/mágico diferido' },
   ldr: { id: '3036', name: 'Recuerdos de Lord Dominik', en: "Lord Dominik's Regards", gold: 3300, icon: `${DD}/3036.png`, stats: '+35 AD · +25% Crit · +40% Penetración de Armadura' },
-  mortal: { id: '3033', name: 'Recordatorio Letal', en: 'Mortal Reminder', gold: 3000, icon: `${DD}/3033.png`, stats: '+35 AD · +25% Crit · +35% Pen Armadura · 40% Cortacuras' },
+  mortal: { id: '3033', name: 'Recordatorio Mortal', en: 'Mortal Reminder', gold: 3000, icon: `${DD}/3033.png`, stats: '+35 AD · +25% Crit · +35% Pen Armadura · 40% Cortacuras' },
   jaksho: { id: '6665', name: "Jak'Sho, el Proteico", en: "Jak'Sho, The Protean", gold: 3200, icon: `${DD}/6665.png`, stats: '+350 HP · +45 Armadura · +45 MR · +30% Resistencias bonus en combate' },
   bt: { id: '3072', name: 'La Sanguinaria', en: 'Bloodthirster', gold: 3400, icon: `${DD}/3072.png`, stats: '+80 AD · +15% Robo de vida · Escudo por sobrecuración' },
-  hubris: { id: '6697', name: 'Soberbia (Hubris)', en: 'Hubris', gold: 2800, icon: `${DD}/6697.png`, stats: '+60 AD · +18 Letalidad · AD escalable tras derribos' },
+  hubris: { id: '6697', name: 'Arrogancia', en: 'Hubris', gold: 2800, icon: `${DD}/6697.png`, stats: '+60 AD · +18 Letalidad · AD escalable tras derribos' },
   pd: { id: '3046', name: 'Bailarín Espectral', en: 'Phantom Dancer', gold: 2650, icon: `${DD}/3046.png`, stats: '+60% AS · +25% Crit · +10% Velocidad de Movimiento (Fantasmal)' },
-  kraken: { id: '6672', name: 'Verdugo de Krakens', en: 'Kraken Slayer', gold: 3000, icon: `${DD}/6672.png`, stats: '+45 AD · +40% AS · +4% MS · Daño cada 3er impacto' },
-  yuntal: { id: '3032', name: 'Flechas de los Yun Tal', en: 'Yun Tal Wildarrows', gold: 3000, icon: `${DD}/3032.png`, stats: '+50 AD · +45% AS · +25% Crit escalable (50% Yasuo/Yone) · +30% AS Ráfaga' },
-  collector: { id: '6676', name: 'La Recaudadora', en: 'The Collector', gold: 3000, icon: `${DD}/6676.png`, stats: '+50 AD · +10 Letalidad · +25% Crit · Ejecución <5% HP · +25G por kill' },
+  kraken: { id: '6672', name: 'Matakrakens', en: 'Kraken Slayer', gold: 3000, icon: `${DD}/6672.png`, stats: '+45 AD · +40% AS · +4% MS · Daño cada 3er impacto' },
+  yuntal: { id: '3032', name: 'Flechas Salvajes de Yun Tal', en: 'Yun Tal Wildarrows', gold: 3000, icon: `${DD}/3032.png`, stats: '+50 AD · +45% AS · +25% Crit escalable (50% Yasuo/Yone) · +30% AS Ráfaga' },
+  collector: { id: '6676', name: 'El Coleccionista', en: 'The Collector', gold: 3000, icon: `${DD}/6676.png`, stats: '+50 AD · +10 Letalidad · +25% Crit · Ejecución <5% HP · +25G por kill' },
   mejai: { id: '3041', name: 'Robaalmas de Mejai', en: "Mejai's Soulstealer", gold: 1500, icon: `${DD}/3041.png`, stats: '+20 AP · +100 HP · Hasta +125 AP y +10% MS por cargas de Gloria' },
-  wits: { id: '3091', name: 'Final del Ingenio', en: "Wit's End", gold: 2800, icon: `${DD}/3091.png`, stats: '+50% AS · +45 MR · +20% Tenacidad · On-hit mágico' },
-  ga: { id: '3026', name: 'Ángel de la Guarda', en: 'Guardian Angel', gold: 3200, icon: `${DD}/3026.png`, stats: '+55 AD · +45 Armadura · Renacimiento en estasis' },
-  kaenic: { id: '2504', name: 'Rookern Kaénico', en: 'Kaenic Rookern', gold: 2900, icon: `${DD}/2504.png`, stats: '+400 HP · +80 MR · Escudo anti-magia del 18% HP máx' },
+  wits: { id: '3091', name: 'Al Filo de la Cordura', en: "Wit's End", gold: 2800, icon: `${DD}/3091.png`, stats: '+50% AS · +45 MR · +20% Tenacidad · On-hit mágico' },
+  ga: { id: '3026', name: 'Ángel Guardián', en: 'Guardian Angel', gold: 3200, icon: `${DD}/3026.png`, stats: '+55 AD · +45 Armadura · Renacimiento en estasis' },
+  kaenic: { id: '2504', name: 'Rukerno Kaénico', en: 'Kaenic Rookern', gold: 2900, icon: `${DD}/2504.png`, stats: '+400 HP · +80 MR · Escudo anti-magia del 18% HP máx' },
   mercurial: { id: '3139', name: 'Cimitarra Mercurial', en: 'Mercurial Scimitar', gold: 3200, icon: `${DD}/3139.png`, stats: '+40 AD · +40 MR · +10% Lifesteal · Activa QSS + MS' },
 
   // AP / Akali Components & Legendaries
-  darkseal: { id: '1082', name: 'Sello Oscuro', en: 'Dark Seal', gold: 350, icon: `${DD}/1082.png`, stats: '+15 AP · +50 HP · Hasta +40 AP por cargas de gloria' },
-  amptome: { id: '1052', name: 'Tomo Amplificador', en: 'Amplifying Tome', gold: 400, icon: `${DD}/1052.png`, stats: '+20 AP' },
-  blasting: { id: '1026', name: 'Vara Explosiva', en: 'Blasting Wand', gold: 850, icon: `${DD}/1026.png`, stats: '+45 AP' },
+  darkseal: { id: '1082', name: 'El Sello de la Oscuridad', en: 'Dark Seal', gold: 350, icon: `${DD}/1082.png`, stats: '+15 AP · +50 HP · Hasta +40 AP por cargas de gloria' },
+  amptome: { id: '1052', name: 'Libro Amplificador', en: 'Amplifying Tome', gold: 400, icon: `${DD}/1052.png`, stats: '+20 AP' },
+  blasting: { id: '1026', name: 'Varita Explosiva', en: 'Blasting Wand', gold: 850, icon: `${DD}/1026.png`, stats: '+45 AP' },
   alternator: { id: '3145', name: 'Alternador Hextech', en: 'Hextech Alternator', gold: 1100, icon: `${DD}/3145.png`, stats: '+45 AP · Impacto relámpago cada 40s' },
   aether: { id: '3113', name: 'Brisa de Éter', en: 'Aether Wisp', gold: 900, icon: `${DD}/3113.png`, stats: '+30 AP · +4% Velocidad de Movimiento' },
   oblivion: { id: '3916', name: 'Orbe del Olvido', en: 'Oblivion Orb', gold: 800, icon: `${DD}/3916.png`, stats: '+25 AP · 40% Heridas Graves' },
   morello: { id: '3165', name: 'Morellonomicón', en: 'Morellonomicon', gold: 2850, icon: `${DD}/3165.png`, stats: '+75 AP · +350 HP · +15 AH · 40% Heridas Graves' },
-  guise: { id: '3147', name: 'Disfraz Encantado', en: 'Haunting Guise', gold: 1300, icon: `${DD}/3147.png`, stats: '+30 AP · +200 HP · +6% daño amplificado en combate' },
-  armguard: { id: '2421', name: 'Brazalete Quebrado', en: 'Shattered Armguard', gold: 1600, icon: `${DD}/2421.png`, stats: '+40 AP · +25 Armadura · 1 uso de Estasis' },
+  guise: { id: '3147', name: 'Antifaz Embrujado', en: 'Haunting Guise', gold: 1300, icon: `${DD}/3147.png`, stats: '+30 AP · +200 HP · +6% daño amplificado en combate' },
+  armguard: { id: '2421', name: 'Guardabrazo Fragmentado', en: 'Shattered Armguard', gold: 1600, icon: `${DD}/2421.png`, stats: '+40 AP · +25 Armadura · 1 uso de Estasis' },
   gunblade: { id: '3146', name: 'Sablepistola Hextech', en: 'Hextech Gunblade', gold: 3000, icon: `${DD}/3146.png`, stats: 'AD+AP Híbrido · +10% Omnivamp · Activa Relámpago + Slow (#1 Spike Akali)' },
-  shadowflame: { id: '4645', name: 'Llamasombría', en: 'Shadowflame', gold: 3200, icon: `${DD}/4645.png`, stats: '+110 AP · +15 MPen plana · Críticos mágicos bajo 40% HP' },
-  voidstaff: { id: '3135', name: 'Bastón del Vacío', en: 'Void Staff', gold: 3000, icon: `${DD}/3135.png`, stats: '+95 AP · +40% Penetración Mágica porcentual (Obligatorio Slot 4)' },
+  shadowflame: { id: '4645', name: 'Lumbría', en: 'Shadowflame', gold: 3200, icon: `${DD}/4645.png`, stats: '+110 AP · +15 MPen plana · Críticos mágicos bajo 40% HP' },
+  voidstaff: { id: '3135', name: 'Báculo del Vacío', en: 'Void Staff', gold: 3000, icon: `${DD}/3135.png`, stats: '+95 AP · +40% Penetración Mágica porcentual (Obligatorio Slot 4)' },
   zhonya: { id: '3157', name: 'Reloj de Arena de Zhonya', en: "Zhonya's Hourglass", gold: 3250, icon: `${DD}/3157.png`, stats: '+105 AP · +50 Armadura · Activa: 2.5s Estasis (cubre ventana R1→R2)' },
-  rabadon: { id: '3089', name: 'Sombrero Mortal de Rabadon', en: "Rabadon's Deathcap", gold: 3500, icon: `${DD}/3089.png`, stats: '+130 AP · +30% AP Total' },
-  liandry: { id: '6653', name: 'Tormento de Liandry', en: "Liandry's Torment", gold: 3000, icon: `${DD}/6653.png`, stats: '+70 AP · +300 HP · Quemadura %HP + +6% daño en peleas largas' },
+  rabadon: { id: '3089', name: 'Sombrero Mortífero de Rabadon', en: "Rabadon's Deathcap", gold: 3500, icon: `${DD}/3089.png`, stats: '+130 AP · +30% AP Total' },
+  liandry: { id: '6653', name: 'El Tormento de Liandry', en: "Liandry's Torment", gold: 3000, icon: `${DD}/6653.png`, stats: '+70 AP · +300 HP · Quemadura %HP + +6% daño en peleas largas' },
   lichbane: { id: '3100', name: 'Maldición del Liche', en: 'Lich Bane', gold: 2900, icon: `${DD}/3100.png`, stats: '+100 AP · +10 AH · +6% MS · Hoja Encantada (Reemplazo de botas Min 40+)' },
-  stormsurge: { id: '4646', name: 'Sobrecarga Tormentosa', en: 'Stormsurge', gold: 2800, icon: `${DD}/4646.png`, stats: '+90 AP · +15 MPen · +6% MS · Descarga explosiva' },
-  banshee: { id: '3102', name: 'Velo del Hada de la Muerte', en: "Banshee's Veil", gold: 3000, icon: `${DD}/3102.png`, stats: '+105 AP · +40 MR · Escudo de hechizos anti-CC de iniciación' }
+  stormsurge: { id: '4646', name: 'Descarga Tormentosa', en: 'Stormsurge', gold: 2800, icon: `${DD}/4646.png`, stats: '+90 AP · +15 MPen · +6% MS · Descarga explosiva' },
+  banshee: { id: '3102', name: 'Velo de la Banshee', en: "Banshee's Veil", gold: 3000, icon: `${DD}/3102.png`, stats: '+105 AP · +40 MR · Escudo de hechizos anti-CC de iniciación' }
 };
 
 export const CHAMPIONS_MATH = {
@@ -83,15 +85,15 @@ export const CHAMPIONS_MATH = {
     portrait: 'https://ddragon.leagueoflegends.com/cdn/16.23.1/img/champion/Yasuo.png',
     accent: '#38bdf8',
     laws: [
-      { label: 'Umbral Q Cap (1.33s)', value: '≥ 1.40 AS en frío', detail: 'Obligatorio para Airblade (E-Q+R) y Beyblade sin depender de cargar Compás Letal.' },
-      { label: 'Rush Línea Nv.9 (2,700G)', value: '189% Score (#1)', detail: 'Berserker + Arco Curvo + Cetro alcanza 1.44 AS en frío; duplica eficiencia vs ítem directo.' },
+      { label: 'Umbral Q Cap (1.33s)', value: '≥ 1.40 AS en frío', detail: 'Obligatorio para Airblade (E-Q+R) y Beyblade sin depender de cargar Cadencia Letal.' },
+      { label: 'Rush Línea Nv.9 (2,700G)', value: '189% Score (#1)', detail: 'Berserker + Arco Recurvado + Cetro alcanza 1.44 AS en frío; duplica eficiencia vs ítem directo.' },
       { label: 'Defensa Real Anti-CC', value: '55.1% DR (DD+Jak)', detail: 'Con Cortacuras 40% o bajo stun, Death\'s Dance + Jak\'Sho aplasta a La Sanguinaria.' }
     ],
     runes: {
-      keystone: { name: 'Compás Letal', icon: `${RUNE_DD}/Precision/LethalTempo/LethalTempoTemp.png` },
-      primary: ['Triunfo (curación en derribos + 20G)', 'Leyenda: Linaje (Robo de vida · con BORK+Botas ya sobra AS) — usa Presteza SOLO si vas Arcoescudo de 1.º', 'Derribado / Cut Down (+8% daño por encima del 60% HP)'],
+      keystone: { name: 'Cadencia Letal', icon: `${RUNE_DD}/Precision/LethalTempo/LethalTempoTemp.png` },
+      primary: ['Triunfo (curación en derribos + 20G)', 'Leyenda: Linaje (Robo de vida · con Espada del Rey+Botas ya sobra AS) — usa Celeridad SOLO si vas Arcoescudo de 1.º', 'Corte (+8% daño por encima del 60% HP)'],
       secondaryTree: { name: 'Valor', icon: `${RUNE_DD}/7204_Resolve.png` },
-      secondary: ['Revestimiento de Huesos (mitiga 90–180 de burst en trades clave)', 'Sobrecrecimiento (+3.5% HP máx a 120 súbditos)'],
+      secondary: ['Coraza Ósea (mitiga 90–180 de burst en trades clave)', 'Crecimiento Excesivo (+3.5% HP máx a 120 súbditos)'],
       shards: '+10% Velocidad de Ataque · +9 Fuerza Adaptable · +65 Vida Plana',
       skillOrder: 'Q > E > W (Nv.1 Q, Nv.2 E, Nv.3 W · Max Q Nv.9 → Max E Nv.13)'
     },
@@ -143,11 +145,11 @@ export const CHAMPIONS_MATH = {
       maxGold: 1300,
       defaultGold: 1250,
       carts: [
-        { name: '★ Arco Curvo + Botas + Daga', gold: 1250, items: ['recurve', 'boots', 'dagger'], as5: '1.18', harass: 490, allIn6: 1018, scoreLane: 447, scorePure: 385, tag: '#1 ÓPTIMO ESTÁNDAR', desc: '100% piezas hacia Berserker + BORK; casi triplica el Score de comprar Berserker directas.' },
-        { name: 'Arco Curvo + Espada Larga + Daga (s/ botas)', gold: 1300, items: ['recurve', 'longsword', 'dagger'], as5: '1.18', harass: 523, allIn6: 1084, scoreLane: 414, scorePure: 376, tag: 'DUELO MELEE PURO', desc: 'Máximo all-in cuerpo a cuerpo contra Yone/Sylas/Irelia cuando no necesitas esquivar skillshots.' },
-        { name: '★ Arco Curvo + Botas (Económico)', gold: 1000, items: ['recurve', 'boots'], as5: '1.11', harass: 485, allIn6: 968, scoreLane: 327, scorePure: 284, tag: '#1 A 1,000G', desc: 'Ahorras 100G frente a Berserker directas (+ Pink/Poción) y metes +41 más de daño en tradeo corto.' },
+        { name: '★ Arco Recurvado + Botas + Daga', gold: 1250, items: ['recurve', 'boots', 'dagger'], as5: '1.18', harass: 490, allIn6: 1018, scoreLane: 447, scorePure: 385, tag: '#1 ÓPTIMO ESTÁNDAR', desc: '100% piezas hacia Berserker + BORK; casi triplica el Score de comprar Berserker directas.' },
+        { name: 'Arco Recurvado + Espada Larga + Daga (s/ botas)', gold: 1300, items: ['recurve', 'longsword', 'dagger'], as5: '1.18', harass: 523, allIn6: 1084, scoreLane: 414, scorePure: 376, tag: 'DUELO MELEE PURO', desc: 'Máximo all-in cuerpo a cuerpo contra Yone/Sylas/Irelia cuando no necesitas esquivar skillshots.' },
+        { name: '★ Arco Recurvado + Botas (Económico)', gold: 1000, items: ['recurve', 'boots'], as5: '1.11', harass: 485, allIn6: 968, scoreLane: 327, scorePure: 284, tag: '#1 A 1,000G', desc: 'Ahorras 100G frente a Berserker directas (+ Pink/Poción) y metes +41 más de daño en tradeo corto.' },
         { name: 'Cetro Vampírico + Botas (Anti-Poke)', gold: 1200, items: ['vamp', 'boots'], as5: '1.00', harass: 479, allIn6: 924, scoreLane: 311, scorePure: 274, tag: 'ANTI-MAGO POKE', desc: 'Duplica tu curación en línea (224.5 Recov) contra Viktor/Orianna/Syndra manteniendo MS.' },
-        { name: 'Grebas de Berserker directas (Trampa)', gold: 1100, items: ['berserkers'], as5: '1.21', harass: 444, allIn6: 962, scoreLane: 175, scorePure: 128, tag: 'EVITAR (#ÚLTIMA)', desc: 'Pagas 300G de receta por +0 daño on-hit (+12.6 daño total tras gastar 1,100G).' }
+        { name: 'Grebas del Berserker directas (Trampa)', gold: 1100, items: ['berserkers'], as5: '1.21', harass: 444, allIn6: 962, scoreLane: 175, scorePure: 128, tag: 'EVITAR (#ÚLTIMA)', desc: 'Pagas 300G de receta por +0 daño on-hit (+12.6 daño total tras gastar 1,100G).' }
       ],
       shieldbowCarts: [
         { name: '★ Pico + Botas + Daga (Arcoescudo 1.º)', gold: 1425, items: ['pickaxe', 'boots', 'dagger'], as5: '1.08', harass: 515, allIn6: 1095, scoreLane: 462, scorePure: 420, tag: '#1 ARCOESCUDO 1.º', desc: '+25 AD hacia Arcoescudo + Botas + la Daga necesaria para no caer de 1.42 AS en Nv.11.' },
@@ -203,14 +205,14 @@ export const CHAMPIONS_MATH = {
     accent: '#fb7185',
     laws: [
       { label: 'Ratio AS Base (0.625)', value: 'BORK + Gunmetal = 1.55 AS', detail: 'Yone tiene menor AS base que Yasuo (0.625 vs 0.697): sin BORK en Nv.11 cae a 1.39 AS y pierde fluidez en Q y W.' },
-      { label: '1.er Back Nv.5 (1,250G)', value: '602% Score (#1)', detail: 'Arco Curvo + Botas + Daga (602%) aplasta a Grebas de Berserker directas (276% Score).' },
+      { label: '1.er Back Nv.5 (1,250G)', value: '602% Score (#1)', detail: 'Arco Recurvado + Botas + Daga (602%) aplasta a Grebas del Berserker directas (276% Score).' },
       { label: 'Super Build Nv.18 s/ Botas', value: '1.43 AS · 10,237 Ult', detail: 'En Nv.18 BORK mantiene 1.43 AS sin botas; venderlas por Hubris+BT o Jak\'Sho sube el Score a 962%–1044%.' }
     ],
     runes: {
-      keystone: { name: 'Compás Letal', icon: `${RUNE_DD}/Precision/LethalTempo/LethalTempoTemp.png` },
-      primary: ['Triunfo (curación en derribos + 20G)', 'Leyenda: Linaje (Robo de vida · con BORK+Botas ya sobra AS) — usa Presteza SOLO si vas Arcoescudo de 1.º', 'Derribado / Cut Down (+8% daño en apertura E+Q3+R >60% HP)'],
+      keystone: { name: 'Cadencia Letal', icon: `${RUNE_DD}/Precision/LethalTempo/LethalTempoTemp.png` },
+      primary: ['Triunfo (curación en derribos + 20G)', 'Leyenda: Linaje (Robo de vida · con Espada del Rey+Botas ya sobra AS) — usa Celeridad SOLO si vas Arcoescudo de 1.º', 'Corte (+8% daño en apertura E+Q3+R >60% HP)'],
       secondaryTree: { name: 'Valor', icon: `${RUNE_DD}/7204_Resolve.png` },
-      secondary: ['Revestimiento de Huesos (protege tus intercambios con E)', 'Sobrecrecimiento (+HP que escala con el escudo de W y Jak\'Sho)'],
+      secondary: ['Coraza Ósea (protege tus intercambios con E)', 'Crecimiento Excesivo (+HP que escala con el escudo de W y Jak\'Sho)'],
       shards: '+10% Velocidad de Ataque · +9 Fuerza Adaptable · +65 Vida Plana',
       skillOrder: 'Q > E > W (Max Q Nv.9 → Max E Nv.13 para bajar CD de 22s a 10s y subir marca al 35%)'
     },
@@ -262,10 +264,10 @@ export const CHAMPIONS_MATH = {
       maxGold: 1300,
       defaultGold: 1250,
       carts: [
-        { name: '★ Arco Curvo + Botas + Daga', gold: 1250, items: ['recurve', 'boots', 'dagger'], as5: '1.09', harass: 821, allIn6: 1437, scoreLane: 602, scorePure: 523, tag: '#1 RÉCORD (602%)', desc: 'Verificado en LoLMath Yone: 602% Score vs solo 276% de comprar Grebas de Berserker directas.' },
-        { name: '★ Arco Curvo + Botas (Económico)', gold: 1000, items: ['recurve', 'boots'], as5: '1.03', harass: 771, allIn6: 1344, scoreLane: 378, scorePure: 330, tag: '#1 A 1,000G', desc: 'Te ahorra 100G frente a Berserker y supera su Score por +102 puntos mientras adelanta BORK.' },
+        { name: '★ Arco Recurvado + Botas + Daga', gold: 1250, items: ['recurve', 'boots', 'dagger'], as5: '1.09', harass: 821, allIn6: 1437, scoreLane: 602, scorePure: 523, tag: '#1 RÉCORD (602%)', desc: 'Verificado en LoLMath Yone: 602% Score vs solo 276% de comprar Grebas del Berserker directas.' },
+        { name: '★ Arco Recurvado + Botas (Económico)', gold: 1000, items: ['recurve', 'boots'], as5: '1.03', harass: 771, allIn6: 1344, scoreLane: 378, scorePure: 330, tag: '#1 A 1,000G', desc: 'Te ahorra 100G frente a Berserker y supera su Score por +102 puntos mientras adelanta BORK.' },
         { name: 'Cetro Vampírico + Botas (Sustain)', gold: 1200, items: ['vamp', 'boots'], as5: '0.94', harass: 758, allIn6: 1295, scoreLane: 352, scorePure: 310, tag: 'ANTI-POKE MID', desc: 'Para sobrevivir líneas de control pesado (Azir/Hwei/Orianna) antes de tu Nv.6.' },
-        { name: 'Grebas de Berserker directas (Trampa)', gold: 1100, items: ['berserkers'], as5: '1.12', harass: 790, allIn6: 1383, scoreLane: 276, scorePure: 212, tag: 'BAJA EFICIENCIA', desc: 'Pierde contra Arco Curvo + Botas + Daga en tradeo corto (790 vs 821), All-In y Score (276% vs 602%).' }
+        { name: 'Grebas del Berserker directas (Trampa)', gold: 1100, items: ['berserkers'], as5: '1.12', harass: 790, allIn6: 1383, scoreLane: 276, scorePure: 212, tag: 'BAJA EFICIENCIA', desc: 'Pierde contra Arco Recurvado + Botas + Daga en tradeo corto (790 vs 821), All-In y Score (276% vs 602%).' }
       ],
       shieldbowCarts: [
         { name: '★ Pico + Botas + Daga (Arcoescudo 1.º)', gold: 1425, items: ['pickaxe', 'boots', 'dagger'], as5: '1.01', harass: 835, allIn6: 1480, scoreLane: 584, scorePure: 515, tag: '#1 ARCOESCUDO 1.º', desc: '+25 AD hacia Arcoescudo + Botas + Daga (imprescindible porque Yone sin BORK cae a 1.39 AS).' },
@@ -318,15 +320,15 @@ export const CHAMPIONS_MATH = {
     portrait: 'https://ddragon.leagueoflegends.com/cdn/16.23.1/img/champion/Akali.png',
     accent: '#34d399',
     laws: [
-      { label: 'Hueco Exacto Bastón del Vacío', value: '3.er Legendario (Nv.15)', detail: 'Meter Void Staff en el 4.º slot total (+Spellslinger\'s + Shadowflame/Liandry) suma +340 a +680 daño instantáneo.' },
-      { label: 'Regla de Botas Nv.8', value: 'Mantener Botas 300G', detail: 'Sorcerer\'s bajó a +12 MPen: cierra primero Hextech Gunblade (110% Score) y mejora en Nv.11 a Spellslinger\'s (+20 MPen + 8%).' },
-      { label: 'Super Build Min 40+', value: 'Lich Bane (+6% MS)', detail: 'Vende Spellslinger\'s SOLO por Maldición del Liche (+6% MS): sube a 4.11× daño (7,374 combo) sin quedarte a 345 MS.' }
+      { label: 'Hueco Exacto Báculo del Vacío', value: '3.er Legendario (Nv.15)', detail: 'Meter Báculo del Vacío en el 4.º slot total (+Lanzahechizos + Lumbría/Liandry) suma +340 a +680 daño instantáneo.' },
+      { label: 'Regla de Botas Nv.8', value: 'Mantener Botas 300G', detail: 'Hechicero bajó a +12 MPen: cierra primero Sablepistola Hextech (110% Score) y mejora en Nv.11 a Lanzahechizos (+20 MPen + 8%).' },
+      { label: 'Super Build Min 40+', value: 'Liche (+6% MS)', detail: 'Vende Lanzahechizos SOLO por Maldición del Liche (+6% MS): sube a 4.11× daño (7,374 combo) sin quedarte a 345 MS.' }
     ],
     runes: {
       keystone: { name: 'Electrocutar / Conquistador', icon: `${RUNE_DD}/Domination/Electrocute/Electrocute.png` },
-      primary: ['Electrocutar (Ruta 1 Asesina: +241 a +577 burst en E-Q) o Conquistador (Ruta 2 Híbrida vs 2+ bruisers/tanks)', 'Impacto Repentino (activado por E1, E2, R1, R2 y W)', 'Recuerdo Gris / Sexto Sentido + Cazador Definitivo (reduce CD de R para forzar tempo)'],
+      primary: ['Electrocutar (Ruta 1 Asesina: +241 a +577 burst en E-Q) o Conquistador (Ruta 2 Híbrida vs 2+ bruisers/tanks)', 'Impacto Súbito (activado por E1, E2, R1, R2 y W)', 'Recuerdos Macabros / Sexto Sentido + Cazador Definitivo (reduce CD de R para forzar tempo)'],
       secondaryTree: { name: 'Valor', icon: `${RUNE_DD}/7204_Resolve.png` },
-      secondary: ['Segundo Aliento (obligatorio vs magos de control; inicio con Anillo de Doran 400G)', 'Sobrecrecimiento (+HP real para sobrevivir los 2.5s entre R1 y R2)'],
+      secondary: ['Segundo Aire (obligatorio vs magos de control; inicio con Sortija de Doran 400G)', 'Crecimiento Excesivo (+HP real para sobrevivir los 2.5s entre R1 y R2)'],
       shards: '+9 Fuerza Adaptable · +9 Fuerza Adaptable · +65 Vida Plana (o Escalar)',
       skillOrder: 'Q > E > W (Nv.1 Q, Nv.2 W vs rango / E vs melee, Nv.3 E · Max Q Nv.9 → Max E Nv.13)'
     },
@@ -512,7 +514,7 @@ export const TACTICAL_PLAYBOOK = {
         plan: [
           'Oleadas 1–2: No toques los melees si implica comer AA+Hechizo+Aery. Concede 2–3 CS si están disputados, deja que el rival empuje hacia ti cobrando XP del 100% de los 12 primeros súbditos.',
           'Oleada 3 (Cannon crash en tu torre ~2:35): Limpia bajo torre usando pasiva/Q/W, rebota la Oleada 4 con ventaja de súbditos y nivel 3 completo.',
-          'Oleada 4 (~3:15–3:30): Construye Slow Push grande + Crash completo en torre enemiga → ventana de Todo-In en el rebote o Cheater/Tempo Reset de 1,000G–1,250G (Arco Curvo + Botas / Sello Oscuro + Tomo + Botas).'
+          'Oleada 4 (~3:15–3:30): Construye Slow Push grande + Crash completo en torre enemiga → ventana de Todo-In en el rebote o Cheater/Tempo Reset de 1,000G–1,250G (Arco Recurvado + Botas / El Sello de la Oscuridad + Libro + Botas).'
         ]
       },
       {

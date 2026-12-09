@@ -209,14 +209,15 @@ async function getEnMetaResolver() {
 
   const spellLookup = {
     flash: 4, destello: 4,
-    exhaust: 3, extenuar: 3,
-    ignite: 14, prender: 14,
-    teleport: 12, tp: 12, teleportar: 12,
-    ghost: 6, fantasmal: 6,
-    cleanse: 1, limpiar: 1,
-    heal: 7, curar: 7,
-    smite: 11, aplastar: 11,
-    barrier: 21, barrera: 21
+    exhaust: 3, extenuar: 3, extenuacion: 3,
+    ignite: 14, prender: 14, ignicion: 14,
+    teleport: 12, tp: 12, teleportar: 12, teleportacion: 12,
+    ghost: 6, fantasmal: 6, fantasma: 6,
+    cleanse: 1, limpiar: 1, purificacion: 1,
+    heal: 7, curar: 7, curacion: 7,
+    smite: 11, aplastar: 11, castigo: 11,
+    barrier: 21, barrera: 21,
+    marca: 32, snowball: 32, disporo: 31
   };
 
   enMetaCache = {
@@ -271,7 +272,7 @@ export async function getChampionAbilities(ddKey, ver) {
     return disk[ddKey];
   }
   try {
-    const res = await fetch(`https://ddragon.leagueoflegends.com/cdn/${ver}/data/es_ES/champion/${encodeURIComponent(ddKey)}.json`);
+    const res = await fetch(`https://ddragon.leagueoflegends.com/cdn/${ver}/data/es_MX/champion/${encodeURIComponent(ddKey)}.json`);
     if (!res.ok) return null;
     const json = await res.json();
     const raw = json?.data?.[ddKey];

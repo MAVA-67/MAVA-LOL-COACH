@@ -4,7 +4,163 @@
 
 import { ITEMS_DB, CHAMPIONS_MATH, ENEMY_ARCHETYPES } from './lolMathData.mjs';
 import { resolveSpell } from './opggClient.mjs';
+import { getLolalyticsPairSync, getLolalyticsMatchupSync } from './lolalyticsClient.mjs';
 import { CANONICAL_ROLES, normalizeRoleCode, predictTeamRoles } from './rolePredictor.mjs';
+import {
+  classifyUniversalChampion,
+  evaluateUniversalChampion,
+  getChampionCounters,
+  resolveUniversalItem,
+  selectLolalyticsCarryBoots,
+  adaptLolalyticsIdsToCompo,
+  resolveLolalyticsRunePayload,
+  resolveLolalyticsStarter,
+  buildSmartBacksFromItem1,
+  buildSafeLateModeSpec,
+  buildPureLolalyticsThreeModes,
+  makeUniversalItemSet
+} from './universalChampEngine.mjs';
+
+const RUNE_IMG_BASE_CORE = 'https://ddragon.leagueoflegends.com/cdn/img/';
+
+/**
+ * 4th Custom Carry Build preserved strictly for Yasuo, Yone (HoB + Yun Tal) and Akali (Rojas + Amarillas).
+ */
+function buildCoreCustomFourthBuild({
+  cKey,
+  math,
+  pos = 'MID',
+  enemyLanerObj = null,
+  highEnemyHeal = false,
+  itemCatalog = {},
+  ddragonVersion = '16.23.1',
+  scorePct = 80
+}) {
+  if (cKey !== 'yasuo' && cKey !== 'yone' && cKey !== 'akali') return null;
+
+  const isWind = cKey === 'yasuo' || cKey === 'yone';
+  const starterKey = isWind ? 'dblade' : 'dring';
+  const starterItem = resolveUniversalItem(starterKey, itemCatalog, ddragonVersion);
+  const starterItems = [starterItem, resolveUniversalItem('2003', itemCatalog, ddragonVersion)];
+  const spells = pos === 'JGL' ? [resolveSpell(11), resolveSpell(4)] : [resolveSpell(14), resolveSpell(4)];
+
+  let itemKeys;
+  let notes;
+  let runes;
+  let label;
+  let lolalyticsStats;
+  let selectedRouteName;
+  let routeReason;
+  let bootReason;
+  let spellReason;
+  let dmgTag;
+
+  if (isWind) {
+    const sbPenKey = highEnemyHeal ? 'mortal' : 'ldr';
+    itemKeys = ['yuntal', 'gunmetal', 'shieldbow', 'ie', 'dd', sbPenKey];
+    notes = [
+      '1.º Rush: +50 AD + 45% AS + 50% Crit escalable + Ráfaga 30% AS',
+      'Nv.11: +45% AS + 5% Robo de vida (domina duelos desde early)',
+      '2.º: 100% Crit con Yun Tal + Escudo Salvavidas',
+      '3.º: Filo del Infinito (+65 AD + 40% Daño Crítico masivo en HoB)',
+      '4.º: Danza de la Muerte (+60 AD + 50 Arm + Daño Diferido)',
+      highEnemyHeal ? 'Último: 40% Cortacuras + Penetración' : 'Último: +40% Penetración Armadura'
+    ];
+    runes = {
+      name: `[MAVA COACH] ${math.name} Lluvia de Espadas + Yun Tal`,
+      keystoneName: 'Lluvia de Espadas',
+      shortSubLabel: 'HoB · Impacto Súbito · Tesoros | Linaje + Corte',
+      keystoneIcon: `${RUNE_IMG_BASE_CORE}perk-images/Styles/Domination/HailOfBlades/HailOfBlades.png`,
+      primaryStyleIcon: `${RUNE_IMG_BASE_CORE}perk-images/Styles/7200_Domination.png`,
+      subStyleIcon: `${RUNE_IMG_BASE_CORE}perk-images/Styles/7201_Precision.png`,
+      primaryStyleId: 8100,
+      subStyleId: 8000,
+      selectedPerkIds: [9923, 8143, 8140, 8135, 9103, 8017, 5005, 5008, 5011],
+      summary: 'Lluvia de Espadas + Impacto Súbito + Recuerdos Macabros + Cazador de Tesoros | Linaje + Corte · Frag: +10% AS · +9 Adaptable · +65 Salud Plana'
+    };
+    label = 'HoB · Yun Tal';
+    lolalyticsStats = 'Lluvia de Espadas + Salud plana';
+    selectedRouteName = '🔥 4.ª CUSTOM · LLUVIA DE ESPADAS + YUN TAL';
+    routeReason = `Build HoB + Yun Tal (Lluvia de Espadas + Impacto Súbito + Tesoros + Linaje + Corte + +65 Salud Plana)${enemyLanerObj ? ` vs ${enemyLanerObj.name}` : ''}: Yun Tal → Arcoescudo → Filo del Infinito para solo-kill temprana.`;
+    bootReason = 'Grebas de Armacero (T3) · +45% AS + 5% Robo de vida.';
+    spellReason = 'Ignición (D) + Destello (F): máxima letalidad Nv.2–6 para cobrar Cazador de Tesoros.';
+    dmgTag = 'HoB + Yun Tal 1v9';
+  } else {
+    itemKeys = ['gunblade', 'spellslingers', 'mejai', 'shadowflame', 'voidstaff', 'rabadon'];
+    notes = [
+      '1.º Spike híbrido + Omnivamp + Activa lenta (3,000G)',
+      'Nv.11: +20 MPen + 8% MPen para borrar objetivos',
+      'Snowball 1v9 (1,500G): hasta +145 AP + +10% MS',
+      'Críticos mágicos <40% HP para rematar en E1-E2-Q',
+      '+40% Pen Mágica en mid/late',
+      '+30% AP Total (techo >850 AP con Mejai)'
+    ];
+    runes = {
+      name: `[MAVA COACH] ${math.name} Electrocutar Rojas + Amarillas`,
+      keystoneName: 'Electrocutar',
+      shortSubLabel: 'Electrocutar · Impacto Súbito · Tesoros | Conc. Profunda + Corte',
+      keystoneIcon: `${RUNE_IMG_BASE_CORE}perk-images/Styles/Domination/Electrocute/Electrocute.png`,
+      primaryStyleIcon: `${RUNE_IMG_BASE_CORE}perk-images/Styles/7200_Domination.png`,
+      subStyleIcon: `${RUNE_IMG_BASE_CORE}perk-images/Styles/7201_Precision.png`,
+      primaryStyleId: 8100,
+      subStyleId: 8000,
+      selectedPerkIds: [8112, 8143, 8140, 8135, 8009, 8017, 5008, 5008, 5011],
+      summary: 'Electrocutar + Impacto Súbito + Recuerdos Macabros + Cazador de Tesoros | Concentración Profunda + Corte · Frag: Adaptable · Adaptable · +65 Salud Plana'
+    };
+    label = 'Rojas + Amarillas';
+    lolalyticsStats = 'Electrocutar + Salud plana';
+    selectedRouteName = '🔥 4.ª CUSTOM · ROJAS + AMARILLAS (SABLEPISTOLA)';
+    routeReason = `Runas Rojas + Amarillas (Electrocutar + Impacto Súbito + Tesoros | Conc. Profunda + Corte + +65 Salud Plana)${enemyLanerObj ? ` vs ${enemyLanerObj.name}` : ''}: Sablepistola → Mejai → Lumbría para snowball 1v9.`;
+    bootReason = 'Zapatos de Lanzahechizos (T3) · +20 MPen plana + 8% MPen.';
+    spellReason = 'Ignición (D) + Destello (F): asegura kill temprana en Nv.3–6 para cargar Sello y Tesoros.';
+    dmgTag = 'Burst / Snowball AP';
+  }
+
+  const buildItems = itemKeys.map((k, idx) => ({
+    slot: idx + 1,
+    key: k,
+    ...ITEMS_DB[k],
+    note: notes[idx]
+  }));
+  const totalGold = `${buildItems.reduce((acc, it) => acc + Number(it.gold || 0), 0).toLocaleString('en-US')}G`;
+  const itemSetJson = makeUniversalItemSet({
+    champMeta: { id: math.id, name: math.name },
+    pos,
+    modeTitle: `4.ª ${label}`,
+    buildBlockPrefix: 'Build Personalizada',
+    starter: starterItem,
+    bestBacks: [],
+    buildItems,
+    situationalList: [],
+    superBuild: null,
+    extraEarlyIds: []
+  });
+
+  return {
+    mode: 'offmeta',
+    label,
+    targetEnemyName: enemyLanerObj?.name || null,
+    selectedRouteName,
+    routeReason,
+    bootReason,
+    lolalyticsStats,
+    hasMatchupData: false,
+    skillMax: 'Q > E > W',
+    routeMetrics: { dmg: dmgTag, ehp40: isWind ? '100% Crit Snowball' : 'Asesino Snowball', score: `${scorePct}% Match` },
+    totalGold,
+    starterItem,
+    starterItems,
+    bestBacks: [],
+    firstBackCart: null,
+    buildItems,
+    situationalPivots: [],
+    superBuild: null,
+    summonerSpells: spells,
+    spellReason,
+    runes,
+    itemSetJson
+  };
+}
 
 // Reliable Ally Knockup Champions for Yasuo R (Last Breath)
 const ALLY_KNOCKUPS = {
@@ -78,19 +234,25 @@ function normKey(champ) {
   return String(champ?.ddKey || champ?.name || '').replace(/[^A-Za-z]/g, '');
 }
 
+const ENEMY_ARCHETYPES_CI = new Map(
+  Object.entries(ENEMY_ARCHETYPES).map(([key, val]) => [key.toLowerCase(), val])
+);
+
+function getEnemyArch(champ) {
+  const k = normKey(champ);
+  if (!k) return null;
+  return ENEMY_ARCHETYPES[k] || ENEMY_ARCHETYPES_CI.get(k.toLowerCase()) || null;
+}
+
 function inferChampDamageType(champ, allChampions) {
   const k = normKey(champ);
   if (!k) return null;
-  const arch = ENEMY_ARCHETYPES[k];
-  if (arch) return arch.dmg; // 'AD' | 'AP' | 'MIX'
-  const dd = (allChampions || []).find(c => c.ddKey.toLowerCase() === k.toLowerCase() || c.name.toLowerCase() === String(champ.name || '').toLowerCase());
-  const tags = dd?.tags || [];
-  if (tags.includes('Mage')) return 'AP';
-  if (tags.includes('Marksman') || tags.includes('Fighter') || tags.includes('Assassin')) {
-    return (dd?.info?.magic || 0) >= 7 ? 'AP' : 'AD';
-  }
-  if (tags.includes('Tank') || tags.includes('Support')) return 'AP';
-  return 'AD';
+  const arch = getEnemyArch(champ);
+  if (arch && arch.dmg !== 'MIX') return arch.dmg; // 'AD' | 'AP'
+  const dd = (allChampions || []).find(c => c.ddKey.toLowerCase() === k.toLowerCase() || c.name.toLowerCase() === String(champ?.name || '').toLowerCase());
+  const cls = classifyUniversalChampion(dd || { ddKey: k, name: champ?.name || k, tags: dd?.tags || [], info: dd?.info || {} });
+  if (cls?.dmg === 'AP' || cls?.dmg === 'AD') return cls.dmg;
+  return arch?.dmg || 'AD';
 }
 
 function clampScore(v) {
@@ -164,9 +326,7 @@ function buildBanRecommendations({
   allChampions = []
 }) {
   const unavailable = new Set([...bannedKeys, ...pickedKeys].map(x => String(x || '').toLowerCase()));
-  const pos = ['MID', 'TOP', 'ADC'].includes(String(position || '').toUpperCase())
-    ? String(position).toUpperCase()
-    : 'MID';
+  const pos = normalizeRoleCode(position) || 'MID';
 
   const findDd = k => (allChampions || []).find(c =>
     c.ddKey.toLowerCase() === String(k || '').toLowerCase()
@@ -178,12 +338,14 @@ function buildBanRecommendations({
   const usedBanKeys = new Set();
 
   // 1. Direct counters against intended pick
-  let counterList = ROLE_BAN_PRIORITY[intendedKey]?.[pos] || ROLE_BAN_PRIORITY[intendedKey]?.MID || [];
+  let counterList = ROLE_BAN_PRIORITY[intendedKey]?.[pos] || ROLE_BAN_PRIORITY[intendedKey]?.MID || getChampionCounters(intendedKey) || [];
   if (!counterList.length) {
     // Fallback by archetype / tags for non-pool champions
     const ddIntended = findDd(intendedChamp?.ddKey || intendedChamp?.name);
     const tags = ddIntended?.tags || [];
-    if (tags.includes('Assassin')) counterList = ['Lissandra', 'Malzahar', 'Pantheon', 'Lulu', 'Poppy'];
+    if (pos === 'JGL') counterList = ['Rammus', 'Graves', 'Viego', 'Elise', 'Poppy'];
+    else if (pos === 'SUP') counterList = ['Lulu', 'Nautilus', 'Pyke', 'Thresh', 'Morgana'];
+    else if (tags.includes('Assassin')) counterList = ['Lissandra', 'Malzahar', 'Pantheon', 'Lulu', 'Poppy'];
     else if (tags.includes('Marksman')) counterList = ['Draven', 'Caitlyn', 'Nautilus', 'Blitzcrank', 'Yasuo'];
     else if (tags.includes('Mage')) counterList = ['Yasuo', 'Irelia', 'Fizz', 'Kassadin', 'Naafiri'];
     else counterList = ['Vex', 'Pantheon', 'Renekton', 'Jax', 'Fiora'];
@@ -247,6 +409,200 @@ function buildBanRecommendations({
   };
 }
 
+const ROLE_CARRY_POOL = {
+  MID: ['Sylas', 'Ahri', 'Aurora', 'Viktor', 'Syndra', 'Kassadin', 'Ekko', 'Zed', 'Akshan', 'Katarina', 'Lux', 'Brand', 'TwistedFate', 'Locke'],
+  TOP: ['Ambessa', 'Riven', 'Aatrox', 'Darius', 'Jax', 'Fiora', 'Camille', 'Gwen', 'Mordekaiser', 'Ornn', 'KSante', 'Malphite', 'Kayle', 'Irelia'],
+  JGL: ['Viego', 'Khazix', 'LeeSin', 'Diana', 'Evelynn', 'Amumu', 'Zac', 'Nocturne', 'JarvanIV', 'Briar', 'MasterYi', 'Belveth'],
+  ADC: ['Jinx', 'Kaisa', 'Caitlyn', 'Lucian', 'Vayne', 'Draven', 'Ashe', 'MissFortune', 'Yunara', 'Ezreal', 'Samira', 'Twitch'],
+  SUP: ['Nautilus', 'Thresh', 'Lulu', 'Lux', 'Brand', 'Zyra', 'Rakan', 'Leona', 'Morgana', 'Pyke', 'Senna', 'Bard']
+};
+
+const HOW_TO_PLAY_TIPS = {
+  Ahri: [
+    'Su Encanto (E) inicia todo su combo: mantén súbditos entre tú y ella en línea.',
+    'Tras gastar R (3 cargas) o Q en oleada, tienes 8-12s para castigar agresivo o forzar all-in.',
+    'Suele pushear y roamear rápido; pon ward en el río en minuto 3:30 y avisa con pings si desaparece.'
+  ],
+  Lux: [
+    'Esquiva su Q (atadura) lateralmente y castiga el cooldown de 10s inmediatamente.',
+    'Nunca te pongas dentro de los minions magos cuando su E esté disponible para evitar poke doble.',
+    'Sin Q disponible es papel puro: busca all-in desde Nv.3–6 con Ignición / Extenuación.'
+  ],
+  Syndra: [
+    'Su E (Empujar bolas) es su única defensa; si la falla tienes ventana libre de kill.',
+    'Mantente móvil en ángulo diagonal respecto a sus esferas en el suelo para no comerte stun largo.',
+    'Respeta su burst de ejecución con R por debajo del 35% HP.'
+  ],
+  Zed: [
+    'Su sombra W tiene ~18–20s de CD en early: en cuanto la use para pokear, abusa de la línea.',
+    'Al usar R siempre aparece detrás de tu campeón respecto a donde lanzó la sombra.',
+    'Equipa Extenuación o Zhonya/Armadura temprana si toma ventaja y no le regales kills en río.'
+  ],
+  Yasuo: [
+    'Rompe su escudo pasivo con un toque rápido antes de comprometer tu combo fuerte.',
+    'No pelees dentro de tu oleada de súbditos donde tiene dashes infinitos con E.',
+    'Pide gank o baitea su Muro de Viento (W · 25s CD) antes de usar tu skill clave.'
+  ],
+  Yone: [
+    'Castiga su retorno de E: su cuerpo real queda marcado y predecible al acabarse el alma.',
+    'Esquiva su Q3 cargado lateralmente y respeta su all-in de Nv.6.',
+    'Su early Nv.1–3 es vulnerable a trades cortos antes de que cierre velocidades de ataque.'
+  ],
+  Akali: [
+    'Si su Velo (W) está activo no te quedes dentro peleando: aléjate 4 segundos y retoma cuando se vaya.',
+    'Esquiva su E1 para negarle la entrada gratis de R1→E2→R2.',
+    'Corta su robo de vida de Sablepistola/Omnivamp en escaramuzas medias con Ignición o Cortacuras.'
+  ],
+  Viktor: [
+    'Castiga su early antes de que evolucione su E; su cooldown inicial es alto.',
+    'Sal rápido de su campo gravitatorio W para evitar el stun en pelea.',
+    'Cuidado con sus trades cortos Q + básico potenciado en Nv.1–4.'
+  ],
+  Fizz: [
+    'Nunca gastes tu habilidad principal mientras conserve su E (salto invulnerable).',
+    'Presiónale oleada en Nv.1–2 cuando solo tiene cuerpo a cuerpo para forzarle a farmear bajo torre.',
+    'Esquiva su tiburón (R) a larga distancia y mantén distancia en Nv.6.'
+  ],
+  Sylas: [
+    'Compra Cortacuras (800G) o guarda Ignición para reducir la curación masiva de su W.',
+    'Su cadena E2 pasa por encima de ti si te quedas quieto sin minions delante.',
+    'Vigila qué Ultimate aliada puede robarte antes de iniciar teamfight.'
+  ],
+  Aatrox: [
+    'Cortacuras obligatorio en early: anula su curación en peleas extendidas.',
+    'Esquiva los bordes de Q1/Q2 entrando hacia su cuerpo en lugar de correr hacia atrás en línea recta.',
+    'Sal lateralmente de su W (cadenas) para que no te devuelva al centro.'
+  ],
+  Darius: [
+    'Nunca le regales 5 marcas de hemorragia en Nv.1–5; mantén trades cortos.',
+    'Cuando cargue su Q, entra pegado a él (mango) para evitar el filo exterior y su curación.',
+    'Si gasta E (gancho · 24s CD), tienes ventaja clara para tradear.'
+  ],
+  Ambessa: [
+    'Castiga sus huecos de energía tras encadenar 3–4 habilidades.',
+    'Esquiva su R en línea recta lateralmente y respeta su escudo de Eclipse + Cielo Desgarrado.',
+    'No dejes que encadene resets en peleas divididas; agrupa con CC.'
+  ],
+  Jax: [
+    'Respeta completamente su Contraataque (E · esquiva básicos 2s + stun) antes de tradear a autoataques.',
+    'En cuanto pierda su E en top, tienes 12–15s de superioridad absoluta.',
+    'No alargues el duelo cuerpo a cuerpo cuando su pasiva de AS esté al máximo.'
+  ],
+  Pantheon: [
+    'Su stun point-and-click W + escudo E gana todos los trades cortos Nv.1–5.',
+    'Espera a que use su E o quédate detrás de su escudo para colar el daño real.',
+    'Pingea siempre en Nv.6 cuando desaparezca: su R cae rápido sobre Mid/Bot.'
+  ],
+  Katarina: [
+    'Nunca pises las dagas en el suelo; aléjate del círculo antes de que caigan.',
+    'Guarda tu CC duro exclusivamente para cancelar su R (Loto Mortal) al instante.',
+    'Pingea sus roams al río; si no saca kills en Bot se queda muy atrás.'
+  ]
+};
+
+function buildHowToPlayTips({ champName, champDmg, enemyLanerObj, enemyLanerKey, activeEnemies, highEnemyHeal, highEnemyCC, compBurstThreats, enemyJunglerObj, pos }) {
+  if (!enemyLanerObj || !enemyLanerKey) {
+    return [
+      `Blind Pick (${pos}): controla el centro de la oleada en Nv.1–3 y no uses tu escape sin visión del jungla rival${enemyJunglerObj ? ` (${enemyJunglerObj.name})` : ''}.`,
+      'Haz tu primer reset con oro exacto del Carrito #1 + Control Ward (75G) para dominar el primer objetivo.',
+      `Escala hacia tu build Carry 1v9 (${champDmg === 'AP' ? 'Penetración + Burst' : 'Daño + Omnivamp/Defensa'}) buscando picks aislados o flancos en minuto 14+.`
+    ];
+  }
+  const baseTips = HOW_TO_PLAY_TIPS[enemyLanerKey] ? [...HOW_TO_PLAY_TIPS[enemyLanerKey]] : [
+    `Aprovecha los cooldowns principales de ${enemyLanerObj.name} tras limpiar oleada para forzar intercambios favorables.`,
+    `Controla la ola 3–4 para tener prioridad hacia río${enemyJunglerObj ? ` y evitar el gank de ${enemyJunglerObj.name}` : ''}.`,
+    `Con ${champName}, busca trades en tu pico de nivel/ítems y castiga cualquier mala posición de ${enemyLanerObj.name}.`
+  ];
+  if (highEnemyHeal && !baseTips.some(t => /cortacuras|curaci/i.test(t))) {
+    baseTips.push('Compra El Llamado del Verdugo / Orbe del Olvido (800G) en cuanto acabe la fase de líneas para frenar su curación.');
+  } else if (compBurstThreats >= 2 && !baseTips.some(t => /burst|zhonya|extenuar|extenuaci/i.test(t))) {
+    baseTips.push(`Ojo al burst combinado rival (${compBurstThreats} amenazas): guarda flash/defensiva o adelanta Zhonya/Danza de la Muerte.`);
+  } else if (highEnemyCC && !baseTips.some(t => /cc|tenacidad|mercurio/i.test(t))) {
+    baseTips.push('Composición rival con mucho CC: evita entrar el primero sin ver gastar sus stuns clave.');
+  }
+  return baseTips.slice(0, 4);
+}
+
+function computeTeamNeeds({ activeAllies, allChampions, allyAd, allyAp, allyKnockups, highEnemyHeal, pos }) {
+  const needs = [];
+  if (allyAd >= 2 && allyAp <= 0.5) needs.push({ key: 'ap', label: 'Daño Mágico', tone: 'gold' });
+  else if (allyAp >= 2 && allyAd <= 0.5) needs.push({ key: 'ad', label: 'Daño Físico', tone: 'gold' });
+
+  let frontlineScore = 0;
+  let ccScore = 0;
+  for (const al of activeAllies) {
+    const k = normKey(al);
+    const dd = (allChampions || []).find(c => c.ddKey.toLowerCase() === k.toLowerCase() || c.name.toLowerCase() === String(al.name || '').toLowerCase());
+    const tags = dd?.tags || [];
+    const arch = getEnemyArch(al);
+    if (tags.includes('Tank') || (arch?.tank || 0) >= 2) frontlineScore += 1;
+    else if (tags.includes('Fighter') || (arch?.tank || 0) >= 1) frontlineScore += 0.5;
+    ccScore += (arch?.cc || (tags.includes('Tank') || tags.includes('Support') ? 1.5 : 0.6));
+  }
+
+  if (frontlineScore < 1.2 && pos !== 'ADC') needs.push({ key: 'frontline', label: 'Frontline', tone: 'amber' });
+  if (ccScore < 3.6) needs.push({ key: 'cc', label: 'Control de Masas', tone: 'cyan' });
+  if (!allyKnockups.length && (pos === 'TOP' || pos === 'JGL' || pos === 'SUP')) {
+    needs.push({ key: 'engage', label: 'Engage', tone: 'emerald' });
+  }
+  if (highEnemyHeal) needs.push({ key: 'gw', label: 'Cortacuras', tone: 'crimson' });
+  if (!needs.length) needs.push({ key: 'carry', label: 'Carry / Daño Mixto', tone: 'emerald' });
+  return needs.slice(0, 4);
+}
+
+function buildMatchupVerdict({ champName, champScore, laneMod = 0, enemyLanerObj, pos, personal = null, isBlindPick = false }) {
+  const baseWr = 50 + (champScore - 7.3) * 2.1 + laneMod * 1.1;
+  const personalWr = personal && personal.games >= 8 ? Number(personal.winRate || 0) : null;
+  const wr = Math.max(44.5, Math.min(57.8, Number((personalWr ? (baseWr * 0.65 + personalWr * 0.35) : baseWr).toFixed(1))));
+
+  if (isBlindPick || !enemyLanerObj) {
+    return {
+      code: 'BLIND',
+      headline: champScore >= 7.6 ? 'SÓLIDO EN BLIND' : 'BLIND PICK',
+      subtitle: 'Sin rival confirmado en tu línea',
+      bars: champScore >= 7.8 ? 3 : 2,
+      color: 'cyan',
+      winRatePct: wr,
+      gamesLabel: personal && personal.games ? `${personal.games} partidas propias` : `Meta ${pos} · Parche 26.23`,
+      summaryLine: `${champName} puede abrir fase de líneas con seguridad; mantén control de oleadas y evita regalar información temprana.`
+    };
+  }
+  if (laneMod >= 0.6 || champScore >= 8.2) {
+    return {
+      code: 'FAVORABLE',
+      headline: 'FAVORABLE',
+      subtitle: `Ventaja clara vs ${enemyLanerObj.name}`,
+      bars: 4,
+      color: 'emerald',
+      winRatePct: wr,
+      gamesLabel: personal && personal.games ? `${personal.games} partidas propias` : `Matchup ${pos} · 26.23`,
+      summaryLine: `${champName} domina los intercambios contra ${enemyLanerObj.name}: busca presión de línea, prioridad de río y snowball.`
+    };
+  }
+  if (laneMod <= -1.1 || champScore <= 6.2) {
+    return {
+      code: 'HARD',
+      headline: 'EXIGENTE',
+      subtitle: `Matchup difícil vs ${enemyLanerObj.name}`,
+      bars: 1,
+      color: 'crimson',
+      winRatePct: wr,
+      gamesLabel: personal && personal.games ? `${personal.games} partidas propias` : `Matchup ${pos} · 26.23`,
+      summaryLine: `Prioriza farmear seguro hasta tu Back #1 y castiga solo cuando ${enemyLanerObj.name} gaste su cooldown clave.`
+    };
+  }
+  return {
+    code: 'EVEN',
+    headline: 'IGUALADO',
+    subtitle: 'Matchup de habilidad (Skill)',
+    bars: 3,
+    color: 'gold',
+    winRatePct: wr,
+    gamesLabel: personal && personal.games ? `${personal.games} partidas propias` : `Matchup ${pos} · 26.23`,
+    summaryLine: `Toma intercambios limpios aprovechando los cooldowns de ${enemyLanerObj.name} y escala hacia tus core items.`
+  };
+}
+
 export function evaluateLiveDraft({
   position = 'MID',
   isBlindPick = true,
@@ -255,15 +611,19 @@ export function evaluateLiveDraft({
   bans = [],
   myPick = null,
   preferredChampKey = null,
+  championPool = null,
   summonerBundle = null,
   allChampions = [],
+  itemCatalog = {},
+  runeById = {},
+  ddragonVersion = '16.23.1',
   roleRates = null,
   autoPredictRoles = true,
   draftCompleted = null,
   timerPhase = '',
   inGame = null
 }) {
-  const pos = ['MID', 'TOP', 'ADC'].includes(position.toUpperCase()) ? position.toUpperCase() : 'MID';
+  const pos = normalizeRoleCode(position) || 'MID';
   const activeAllies = (allies || []).filter(a => a && ((typeof a === 'string' && a.trim()) || a.ddKey || a.name) && !a.isLocalPlayer);
 
   // Normalize enemy entries (supports strings, raw unroled objects, or already-predicted slots)
@@ -309,20 +669,22 @@ export function evaluateLiveDraft({
       })();
 
   const activeEnemies = predictedEnemySlots.filter(e => e && (e.ddKey || e.name || e.championId > 0));
-  const bannedKeys = new Set((bans || []).map(normKey).filter(Boolean));
+  const bannedKeys = new Set((bans || []).map(b => normKey(b).toLowerCase()).filter(Boolean));
 
   // Resolve what champion the local player is currently hovering/picking right now (Itero-style)
   const rawPickKey = normKey(myPick);
-  const matchedDdPick = rawPickKey
+  const matchedDdPick = (rawPickKey || myPick?.championId)
     ? (allChampions || []).find(c =>
-        c.ddKey.toLowerCase() === rawPickKey.toLowerCase() ||
-        c.id === Number(myPick?.championId)
+        (myPick?.championId && c.id === Number(myPick.championId)) ||
+        (rawPickKey && c.ddKey.toLowerCase() === rawPickKey.toLowerCase()) ||
+        (myPick?.name && c.name.toLowerCase() === String(myPick.name).toLowerCase())
       )
     : null;
   const resolvedPickName = matchedDdPick?.name || myPick?.name || '';
   const resolvedPickDdKey = matchedDdPick?.ddKey || myPick?.ddKey || '';
   const resolvedPickIcon = matchedDdPick?.icon || myPick?.icon || '';
-  const poolMatch = ['yasuo', 'yone', 'akali'].find(k => k === resolvedPickDdKey.toLowerCase()) || null;
+  const corePoolMatch = ['yasuo', 'yone', 'akali'].find(k => k === resolvedPickDdKey.toLowerCase()) || null;
+  const poolMatch = corePoolMatch || (resolvedPickDdKey ? resolvedPickDdKey.toLowerCase() : null);
   const hasPickChamp = Boolean(resolvedPickDdKey || resolvedPickName);
   const myPickStatus = myPick?.myPickCompleted
     ? 'LOCKED'
@@ -341,12 +703,13 @@ export function evaluateLiveDraft({
     isMyTurnNow: Boolean(myPick?.isMyTurnNow),
     myPickCompleted: Boolean(myPick?.myPickCompleted),
     status: myPickStatus,
-    poolKey: poolMatch
+    poolKey: poolMatch,
+    isCorePool: Boolean(corePoolMatch)
   };
 
   const pickedKeys = new Set([
-    ...activeAllies.map(normKey),
-    ...activeEnemies.map(normKey)
+    ...activeAllies.map(a => normKey(a).toLowerCase()),
+    ...activeEnemies.map(e => normKey(e).toLowerCase())
   ].filter(Boolean));
 
   // Strictly match direct enemy laner by predicted/assigned role (NEVER fall back to activeEnemies[0]!)
@@ -370,16 +733,16 @@ export function evaluateLiveDraft({
   }
 
   // Analyze Enemy Composition revealed so far
-  let enemyAd = 0, enemyAp = 0, enemyCc = 0, enemyHeal = 0, enemyTank = 0;
+  let enemyAd = 0, enemyAp = 0, enemyAdCount = 0, enemyApCount = 0, enemyCc = 0, enemyHeal = 0, enemyTank = 0;
   let windwallHits = 0, antiDashCount = 0, trueSightCount = 0, aaReliantCount = 0;
   const windwallNames = [], antiDashNames = [], trueSightNames = [], healNames = [];
 
   for (const en of activeEnemies) {
     const k = normKey(en);
-    const arch = ENEMY_ARCHETYPES[k];
-    const dmg = arch?.dmg || inferChampDamageType(en, allChampions) || 'AD';
-    if (dmg === 'AD') enemyAd += 1;
-    else if (dmg === 'AP') enemyAp += 1;
+    const arch = getEnemyArch(en);
+    const dmg = (arch?.dmg && arch.dmg !== 'MIX') ? arch.dmg : (inferChampDamageType(en, allChampions) || 'AD');
+    if (dmg === 'AD') { enemyAd += 1; enemyAdCount += 1; }
+    else if (dmg === 'AP') { enemyAp += 1; enemyApCount += 1; }
     else { enemyAd += 0.5; enemyAp += 0.5; }
 
     enemyCc += arch?.cc ?? 1.0;
@@ -400,13 +763,25 @@ export function evaluateLiveDraft({
   const highEnemyHeal = enemyHeal >= 4.0;
   const highEnemyTank = enemyTank >= 4.5;
 
+  const enemyLanerKey = normKey(enemyLanerObj);
+  const enemyAllKeysStr = activeEnemies.map(normKey).join(' ');
+  const isRangedPokeLane = /Orianna|Viktor|Syndra|Azir|Ahri|Hwei|Lux|Xerath|Cassiopeia|Vex|Zoe|Taliyah|Leblanc|Malzahar|Teemo|Quinn|Vayne|Gnar|Jayce|Anivia|Aurora/i.test(enemyLanerKey);
+  const isBurstMeleeAllIn = /Renekton|Pantheon|Zed|Riven|Tryndamere|Darius|Qiyana|Talon|Fizz|Yasuo|Yone|Irelia|Diana|Katarina|Naafiri|Akali/i.test(enemyLanerKey);
+  const compBurstThreats = activeEnemies.filter(e =>
+    /Zed|Fizz|Talon|Qiyana|Katarina|Naafiri|Evelynn|Rengar|Khazix|Diana|Briar|Tristana|Samira|Draven|Leblanc|Riven/i.test(normKey(e))
+  ).length;
+  const hasSuppression = /Malzahar|Skarner|Warwick|Mordekaiser/i.test(enemyAllKeysStr);
+  const cleanseableCcCount = activeEnemies.filter(e =>
+    /Malzahar|Skarner|Warwick|Mordekaiser|Lissandra|TwistedFate|Annie|Ashe|Varus|Morgana|Lux|Leona|Amumu|Sejuani|Veigar|Zoe/i.test(normKey(e))
+  ).length;
+
   // Evaluate each of the 3 Core Champions: Yasuo, Yone, Akali
   const poolKeys = ['yasuo', 'yone', 'akali'];
   const recommendations = poolKeys.map(cKey => {
     const math = CHAMPIONS_MATH[cKey];
     const capKey = math.name; // 'Yasuo' | 'Yone' | 'Akali'
-    const isBanned = bannedKeys.has(capKey);
-    const isTaken = pickedKeys.has(capKey);
+    const isBanned = bannedKeys.has(capKey.toLowerCase());
+    const isTaken = pickedKeys.has(capKey.toLowerCase());
 
     const factors = [];
     let rawScore = 7.0;
@@ -419,9 +794,9 @@ export function evaluateLiveDraft({
         factors.push({
           delta: Number((blindBase - 7.0).toFixed(1)),
           text: cKey === 'yone'
-            ? 'Blind Pick #1 en Mid: E segura + W/Segundo Aliento aguanta cualquier rango y escala sin depender de aliados.'
+            ? 'Blind Pick #1 en Mid: E segura + W/Segundo Aire aguanta cualquier rango y escala sin depender de aliados.'
             : cKey === 'akali'
-              ? 'Blind Pick sólido en Mid con Escudo de Doran + Segundo Aliento + W anti-gank.'
+              ? 'Blind Pick sólido en Mid con Escudo de Doran + Segundo Aire + W anti-gank.'
               : 'Blind Pick arriesgado si no tienes knockups aliados y el rival responde con Vex/Lissandra/Renekton.'
         });
       } else {
@@ -442,12 +817,19 @@ export function evaluateLiveDraft({
       } else {
         rawScore = cKey === 'yasuo' ? 6.4 : 7.4;
       }
-    } else {
+    } else if (pos === 'ADC') {
       // ADC / Bot
       rawScore = cKey === 'yasuo' ? 8.4 : cKey === 'yone' ? 6.2 : 4.2;
       factors.push({
         delta: Number((rawScore - 7.0).toFixed(1)),
         text: cKey === 'yasuo' ? 'Dominante en Bot gracias a Muro de Viento (W) anulando al ADC rival.' : 'Fuera de rol óptimo en Bot.'
+      });
+    } else {
+      // JGL / SUP
+      rawScore = 4.6;
+      factors.push({
+        delta: -2.4,
+        text: `Rol ${pos} no es principal para ${math.name}: considera elegir un campeón específico de ${pos} arriba.`
       });
     }
 
@@ -533,7 +915,7 @@ export function evaluateLiveDraft({
       }
       if (highEnemyTank && activeEnemies.length >= 3) {
         rawScore -= 0.4;
-        factors.push({ delta: -0.4, text: 'Mucha frontline enemiga: requiere jugar Ruta 2 (Conquistador + Liandry + Bastón del Vacío).' });
+        factors.push({ delta: -0.4, text: 'Mucha frontline enemiga: requiere jugar Ruta 2 (Conquistador + Liandry + Báculo del Vacío).' });
       }
     }
 
@@ -551,39 +933,30 @@ export function evaluateLiveDraft({
     const scorePct = Math.round(finalScore * 10);
 
     // ==================== SELECT OPTIMAL MATHEMATICAL BUILD, RUNES & SUMMONERS ====================
-    const enemyLanerKey = normKey(enemyLanerObj);
-    const enemyAllKeysStr = activeEnemies.map(normKey).join(' ');
-    const isRangedPokeLane = /Orianna|Viktor|Syndra|Azir|Ahri|Hwei|Lux|Xerath|Cassiopeia|Vex|Zoe|Taliyah|Leblanc|Malzahar|Teemo|Quinn|Vayne|Gnar|Jayce|Anivia|Aurora/i.test(enemyLanerKey);
-    const isBurstMeleeAllIn = /Renekton|Pantheon|Zed|Riven|Tryndamere|Darius|Qiyana|Talon|Fizz|Yasuo|Yone|Irelia|Diana|Katarina|Naafiri|Akali/i.test(enemyLanerKey);
-    const compBurstThreats = activeEnemies.filter(e =>
-      /Zed|Fizz|Talon|Qiyana|Katarina|Naafiri|Evelynn|Rengar|Khazix|Diana|Briar|Tristana|Samira|Draven|Leblanc|Riven/i.test(normKey(e))
-    ).length;
-    const hasSuppression = /Malzahar|Skarner|Warwick|Mordekaiser/i.test(enemyAllKeysStr);
-    const cleanseableCcCount = activeEnemies.filter(e =>
-      /Malzahar|Skarner|Warwick|Mordekaiser|Lissandra|TwistedFate|Annie|Ashe|Varus|Morgana|Lux|Leona|Amumu|Sejuani|Veigar|Zoe/i.test(normKey(e))
-    ).length;
-
-    // 1. Optimal Summoner Spells (Flash ALWAYS + Ignite 14 / Exhaust 3 / TP 12 — adapted to Matchup + Enemy Comp)
+    // 1. Optimal Summoner Spells (Flash ALWAYS + Smite 11 in JGL / Ignite 14 / Exhaust 3 / TP 12 — adapted to Matchup + Enemy Comp)
     let spell2Id = 12;
     let spellReason = '';
-    if (pos === 'TOP') {
+    if (pos === 'JGL') {
+      spell2Id = 11; // Smite
+      spellReason = 'Castigo (D) + Destello (F): obligatorio para Jungla y control de objetivos.';
+    } else if (pos === 'TOP') {
       spell2Id = 12; // TP
-      spellReason = 'Teleportar en Top: asegura tempo de oleadas, reset en oleada 4 y presión dividida 1v1/1v2 antes de Barón.';
+      spellReason = 'Teleportación en Top: asegura tempo de oleadas, reset en oleada 4 y presión dividida 1v1/1v2 antes de Barón.';
     } else if (!effectiveBlind && (isBurstMeleeAllIn || compBurstThreats >= 2) && !/Sylas|Galio|Vladimir|Swain/i.test(enemyLanerKey)) {
       spell2Id = 3; // Exhaust
       spellReason = isBurstMeleeAllIn
-        ? `Extenuar (-35% daño): anula el all-in explosivo de ${enemyLanerObj?.name || 'su asesino'} y protege en escaramuzas (${compBurstThreats} amenazas de burst).`
-        : `Extenuar (-35% daño): la compo rival tiene ${compBurstThreats} amenazas de burst/dive; te salva la ventana de entrada en 2v2/5v5.`;
+        ? `Extenuación (-35% daño): anula el all-in explosivo de ${enemyLanerObj?.name || 'su asesino'} y protege en escaramuzas (${compBurstThreats} amenazas de burst).`
+        : `Extenuación (-35% daño): la compo rival tiene ${compBurstThreats} amenazas de burst/dive; te salva la ventana de entrada en 2v2/5v5.`;
     } else if (!effectiveBlind && (!isRangedPokeLane || highEnemyHeal) && enemyLanerObj && !/Orianna|Viktor|Syndra|Azir|Lux|Xerath|Hwei|Anivia/i.test(enemyLanerKey)) {
       spell2Id = 14; // Ignite
       spellReason = highEnemyHeal
-        ? `Prender: aplica 40% Cortacuras gratis en línea y en escaramuzas contra su curación (${healNames.join('/') || 'sustain'}), sumando kill presión sobre ${enemyLanerObj.name}.`
-        : `Prender: maximiza tu letalidad de solo-kill 1v1 desde Nv.3–6 contra ${enemyLanerObj.name}.`;
+        ? `Ignición: aplica 40% Cortacuras gratis en línea y en escaramuzas contra su curación (${healNames.join('/') || 'sustain'}), sumando kill presión sobre ${enemyLanerObj.name}.`
+        : `Ignición: maximiza tu letalidad de solo-kill 1v1 desde Nv.3–6 contra ${enemyLanerObj.name}.`;
     } else {
       spell2Id = 12; // TP
       spellReason = effectiveBlind
-        ? 'Teleportar en Blind Pick: blinda tu fase de línea ante cualquier rango/counter y asegura sidelane en mid-game.'
-        : `Teleportar contra ${enemyLanerObj?.name || 'mago de rango'}: neutraliza el poke tras estrellar oleada 4 y da ventaja de flanqueo.`;
+        ? 'Teleportación en Blind Pick: blinda tu fase de línea ante cualquier rango/counter y asegura sidelane en mid-game.'
+        : `Teleportación contra ${enemyLanerObj?.name || 'mago de rango'}: neutraliza el poke tras estrellar oleada 4 y da ventaja de flanqueo.`;
     }
 
     const summonerSpells = [resolveSpell(spell2Id), resolveSpell(4)]; // D = Ignite/Exhaust/TP, F = Flash
@@ -593,7 +966,7 @@ export function evaluateLiveDraft({
     let routeReason = '';
     if (cKey === 'yasuo' || cKey === 'yone') {
       if (highEnemyCC || (highEnemyTank && antiDashCount >= 1)) {
-        selectedRouteIdx = 1; // Ruta 2: Bruiser Anti-CC (BORK -> Gunmetal -> IE -> LDR -> DD -> Jak'Sho)
+        selectedRouteIdx = 1; // Ruta 2: Bruiser Anti-CC (BORK -> Armacero -> IE -> LDR -> DD -> Jak'Sho)
         routeReason = `Ruta 2 (Bruiser Anti-CC · 55.1% Reducción Real) por alto CC/Frontline rival (${enemyCc.toFixed(0)} pts CC).`;
       } else if (highEnemyTank && allyKnockupBonus >= 1.2 && activeEnemies.length >= 3 && enemyTank >= 6) {
         selectedRouteIdx = 0;
@@ -603,18 +976,18 @@ export function evaluateLiveDraft({
         routeReason = '5 rivales blandos y poco CC: explota 100% Crítico ya en Nv.13 (+1 Daga suelta de 250G).';
       } else {
         selectedRouteIdx = 0; // Ruta 1 Maestra Equilibrada
-        routeReason = `Ruta 1 Maestra Equilibrada: asegura ≥${cKey === 'yasuo' ? '1.59' : '1.55'} AS con Gunmetal + Escudo + Daño Diferido.`;
+        routeReason = `Ruta 1 Maestra Equilibrada: asegura ≥${cKey === 'yasuo' ? '1.59' : '1.55'} AS con Armacero + Escudo + Daño Diferido.`;
       }
     } else {
       if (highEnemyTank || (activeEnemies.length >= 2 && enemyTank >= 3.5)) {
         selectedRouteIdx = 1;
-        routeReason = 'Ruta 2 Híbrida (#1 Score Global 397%): Liandry + Bastón del Vacío 3.º + Conquistador contra frontline.';
+        routeReason = 'Ruta 2 Híbrida (#1 Score Global 397%): Liandry + Báculo del Vacío 3.º + Conquistador contra frontline.';
       } else if (highEnemyCC || antiDashCount >= 2) {
         selectedRouteIdx = 2;
         routeReason = 'Ruta 3 Anti-Focus: adelanta Zhonya al 4.º slot para garantizar tus 2.5s entre R1 y R2.';
       } else {
         selectedRouteIdx = 0;
-        routeReason = 'Ruta 1 Asesina Pura (3.88× Daño · 6,976 R): Shadowflame + Bastón del Vacío en Nv.15.';
+        routeReason = 'Ruta 1 Asesina Pura (3.88× Daño · 6,976 R): Lumbría + Báculo del Vacío en Nv.15.';
       }
     }
 
@@ -622,6 +995,28 @@ export function evaluateLiveDraft({
     const dynamicItemsKeys = [...baseRoute.items];
     const dynamicNotes = [...baseRoute.notes];
     const appliedSwaps = [];
+
+    if (cKey === 'akali') {
+      // Boots rule: out of MID or vs 4+ AD/AP -> defensive boots instead of penetration
+      const bootIdx = dynamicItemsKeys.findIndex(k => ['sorcs', 'spellslinger', 'spellslingers'].includes(k));
+      if (bootIdx !== -1 && (pos !== 'MID' || enemyAdCount >= 4 || enemyApCount >= 4)) {
+        const useMercs = enemyApCount >= 4 || (enemyAdCount < 4 && (highEnemyCC || enemyApRatio >= 50 || enemyApCount > enemyAdCount));
+        dynamicItemsKeys[bootIdx] = useMercs ? 'mercs' : 'steelcaps';
+        dynamicNotes[bootIdx] = enemyAdCount >= 4
+          ? '4+ enemigos AD → Punteras de Acero Revestidas obligatorias'
+          : enemyApCount >= 4
+            ? '4+ enemigos AP → Botas de Mercurio obligatorias'
+            : `Fuera de Mid (${pos}) → ${useMercs ? 'Botas de Mercurio defensivas' : 'Punteras de Acero Revestidas defensivas'}`;
+        appliedSwaps.push(dynamicItemsKeys[bootIdx]);
+      }
+      if ((enemyApCount >= 4 || hasSuppression) && !dynamicItemsKeys.includes('banshee')) {
+        const zIdx = dynamicItemsKeys.indexOf('zhonya');
+        const targetIdx = zIdx !== -1 ? zIdx : 5;
+        dynamicItemsKeys[targetIdx] = 'banshee';
+        dynamicNotes[targetIdx] = 'Sustitución: Velo de la Banshee (MR + Escudo anti-hechizos)';
+        appliedSwaps.push('banshee');
+      }
+    }
 
     if (cKey === 'yasuo' || cKey === 'yone') {
       // A) Recordatorio Letal (Mortal Reminder) vs high healing
@@ -748,7 +1143,7 @@ export function evaluateLiveDraft({
           tag: 'ANTI-CC / QSS',
           applied: appliedList.includes('mercurial') || hasSuppression,
           reason: contextMode === 'snowball'
-            ? 'Cambia Baile de la Muerte o compra Fajín (1,300G) ante Malzahar, Skarner, Lissandra o Ashe.'
+            ? 'Cambia Danza de la Muerte o compra Fajín (1,300G) ante Malzahar, Skarner, Lissandra o Ashe.'
             : 'Sustituye 5.º/6.º slot ante Malzahar, Skarner, Mordekaiser, Lissandra o Ashe.'
         },
         {
@@ -757,7 +1152,7 @@ export function evaluateLiveDraft({
           tag: 'ANTI-BURST AD',
           applied: appliedList.includes('ga'),
           reason: contextMode === 'snowball'
-            ? 'Alternativa a Baile de la Muerte si vas con gran bounty contra asesinos AD para proteger shutdown.'
+            ? 'Alternativa a Danza de la Muerte si vas con gran bounty contra asesinos AD para proteger shutdown.'
             : 'Sustituye 6.º slot contra Full AD / asesinos para proteger tu shutdown.'
         },
         antiApActive
@@ -766,7 +1161,7 @@ export function evaluateLiveDraft({
               ...ITEMS_DB.kaenic,
               tag: 'ANTI-DOBLE AP',
               applied: true,
-              reason: 'Sustituye Baile de la Muerte (4.º/5.º) ante doble/triple mago AP explosivo (+80 MR + escudo).'
+              reason: 'Sustituye Danza de la Muerte (4.º/5.º) ante doble/triple mago AP explosivo (+80 MR + escudo).'
             }
           : contextMode === 'lane'
             ? {
@@ -782,8 +1177,8 @@ export function evaluateLiveDraft({
                 tag: 'SUSTAIN 1v9',
                 applied: appliedList.includes('bt'),
                 reason: contextMode === 'snowball'
-                  ? 'Opción en Super Build o sobre Baile de la Muerte cuando hay poco CC duro y 0 Cortacuras.'
-                  : 'Sustituye Baile de la Muerte cuando hay poco CC duro y 0 Cortacuras rival.'
+                  ? 'Opción en Super Build o sobre Danza de la Muerte cuando hay poco CC duro y 0 Cortacuras.'
+                  : 'Sustituye Danza de la Muerte cuando hay poco CC duro y 0 Cortacuras rival.'
               }
       ];
       if (highEnemyHeal && !list.some(x => x.key === 'exec')) {
@@ -802,14 +1197,14 @@ export function evaluateLiveDraft({
       if (contextMode === 'snowball') {
         return [
           { key: 'zhonya', ...ITEMS_DB.zhonya, tag: 'ANTI-FOCUS', applied: false, reason: 'Sustituye Robaalmas de Mejai si te hacen focus duro para proteger cargas entre R1→R2.' },
-          { key: 'banshee', ...ITEMS_DB.banshee, tag: 'ESCUDO ANTI-CC', applied: hasSuppression || cleanseableCcCount >= 2, reason: 'Sustituye Llamasombría si tienen Malzahar/Vi/Annie/TF y necesitas proteger tu Mejai.' },
+          { key: 'banshee', ...ITEMS_DB.banshee, tag: 'ESCUDO ANTI-CC', applied: hasSuppression || cleanseableCcCount >= 2, reason: 'Sustituye Lumbría si tienen Malzahar/Vi/Annie/TF y necesitas proteger tu Mejai.' },
           { key: 'oblivion', ...ITEMS_DB.oblivion, tag: 'ANTI-CURA 800G', applied: highEnemyHeal, reason: 'Compra barata (800G) en línea si tienen Aatrox, Sylas, Vladimir o Soraka.' },
-          { key: 'liandry', ...ITEMS_DB.liandry, tag: 'VS FRONTLINE', applied: highEnemyTank, reason: 'Sustituye Llamasombría cuando el equipo rival tiene 2+ tanques/bruisers con mucha vida.' }
+          { key: 'liandry', ...ITEMS_DB.liandry, tag: 'VS FRONTLINE', applied: highEnemyTank, reason: 'Sustituye Lumbría cuando el equipo rival tiene 2+ tanques/bruisers con mucha vida.' }
         ];
       }
       return [
-        { key: 'banshee', ...ITEMS_DB.banshee, tag: 'ESCUDO ANTI-CC', applied: hasSuppression, reason: 'Cambia por Shadowflame/Liandry si tienen iniciación puntual (Malzahar/Vi/Annie).' },
-        { key: 'liandry', ...ITEMS_DB.liandry, tag: 'VS FRONTLINE', applied: activeKeys.includes('liandry'), reason: 'Mejor que Shadowflame contra 2+ tanques/bruisers (+300 HP y #1 Score).' },
+        { key: 'banshee', ...ITEMS_DB.banshee, tag: 'ESCUDO ANTI-CC', applied: hasSuppression, reason: 'Cambia por Lumbría/Liandry si tienen iniciación puntual (Malzahar/Vi/Annie).' },
+        { key: 'liandry', ...ITEMS_DB.liandry, tag: 'VS FRONTLINE', applied: activeKeys.includes('liandry'), reason: 'Mejor que Lumbría contra 2+ tanques/bruisers (+300 HP y #1 Score).' },
         { key: 'zhonya', ...ITEMS_DB.zhonya, tag: 'ESTASIS TEMPRANA', applied: activeKeys.includes('zhonya'), reason: 'Adelanta al 4.º slot si te focusean antes de poder lanzar R2.' },
         ...(highEnemyHeal ? [{ key: 'oblivion', ...ITEMS_DB.oblivion, tag: 'ANTI-CURA 800G', applied: true, reason: 'Orbe 800G (y Morellonomicón si hace falta) contra doble curación.' }] : [])
       ];
@@ -832,9 +1227,9 @@ export function evaluateLiveDraft({
     if (cKey === 'akali' && selectedRouteIdx === 1) {
       const resolveBonePlating = isBurstMeleeAllIn && !isRangedPokeLane;
       const resolveSlot2Id = resolveBonePlating ? 8473 : 8444;
-      const resolveSlot2Name = resolveBonePlating ? 'Revestimiento de Huesos' : 'Segundo Aliento';
+      const resolveSlot2Name = resolveBonePlating ? 'Coraza Ósea' : 'Segundo Aire';
       const resolveSlot3Id = highEnemyCC ? 8242 : 8451;
-      const resolveSlot3Name = highEnemyCC ? 'Inquebrantable' : 'Sobrecrecimiento';
+      const resolveSlot3Name = highEnemyCC ? 'Inquebrantable' : 'Crecimiento Excesivo';
       runePayload = {
         name: `[MAVA COACH] Akali Conquistador vs Frontline`,
         keystoneName: 'Conquistador',
@@ -844,14 +1239,14 @@ export function evaluateLiveDraft({
         primaryStyleId: 8000,
         subStyleId: 8400,
         selectedPerkIds: [8010, 8009, 9105, 8017, resolveSlot2Id, resolveSlot3Id, 5008, 5008, 5011],
-        summary: `Conquistador + Claridad Mental + Leyenda: Celeridad + Derribado (Cut Down) | ${resolveSlot2Name} + ${resolveSlot3Name}`
+        summary: `Conquistador + Concentración Profunda + Leyenda: Aceleración + Corte | ${resolveSlot2Name} + ${resolveSlot3Name}`
       };
     } else if (cKey === 'akali') {
       const resolveBonePlating = isBurstMeleeAllIn && !isRangedPokeLane;
       const resolveSlot2Id = resolveBonePlating ? 8473 : 8444;
-      const resolveSlot2Name = resolveBonePlating ? 'Revestimiento de Huesos' : 'Segundo Aliento';
+      const resolveSlot2Name = resolveBonePlating ? 'Coraza Ósea' : 'Segundo Aire';
       const resolveSlot3Id = highEnemyCC ? 8242 : 8451;
-      const resolveSlot3Name = highEnemyCC ? 'Inquebrantable' : 'Sobrecrecimiento';
+      const resolveSlot3Name = highEnemyCC ? 'Inquebrantable' : 'Crecimiento Excesivo';
       runePayload = {
         name: `[MAVA COACH] Akali Electrocutar Burst`,
         keystoneName: 'Electrocutar',
@@ -861,7 +1256,7 @@ export function evaluateLiveDraft({
         primaryStyleId: 8100,
         subStyleId: 8400,
         selectedPerkIds: [8112, 8143, 8140, 8106, resolveSlot2Id, resolveSlot3Id, 5008, 5008, 5011],
-        summary: `Electrocutar (+241–577 burst E-Q) + Impacto Repentino + Cazador Definitivo | ${resolveSlot2Name} + ${resolveSlot3Name}`
+        summary: `Electrocutar (+241–577 burst E-Q) + Impacto Súbito + Cazador Definitivo | ${resolveSlot2Name} + ${resolveSlot3Name}`
       };
     } else {
       // Yasuo / Yone player rule:
@@ -870,19 +1265,19 @@ export function evaluateLiveDraft({
       const isShieldbowFirst = selectedRouteIdx === 3;
       const legendId = isShieldbowFirst ? 9104 : 9103;
       const legendLabel = isShieldbowFirst
-        ? 'Leyenda: Presteza (+18% AS · Arcoescudo 1.º)'
+        ? 'Leyenda: Celeridad (+18% AS · Arcoescudo 1.º)'
         : 'Leyenda: Linaje (Robo de vida · BORK+Botas cubren AS)';
       runePayload = {
-        name: `[MAVA COACH] ${math.name} Triunfo + Cut Down (${isShieldbowFirst ? 'Presteza' : 'Linaje'})`,
-        keystoneName: 'Compás Letal',
-        shortSubLabel: isShieldbowFirst ? 'Triunfo · Presteza · Cut Down | Huesos/Sobrecrec.' : 'Triunfo · Linaje · Cut Down | Huesos/Sobrecrec.',
+        name: `[MAVA COACH] ${math.name} Triunfo + Corte (${isShieldbowFirst ? 'Celeridad' : 'Linaje'})`,
+        keystoneName: 'Cadencia Letal',
+        shortSubLabel: isShieldbowFirst ? 'Triunfo · Celeridad · Corte | Coraza/Crecimiento' : 'Triunfo · Linaje · Corte | Coraza/Crecimiento',
         keystoneIcon: `${RUNE_IMG_BASE}perk-images/Styles/Precision/LethalTempo/LethalTempoTemp.png`,
         primaryStyleIcon: `${RUNE_IMG_BASE}perk-images/Styles/7201_Precision.png`,
         subStyleIcon: `${RUNE_IMG_BASE}perk-images/Styles/7204_Resolve.png`,
         primaryStyleId: 8000,
         subStyleId: 8400,
         selectedPerkIds: [8008, 9111, legendId, 8017, 8473, 8451, 5005, 5008, 5011],
-        summary: `Compás Letal + Triunfo + ${legendLabel} + Derribado (Cut Down) | Revestimiento de Huesos + Sobrecrecimiento`
+        summary: `Cadencia Letal + Triunfo + ${legendLabel} + Corte | Coraza Ósea + Crecimiento Excesivo`
       };
     }
 
@@ -906,17 +1301,17 @@ export function evaluateLiveDraft({
     const compSuperBuild = (cKey === 'yasuo' || cKey === 'yone')
       ? (selectedRouteIdx === 3
           ? resolveSuperBuild({
-              title: '★ Vender Botas → Soberbia (Hubris) [Snowball Crit]',
+              title: '★ Vender Botas → Arrogancia [Snowball Crit]',
               items: ['shieldbow', 'ie', 'bork', 'bt', compPenKey, 'hubris'],
               metrics: '1.43+ AS frío · 7.95×+ Dmg · 100% Crit + AD infinito',
-              desc: 'Conserva BORK+BT+Shieldbow+IE y cambia botas por Soberbia (+60 AD + 18 Letalidad) al Min 40+.'
+              desc: 'Conserva BORK+BT+Shieldbow+IE y cambia botas por Arrogancia (+60 AD + 18 Letalidad) al Min 40+.'
             })
           : selectedRouteIdx === 1
             ? resolveSuperBuild({
-                title: '★ Vender Botas → Soberbia (Hubris) [Bruiser Anti-CC]',
+                title: '★ Vender Botas → Arrogancia [Bruiser Anti-CC]',
                 items: ['bork', 'ie', compPenKey, 'dd', 'hubris', 'jaksho'],
                 metrics: math.superBuilds[1]?.metrics || '1.43+ AS frío · 6.38×+ Dmg · 2.23× DR',
-                desc: 'Mantiene BORK + IE + LDR + DD + Jak\'Sho y sustituye botas por Soberbia (+60 AD + 18 Letalidad) al Min 40+.'
+                desc: 'Mantiene BORK + IE + LDR + DD + Jak\'Sho y sustituye botas por Arrogancia (+60 AD + 18 Letalidad) al Min 40+.'
               })
             : resolveSuperBuild({
                 title: '★ Vender Botas → Jak\'Sho, el Proteico [Todo-en-Uno]',
@@ -945,7 +1340,7 @@ export function evaluateLiveDraft({
       superBuild: compSuperBuild
     });
 
-    const compBuild = {
+    let compBuild = {
       mode: 'comp',
       label: 'Óptima vs Compo Enemiga',
       selectedRouteName: baseRoute.badge,
@@ -953,6 +1348,7 @@ export function evaluateLiveDraft({
       routeMetrics: baseRoute.metrics,
       totalGold: baseRoute.totalGold,
       starterItem,
+      starterItems: [starterItem, resolveUniversalItem('2003', itemCatalog, ddragonVersion)],
       bestBacks: compBestBacks,
       firstBackCart: compFirstBackCart,
       buildItems: resolvedBuildItems,
@@ -963,6 +1359,169 @@ export function evaluateLiveDraft({
       runes: runePayload,
       itemSetJson: compItemSetJson
     };
+
+    // Pure non-invented LoLalytics 3-mode output (1. Mayor Winrate | 2. Más Común | 3. Contra Matchup)
+    const coreLolaPair = getLolalyticsPairSync(capKey, pos);
+    const coreMatchupEntry = enemyLanerObj
+      ? getLolalyticsMatchupSync(capKey, enemyLanerObj.ddKey || enemyLanerObj.name, pos)
+      : null;
+    const coreThreeModes = buildPureLolalyticsThreeModes({
+      champMeta: {
+        id: math.id,
+        ddKey: capKey,
+        name: math.name,
+        portrait: math.portrait,
+        splash: math.splash,
+        tags: cKey === 'akali' ? ['Assassin'] : ['Fighter', 'Assassin']
+      },
+      pos,
+      dmg: cKey === 'akali' ? 'AP' : 'AD',
+      lolaPair: coreLolaPair,
+      matchupEntry: coreMatchupEntry,
+      enemyLanerObj,
+      itemCatalog,
+      runeById,
+      ddragonVersion,
+      fallbackSetKey: cKey === 'akali' ? 'elec_carry' : 'lt_carry',
+      scorePct,
+      starterFallbackKey: starterKey,
+      skillFallback: 'Q > E > W'
+    });
+    const offmetaBuild = buildCoreCustomFourthBuild({
+      cKey,
+      math,
+      pos,
+      enemyLanerObj,
+      highEnemyHeal,
+      itemCatalog,
+      ddragonVersion,
+      scorePct
+    });
+
+    if (coreThreeModes) {
+      const { laneBuild: pureLane, compBuild: pureComp, snowballBuild: pureSnow, lolalyticsMeta, chosenSkillMax } = coreThreeModes;
+      const defaultActive = pureSnow.hasMatchupData ? pureSnow : pureComp;
+      return {
+        key: cKey,
+        id: math.id,
+        name: math.name,
+        ddKey: capKey,
+        portrait: math.portrait,
+        splash: math.splash,
+        accent: math.accent,
+        singleCarryMode: false,
+        skillMax: chosenSkillMax,
+        lolalyticsMeta,
+        available: !isBanned && !isTaken,
+        unavailableReason: isBanned ? 'BANEADO EN DRAFT' : isTaken ? 'YA PICKEADO' : null,
+        isMyCurrentPick: myCurrentPick.poolKey === cKey,
+        myPickStatus: myCurrentPick.poolKey === cKey ? myCurrentPick.status : null,
+        score: finalScore,
+        scorePct,
+        tierLabel: finalScore >= 8.5 ? 'S+ PICK IDEAL' : finalScore >= 7.5 ? 'S MUY FUERTE' : finalScore >= 6.5 ? 'A JUGABLE' : finalScore > 0 ? 'B RIESGO ALTO' : 'BLOQUEADO',
+        factors: factors.map(f => ({ ...f, deltaPct: Math.round(f.delta * 10) })),
+        summonerSpells: defaultActive.summonerSpells,
+        spellReason: defaultActive.spellReason,
+        selectedRouteName: defaultActive.selectedRouteName,
+        routeReason: defaultActive.routeReason,
+        routeMetrics: defaultActive.routeMetrics,
+        totalGold: defaultActive.totalGold,
+        starterItem: defaultActive.starterItem,
+        starterItems: defaultActive.starterItems,
+        bestBacks: defaultActive.bestBacks,
+        firstBackCart: defaultActive.firstBackCart,
+        buildItems: defaultActive.buildItems,
+        situationalPivots: defaultActive.situationalPivots,
+        superBuild: defaultActive.superBuild,
+        runes: defaultActive.runes,
+        itemSetJson: defaultActive.itemSetJson,
+        compBuild: pureComp,
+        laneBuild: pureLane,
+        snowballBuild: pureSnow,
+        offmetaBuild
+      };
+    }
+
+    // Fallback (only if Lolalytics cache not yet available)
+    const coreHe = coreLolaPair?.highElo || coreLolaPair?.oneTrick || null;
+    if (coreLolaPair?.oneTrick?.items6?.length) {
+      const coreOt = coreLolaPair.oneTrick;
+      const coreDmg = cKey === 'akali' ? 'AP' : 'AD';
+      const otBootId = coreOt.items6.find(id => [3006, 3008, 3020, 3158, 3047, 3111, 3009].includes(Number(id))) || (cKey === 'akali' ? 3020 : 3006);
+      const otBootSel = selectLolalyticsCarryBoots({
+        ddKey: capKey,
+        pos,
+        dmg: coreDmg,
+        defaultBootId: otBootId,
+        enemyAdCount,
+        enemyApCount,
+        highEnemyCC,
+        enemyApRatio,
+        enemyIsAp: isRangedPokeLane && cKey === 'akali'
+      });
+      const otAdapted = adaptLolalyticsIdsToCompo(coreOt.items6, {
+        ddKey: capKey,
+        pos,
+        dmg: coreDmg,
+        bootId: otBootSel.bootId,
+        highEnemyHeal,
+        highEnemyTank,
+        enemyTank,
+        compBurstThreats,
+        enemyApRatio,
+        enemyAdRatio,
+        enemyApCount,
+        enemyAdCount,
+        enemyCount: activeEnemies.length,
+        hasSuppression
+      });
+      const otRunes = resolveLolalyticsRunePayload({
+        runeData: coreOt.runes,
+        runeById,
+        fallbackSetKey: cKey === 'akali' ? 'elec_carry' : 'lt_carry',
+        champName: math.name,
+        labelSuffix: '1Trick Lolalytics',
+        preferredDmg: coreDmg
+      });
+      const otSt = resolveLolalyticsStarter(coreOt.start?.set, pos, coreDmg, starterKey, itemCatalog, ddragonVersion);
+      const otBuildItems = otAdapted.ids.map((id, idx) => ({
+        slot: idx + 1,
+        key: String(id),
+        ...resolveUniversalItem(String(id), itemCatalog, ddragonVersion),
+        note: idx === 1 ? otBootSel.reason : (idx >= 3 ? 'Ajustado vs compo enemiga' : 'Core Most Common 1Trick')
+      }));
+      const otTotalGold = `${otBuildItems.reduce((s, it) => s + (it.gold || 0), 0).toLocaleString('en-US')}G`;
+      const otNames = otBuildItems.filter(it => ![3006, 3008, 3020, 3158, 3047, 3111, 3009].includes(Number(it.id))).slice(0, 3).map(it => it.name).join(' → ');
+      const otBacks = buildSmartBacksFromItem1(otAdapted.ids[0], otBootSel.bootId, coreDmg, highEnemyHeal, itemCatalog, ddragonVersion);
+      const otSpells = coreOt.spells?.ids?.length >= 2 ? coreOt.spells.ids.map(id => resolveSpell(id)) : summonerSpells;
+      compBuild = {
+        ...compBuild,
+        label: 'Balanceada · LoLalytics',
+        selectedRouteName: `⚖️ BALANCEADA LOLALYTICS 1TRICK (${coreOt.n.toLocaleString('es-MX')} PART. · ${coreOt.wr}% WR)`,
+        lolalyticsStats: `${coreOt.n.toLocaleString('es-MX')} part. · ${coreOt.wr}% WR`,
+        routeReason: `Build y runas más comunes 1Trick (${coreOt.n.toLocaleString('es-MX')}p · ${coreOt.wr}% WR · D+ ${(coreHe?.n || 0).toLocaleString('es-MX')}p): ${otNames}. ${otBootSel.reason}.`,
+        bootReason: otBootSel.reason,
+        totalGold: otTotalGold,
+        starterItem: otSt.starterItem,
+        starterItems: otSt.starterItems,
+        bestBacks: otBacks,
+        firstBackCart: otBacks[0],
+        buildItems: otBuildItems,
+        summonerSpells: pos === 'JGL' ? [resolveSpell(11), resolveSpell(4)] : otSpells,
+        spellReason: `Hechizos más comunes en 1Trick (${coreOt.spells?.wr || coreOt.wr}% WR).`,
+        runes: otRunes
+      };
+      compBuild.itemSetJson = {
+        ...compItemSetJson,
+        title: `[MAVA COACH] ${math.name} (${pos}) · 1Trick Lolalytics 26.23`,
+        blocks: [
+          { type: `1. Inicio (${otSt.starterItem.name}) + Pink`, items: otSt.starterItems.map(s => ({ id: String(s.id), count: 1 })).concat([{ id: '2055', count: 1 }]) },
+          ...otBacks.map((b, idx) => ({ type: `${idx + 2}. Back #${idx + 1} (${b.gold}G)`, items: (b.resolvedItems || []).map(it => ({ id: String(it.id), count: 1 })) })),
+          { type: `5. Build Core 1Trick (${otTotalGold})`, items: otBuildItems.map(it => ({ id: String(it.id), count: 1 })) },
+          ...compItemSetJson.blocks.slice(-2)
+        ]
+      };
+    }
 
     // ==================== 5. LANE DOMINANCE / EARLY ADVANTAGE BUILD (VS DIRECT OPPONENT) ====================
     const laneHealThreat = /Aatrox|Vladimir|Sylas|Warwick|Briar|Swain|Fiora|DrMundo|Mundo|Nasus|Zac|TahmKench|Renekton|Chogath|Yone|Irelia/i.test(enemyLanerKey);
@@ -1012,29 +1571,29 @@ export function evaluateLiveDraft({
 
       if (/Renekton|Pantheon|Zed|Riven|Talon|Qiyana/i.test(enemyLanerKey) && pos !== 'TOP') {
         laneSpell2Id = 3;
-        laneSpellReason = `Extenuar en 1v1 contra ${targetName}: corta su ráfaga de all-in y te deja voltear cualquier trade corto desde Nv.3.`;
+        laneSpellReason = `Extenuación en 1v1 contra ${targetName}: corta su ráfaga de all-in y te deja voltear cualquier trade corto desde Nv.3.`;
       } else {
         laneSpell2Id = 14;
-        laneSpellReason = `Prender para dominar línea vs ${targetName}: +daño verdadero temprano y 40% Heridas Graves para forzar solo-kill en Nv.3–6.`;
+        laneSpellReason = `Ignición para dominar línea vs ${targetName}: +daño verdadero temprano y 40% Heridas Graves para forzar solo-kill en Nv.3–6.`;
       }
 
       const laneLegendId = laneIsShieldbow ? 9104 : 9103;
       const laneLegendTxt = laneIsShieldbow
-        ? 'Leyenda: Presteza (+18% AS · Arcoescudo 1.º)'
-        : 'Leyenda: Linaje (Sustain 1v1 · BORK 1.º)';
+        ? 'Leyenda: Celeridad (+18% AS · Arcoescudo 1.º)'
+        : 'Leyenda: Linaje (Sustain 1v1 · Espada del Rey 1.º)';
       const laneResolve2Id = (isRangedPokeLane && !laneMeleeDuel) ? 8444 : 8473;
-      const laneResolve2Name = laneResolve2Id === 8444 ? 'Segundo Aliento' : 'Revestimiento de Huesos';
+      const laneResolve2Name = laneResolve2Id === 8444 ? 'Segundo Aire' : 'Coraza Ósea';
       laneRunes = {
-        name: `[MAVA COACH] ${math.name} Dominar Línea (${laneIsShieldbow ? 'Presteza' : 'Linaje'})`,
-        keystoneName: 'Compás Letal',
-        shortSubLabel: `Triunfo · ${laneIsShieldbow ? 'Presteza' : 'Linaje'} · Cut Down | ${laneResolve2Name}`,
+        name: `[MAVA COACH] ${math.name} Dominar Línea (${laneIsShieldbow ? 'Celeridad' : 'Linaje'})`,
+        keystoneName: 'Cadencia Letal',
+        shortSubLabel: `Triunfo · ${laneIsShieldbow ? 'Celeridad' : 'Linaje'} · Corte | ${laneResolve2Name}`,
         keystoneIcon: `${RUNE_IMG_BASE}perk-images/Styles/Precision/LethalTempo/LethalTempoTemp.png`,
         primaryStyleIcon: `${RUNE_IMG_BASE}perk-images/Styles/7201_Precision.png`,
         subStyleIcon: `${RUNE_IMG_BASE}perk-images/Styles/7204_Resolve.png`,
         primaryStyleId: 8000,
         subStyleId: 8400,
         selectedPerkIds: [8008, 9111, laneLegendId, 8017, laneResolve2Id, 8451, 5005, 5008, 5011],
-        summary: `Compás Letal + Triunfo + ${laneLegendTxt} + Derribado | ${laneResolve2Name} + Sobrecrecimiento`
+        summary: `Cadencia Letal + Triunfo + ${laneLegendTxt} + Corte | ${laneResolve2Name} + Crecimiento Excesivo`
       };
 
       if (laneHealThreat) {
@@ -1044,8 +1603,8 @@ export function evaluateLiveDraft({
       const targetName = enemyLanerObj?.name || 'rival de línea';
       laneRouteIdx = laneAdAssassin ? 2 : 0;
       laneReason = laneAdAssassin
-        ? `Dominar Línea vs ${targetName}: Electrocutar + Gunblade → Shadowflame + Zhonya temprano para ganar cada all-in AD sin ceder kill.`
-        : `Dominar Línea vs ${targetName}: Electrocutar + Gunblade → Shadowflame (máxima penetración plana y burst E-Q para snowball desde Nv.6).`;
+        ? `Dominar Línea vs ${targetName}: Electrocutar + Sablepistola → Lumbría + Zhonya temprano para ganar cada all-in AD sin ceder kill.`
+        : `Dominar Línea vs ${targetName}: Electrocutar + Sablepistola → Lumbría (máxima penetración plana y burst E-Q para snowball desde Nv.6).`;
 
       const akCarts = math.firstBack.carts.filter(ct => !ct.items.includes('sorcs'));
       laneRawBacks = laneMeleeDuel
@@ -1054,25 +1613,25 @@ export function evaluateLiveDraft({
 
       if (/Renekton|Pantheon|Zed|Talon|Qiyana/i.test(enemyLanerKey) && pos !== 'TOP') {
         laneSpell2Id = 3;
-        laneSpellReason = `Extenuar vs ${targetName}: neutraliza su ventana de burst para castigar con Electrocutar + R1-R2.`;
+        laneSpellReason = `Extenuación vs ${targetName}: neutraliza su ventana de burst para castigar con Electrocutar + R1-R2.`;
       } else {
         laneSpell2Id = 14;
-        laneSpellReason = `Prender vs ${targetName}: maximiza la ejecución temprana de Electrocutar + R2 antes del primer back enemigo.`;
+        laneSpellReason = `Ignición vs ${targetName}: maximiza la ejecución temprana de Electrocutar + R2 antes del primer back enemigo.`;
       }
 
       const akaliResolve2Id = (laneMeleeDuel && !isRangedPokeLane) ? 8473 : 8444;
-      const akaliResolve2Name = akaliResolve2Id === 8473 ? 'Revestimiento de Huesos' : 'Segundo Aliento';
+      const akaliResolve2Name = akaliResolve2Id === 8473 ? 'Coraza Ósea' : 'Segundo Aire';
       laneRunes = {
         name: `[MAVA COACH] Akali Dominar Línea (Electrocutar)`,
         keystoneName: 'Electrocutar',
-        shortSubLabel: `Electrocutar · Impacto Repentino | ${akaliResolve2Name}`,
+        shortSubLabel: `Electrocutar · Impacto Súbito | ${akaliResolve2Name}`,
         keystoneIcon: `${RUNE_IMG_BASE}perk-images/Styles/Domination/Electrocute/Electrocute.png`,
         primaryStyleIcon: `${RUNE_IMG_BASE}perk-images/Styles/7200_Domination.png`,
         subStyleIcon: `${RUNE_IMG_BASE}perk-images/Styles/7204_Resolve.png`,
         primaryStyleId: 8100,
         subStyleId: 8400,
         selectedPerkIds: [8112, 8143, 8140, 8106, akaliResolve2Id, 8451, 5008, 5008, 5011],
-        summary: `Electrocutar (+241–577 burst E-Q) + Impacto Repentino + Cazador Definitivo | ${akaliResolve2Name} + Sobrecrecimiento`
+        summary: `Electrocutar (+241–577 burst E-Q) + Impacto Súbito + Cazador Definitivo | ${akaliResolve2Name} + Crecimiento Excesivo`
       };
 
       if (laneHealThreat) laneExtraEarlyItems.push({ id: '3916', count: 1 });
@@ -1106,10 +1665,10 @@ export function evaluateLiveDraft({
     const laneSuperBuild = (cKey === 'yasuo' || cKey === 'yone')
       ? (laneRouteIdx === 3
           ? resolveSuperBuild({
-              title: '★ Vender Botas → Baile de la Muerte (100% Crit + Sustain)',
+              title: '★ Vender Botas → Danza de la Muerte (100% Crit + Sustain)',
               items: ['shieldbow', 'ie', 'bork', 'bt', lanePenKey, 'dd'],
               metrics: '1.43+ AS frío · 6.45× Dmg + 30% Daño Diferido + Doble Robo de Vida',
-              desc: 'Tu build de Dominar Línea (Shieldbow + IE + BORK + BT) sin botas al Min 40+ sumando mitigación anti-burst de Baile de la Muerte.'
+              desc: 'Tu build de Dominar Línea (Arcoescudo + Filo + Espada del Rey + Sanguinaria) sin botas al Min 40+ sumando mitigación anti-burst de Danza de la Muerte.'
             })
           : resolveSuperBuild({
               title: math.superBuilds[0].title,
@@ -1132,7 +1691,7 @@ export function evaluateLiveDraft({
       superBuild: laneSuperBuild
     });
 
-    const laneBuild = {
+    let laneBuild = {
       mode: 'lane',
       label: enemyLanerObj ? `Dominar Línea vs ${enemyLanerObj.name}` : 'Dominar Línea (Early Snowball)',
       targetEnemyName: enemyLanerObj?.name || null,
@@ -1141,6 +1700,7 @@ export function evaluateLiveDraft({
       routeMetrics: laneBaseRoute.metrics,
       totalGold: laneBaseRoute.totalGold,
       starterItem,
+      starterItems: [starterItem, resolveUniversalItem('2003', itemCatalog, ddragonVersion)],
       bestBacks: laneBestBacks,
       firstBackCart: laneFirstBackCart,
       buildItems: resolvedLaneItems,
@@ -1152,188 +1712,191 @@ export function evaluateLiveDraft({
       itemSetJson: laneItemSetJson
     };
 
-    // ==================== 6. BUILD #3: OFF-META SNOWBALL 1v9 (LLUVIA DE CUCHILLAS / CAZATESOROS) ====================
-    let snowballBuild;
+    // ==================== 5. BUILD #1 (lane): AGRESIVA · CARRILEAR (HoB / ELECTRO + SALUD PLANA + IGNITE) ====================
+    const aggStarter = cKey === 'akali' ? resolveUniversalItem('dring', itemCatalog, ddragonVersion) : resolveUniversalItem('dblade', itemCatalog, ddragonVersion);
+    const aggStarterItems = [aggStarter, resolveUniversalItem('2003', itemCatalog, ddragonVersion)];
+
     if (cKey === 'yasuo' || cKey === 'yone') {
       const sbPenKey = highEnemyHeal ? 'mortal' : 'ldr';
       const sbItemKeys = ['yuntal', 'gunmetal', 'shieldbow', 'ie', 'dd', sbPenKey];
       const sbNotes = [
         '1.º Rush: +50 AD + 45% AS + 50% Crit escalable + Ráfaga 30% AS',
-        'Nv.11: +45% AS + 5% Robo de vida (sobra AS con Yun Tal sin usar Presteza)',
-        '2.º: 100% Crit con Yun Tal + Escudo Salvavidas para duelos 1v9',
-        '3.º: Filo Infinito (+65 AD + 40% Daño Crítico masivo en HoB + E-Q-R)',
-        '4.º: Baile de la Muerte (+60 AD + 50 Arm + 30% Daño Diferido anti-burst)',
-        highEnemyHeal ? 'Último: 40% Cortacuras + Penetración' : 'Último: +40% Penetración Armadura para derretir todo'
+        'Nv.11: +45% AS + 5% Robo de vida (domina duelos desde early)',
+        '2.º: 100% Crit con Yun Tal + Escudo Salvavidas',
+        '3.º: Filo del Infinito (+65 AD + 40% Daño Crítico masivo en HoB)',
+        '4.º: Danza de la Muerte (+60 AD + 50 Arm + Daño Diferido)',
+        highEnemyHeal ? 'Último: 40% Cortacuras + Penetración' : 'Último: +40% Penetración Armadura'
       ];
-      const sbResolvedItems = sbItemKeys.map((k, idx) => ({ slot: idx + 1, key: k, ...ITEMS_DB[k], note: sbNotes[idx] }));
-      const sbGoldNum = sbResolvedItems.reduce((acc, it) => acc + (it.gold || 0), 0);
-      const sbTotalGold = `${sbGoldNum.toLocaleString('en-US')}G`;
-
-      const sbBestBacks = resolveBackList([
-        {
-          name: '★ Espadón (Yun Tal 1.º)',
-          gold: 1300,
-          items: ['bfsword'],
-          scoreLane: 495,
-          desc: '+40 AD directo hacia Yun Tal: burst máximo en tus 3 golpes de Lluvia de Cuchillas.'
-        },
-        {
-          name: '★ Honda de Explorador + Espada Larga + Botas',
-          gold: 1250,
-          items: ['slingshot', 'longsword', 'boots'],
-          scoreLane: 468,
-          desc: '+20% AS + 10 AD + +25 MS: piezas directas de Yun Tal + movilidad para cazar en línea.'
-        },
-        {
-          name: 'Honda de Explorador + Espada Larga (Reset 950G)',
-          gold: 950,
-          items: ['slingshot', 'longsword'],
-          scoreLane: 418,
-          desc: 'Back temprano con 100% componentes de Yun Tal cuando te fuerzan reset pre-Nv.5.'
-        }
+      const aggItems = sbItemKeys.map((k, idx) => ({ slot: idx + 1, key: k, ...ITEMS_DB[k], note: sbNotes[idx] }));
+      const aggTotalGold = `${aggItems.reduce((acc, it) => acc + (it.gold || 0), 0).toLocaleString('en-US')}G`;
+      const aggBacks = resolveBackList([
+        { name: '★ Espadón (Yun Tal 1.º)', gold: 1300, items: ['bfsword'], scoreLane: 495, desc: '+40 AD directo hacia Yun Tal: burst máximo en tus 3 golpes de Lluvia de Espadas.' },
+        { name: '★ Honda + Espada Larga + Botas', gold: 1250, items: ['slingshot', 'longsword', 'boots'], scoreLane: 468, desc: '+20% AS + 10 AD + +25 MS para presionar kill temprana.' },
+        { name: 'Honda + Espada Larga (950G)', gold: 950, items: ['slingshot', 'longsword'], scoreLane: 418, desc: 'Back temprano directo hacia Yun Tal pre-Nv.5.' }
       ]);
-
-      const sbRunes = {
-        name: `[MAVA COACH] ${math.name} Off-Meta HoB + Tesoros`,
-        keystoneName: 'Lluvia de cuchillas',
-        shortSubLabel: 'HoB · Impacto · Tesoros | Linaje + Derribado',
+      const aggRunes = {
+        name: `[MAVA COACH] ${math.name} Agresiva HoB + Salud Plana`,
+        keystoneName: 'Lluvia de Espadas',
+        shortSubLabel: 'HoB · Impacto Súbito · Tesoros | Linaje + Corte',
         keystoneIcon: `${RUNE_IMG_BASE}perk-images/Styles/Domination/HailOfBlades/HailOfBlades.png`,
         primaryStyleIcon: `${RUNE_IMG_BASE}perk-images/Styles/7200_Domination.png`,
         subStyleIcon: `${RUNE_IMG_BASE}perk-images/Styles/7201_Precision.png`,
         primaryStyleId: 8100,
         subStyleId: 8000,
-        // Bloodline (9103) + Cut Down (8017): lifesteal + max HP sin AS extra porque Yun Tal + Graves cubren el AS!
         selectedPerkIds: [9923, 8143, 8140, 8135, 9103, 8017, 5005, 5008, 5011],
-        summary: 'Lluvia de cuchillas + Impacto repentino + Recuerdo macabro + Cazador de tesoros (+450G) | Leyenda: Linaje (Robo de vida) + Derribado (Cut Down) — sin Presteza porque Yun Tal + Graves cubren el AS'
+        summary: 'Lluvia de Espadas + Impacto Súbito + Recuerdos Macabros + Cazador de Tesoros | Linaje + Corte · Frag: +10% AS · +9 Adaptable · +65 Salud Plana'
       };
-      const sbSummoners = [resolveSpell(14), resolveSpell(4)]; // D = Prender, F = Destello
-      const sbSituational = buildYasuoYoneSituational(sbPenKey === 'mortal' ? ['mortal'] : [], 'snowball');
-      const sbSuperBuild = resolveSuperBuild({
-        title: '★ Vender Botas → Soberbia (Hubris) [Off-Meta Yun Tal 1v9]',
+      const aggSpells = pos === 'JGL' ? [resolveSpell(11), resolveSpell(4)] : [resolveSpell(14), resolveSpell(4)];
+      const aggSituational = buildYasuoYoneSituational(sbPenKey === 'mortal' ? ['mortal'] : [], 'snowball');
+      const aggSuper = resolveSuperBuild({
+        title: '★ Vender Botas → Arrogancia [Carry HoB 1v9]',
         items: ['yuntal', 'shieldbow', 'ie', 'dd', sbPenKey, 'hubris'],
-        metrics: 'Q Cap mantenido (Yun Tal +45%/+30% AS) · 8.10×+ Dmg · Escudo + DD + AD infinito',
-        desc: 'Yun Tal mantiene la fluidez de la Q sin botas en Nv.18: vende Gunmetal por Soberbia (+60 AD, +18 Letalidad y estatuas infinitas) para rematar 1v9.'
+        metrics: 'Q Cap + HoB Burst · 8.10×+ Dmg · Escudo + DD + AD infinito',
+        desc: 'Yun Tal mantiene tu Q cap sin botas en Nv.18: vende botas por Arrogancia para rematar 1v9.'
       });
-
-      const sbItemSetJson = makeSingleBuildItemSet({
-        modeTitle: '3. Off-Meta Snowball 1v9',
-        starter: starterItem,
-        bestBacks: sbBestBacks,
-        buildItems: sbResolvedItems,
-        totalGold: sbTotalGold,
-        routeDmg: '7.55×+ (1v9 Bruiser-Crit)',
-        extraEarlyItems: highEnemyHeal ? [{ id: '3123', count: 1 }] : [],
-        situationalList: sbSituational,
-        superBuild: sbSuperBuild
-      });
-
-      snowballBuild = {
-        mode: 'snowball',
-        label: 'Snowball Off-Meta 1v9 (HoB + Tesoros)',
-        selectedRouteName: '★ RUTA OFF-META · LLUVIA DE CUCHILLAS + YUN TAL + ARCOESCUDO → IE',
-        routeReason: 'HoB + Impacto + Cazador de Tesoros (+450G) + Linaje (Robo de vida)/Derribado: Yun Tal + Graves cubren el AS y Arcoescudo → IE → Baile de la Muerte → Lord Dominik cierran 1v9.',
-        routeMetrics: { dmg: '7.55×+ (All-In HoB)', ehp40: '9,150 EHP (SB + DD)', score: 'Snowball Máximo' },
-        totalGold: sbTotalGold,
-        starterItem,
-        bestBacks: sbBestBacks,
-        firstBackCart: sbBestBacks[0],
-        buildItems: sbResolvedItems,
-        situationalPivots: sbSituational,
-        superBuild: sbSuperBuild,
-        summonerSpells: sbSummoners,
-        spellReason: 'Prender (D) + Destello (F): asegura solo-kill temprana para cobrar Cazador de Tesoros y escalar Linaje.',
-        runes: sbRunes,
-        itemSetJson: sbItemSetJson
+      laneBuild = {
+        ...laneBuild,
+        mode: 'lane',
+        label: 'Agresiva · Carrilear',
+        lolalyticsStats: 'Salud plana +65 HP · Lluvia de Espadas',
+        selectedRouteName: '🔥 AGRESIVA · CARRILEAR (LLUVIA DE ESPADAS + SALUD PLANA)',
+        routeReason: `Runas agresivas de burst (HoB + Impacto Súbito + Tesoros + +65 Salud Plana)${enemyLanerObj ? ` vs ${enemyLanerObj.name}` : ''}: Yun Tal → Arcoescudo → Filo del Infinito para solo-kill temprana.`,
+        totalGold: aggTotalGold,
+        starterItem: aggStarter,
+        starterItems: aggStarterItems,
+        bestBacks: aggBacks,
+        firstBackCart: aggBacks[0],
+        buildItems: aggItems,
+        situationalPivots: aggSituational,
+        superBuild: aggSuper,
+        summonerSpells: aggSpells,
+        spellReason: 'Ignición (D) + Destello (F): máxima letalidad Nv.2–6 para cobrar Cazador de Tesoros.',
+        runes: aggRunes
       };
     } else {
-      // Akali Snowball 1v9 (Electrocutar + Impacto + Cazador de Tesoros | Claridad Mental + Derribado)
-      const sbItemKeys = ['stormsurge', 'spellslingers', 'mejai', 'shadowflame', 'voidstaff', 'rabadon'];
+      const sbItemKeys = ['gunblade', 'spellslingers', 'mejai', 'shadowflame', 'voidstaff', 'rabadon'];
       const sbNotes = [
-        '1.º Rush barato (2,800G): +90 AP + 15 MPen + +6% MS + Descarga',
-        'Nv.11: +20 MPen + 8% MPen (daño casi verdadero)',
+        '1.º Spike híbrido + Omnivamp + Activa lenta (3,000G)',
+        'Nv.11: +20 MPen + 8% MPen para borrar objetivos',
         'Snowball 1v9 (1,500G): hasta +145 AP + +10% MS',
-        'Críticos mágicos <40% HP para borrar en E1-E2-Q',
-        '+40% Pen Mágica obligatoria en mid/late',
+        'Críticos mágicos <40% HP para rematar en E1-E2-Q',
+        '+40% Pen Mágica en mid/late',
         '+30% AP Total (techo >850 AP con Mejai)'
       ];
-      const sbBestBacks = resolveBackList([
-        {
-          name: '★ Alternador Hextech + Sello Oscuro',
-          gold: 1450,
-          items: ['alternator', 'darkseal'],
-          scoreLane: 492,
-          desc: '+60 AP + +50 HP + Descarga del Alternador y cargas de Gloria desde el minuto 5.'
-        },
-        {
-          name: '★ Brisa de Éter + Botas',
-          gold: 1200,
-          items: ['aether', 'boots'],
-          scoreLane: 460,
-          desc: '+30 AP + +25 MS + +4% MS hacia Sobrecarga Tormentosa para roamear bot/top.'
-        },
-        {
-          name: 'Sello Oscuro + Tomo Amp. + Botas (Reset 1,050G)',
-          gold: 1050,
-          items: ['darkseal', 'amptome', 'boots'],
-          scoreLane: 445,
-          desc: 'Back económico ideal hacia Alternador + Mejai sin perder ritmo de oleada.'
-        }
+      const aggItems = sbItemKeys.map((k, idx) => ({ slot: idx + 1, key: k, ...ITEMS_DB[k], note: sbNotes[idx] }));
+      const aggTotalGold = `${aggItems.reduce((acc, it) => acc + (it.gold || 0), 0).toLocaleString('en-US')}G`;
+      const aggBacks = resolveBackList([
+        { name: '★ Alternador Hextech + El Sello de la Oscuridad', gold: 1450, items: ['alternator', 'darkseal'], scoreLane: 492, desc: '+60 AP + Descarga + Gloria acumulable desde min 5.' },
+        { name: '★ Brisa / Libro + Botas', gold: 1200, items: ['aether', 'boots'], scoreLane: 460, desc: '+AP y movilidad para roamear y matar en línea.' },
+        { name: 'El Sello de la Oscuridad + Libro + Botas (1,050G)', gold: 1050, items: ['darkseal', 'amptome', 'boots'], scoreLane: 445, desc: 'Back económico ideal hacia Sablepistola + Mejai.' }
       ]);
-      const sbResolvedItems = sbItemKeys.map((k, idx) => ({ slot: idx + 1, key: k, ...ITEMS_DB[k], note: sbNotes[idx] }));
-      const sbGoldNum = sbResolvedItems.reduce((acc, it) => acc + (it.gold || 0), 0);
-      const sbTotalGold = `${sbGoldNum.toLocaleString('en-US')}G`;
-      const sbRunes = {
-        name: '[MAVA COACH] Akali Off-Meta 1v9 Tesoros + Mejai',
+      const aggRunes = {
+        name: `[MAVA COACH] ${math.name} Agresiva Electrocutar + Salud Plana`,
         keystoneName: 'Electrocutar',
-        shortSubLabel: 'Electrocutar · Impacto · Tesoros | Claridad + Derribado',
+        shortSubLabel: 'Electrocutar · Impacto Súbito · Tesoros | Conc. Profunda + Corte',
         keystoneIcon: `${RUNE_IMG_BASE}perk-images/Styles/Domination/Electrocute/Electrocute.png`,
         primaryStyleIcon: `${RUNE_IMG_BASE}perk-images/Styles/7200_Domination.png`,
         subStyleIcon: `${RUNE_IMG_BASE}perk-images/Styles/7201_Precision.png`,
         primaryStyleId: 8100,
         subStyleId: 8000,
         selectedPerkIds: [8112, 8143, 8140, 8135, 8009, 8017, 5008, 5008, 5011],
-        summary: 'Electrocutar + Impacto repentino + Recuerdo macabro + Cazador de tesoros (+450G) | Claridad mental + Derribado (Cut Down +8%)'
+        summary: 'Electrocutar + Impacto Súbito + Recuerdos Macabros + Cazador de Tesoros | Concentración Profunda + Corte · Frag: Adaptable · Adaptable · +65 Salud Plana'
       };
-      const sbSummoners = [resolveSpell(14), resolveSpell(4)]; // D = Prender, F = Destello
-      const sbSituational = buildAkaliSituational(sbItemKeys, 'snowball');
-      const sbSuperBuild = resolveSuperBuild({
-        title: '★ Vender Botas → Maldición del Liche (+12% MS + >1,000 AP)',
-        items: ['stormsurge', 'mejai', 'shadowflame', 'voidstaff', 'rabadon', 'lichbane'],
-        metrics: '4.45×+ Dmg (>8,000 R / >1,000 AP con Mejai) · +22% MS combinado',
-        desc: 'Al vender Spellslinger\'s por Maldición del Liche sumas +6% MS sobre Stormsurge (+6%) y Mejai (+10%), borrando a un carry de R1-Q-Pasiva sin necesitar botas.'
+      const aggSpells = pos === 'JGL' ? [resolveSpell(11), resolveSpell(4)] : [resolveSpell(14), resolveSpell(4)];
+      const aggSituational = buildAkaliSituational(sbItemKeys, 'snowball');
+      const aggSuper = resolveSuperBuild({
+        title: '★ Vender Botas → Maldición del Liche (+>950 AP)',
+        items: ['gunblade', 'mejai', 'shadowflame', 'voidstaff', 'rabadon', 'lichbane'],
+        metrics: '4.45×+ Dmg (>8,000 R / >950 AP) · +MS',
+        desc: 'Al vender botas por Maldición del Liche conservas +16% MS con Mejai y borras de E-Q-Pasiva.'
       });
-
-      const sbItemSetJson = makeSingleBuildItemSet({
-        modeTitle: '3. Off-Meta Snowball 1v9',
-        starter: starterItem,
-        bestBacks: sbBestBacks,
-        buildItems: sbResolvedItems,
-        totalGold: sbTotalGold,
-        routeDmg: '4.35×+ (7,800+ R)',
-        extraEarlyItems: highEnemyHeal ? [{ id: '3916', count: 1 }] : [],
-        situationalList: sbSituational,
-        superBuild: sbSuperBuild
-      });
-
-      snowballBuild = {
-        mode: 'snowball',
-        label: 'Snowball Off-Meta 1v9 (Tesoros + Mejai)',
-        selectedRouteName: '★ RUTA OFF-META · TORMENTA + MEJAI + LLAMASOMBRÍA',
-        routeReason: 'Electrocutar + Impacto + Cazador de Tesoros (+450G) + Claridad Mental/Derribado: aceleración extrema con Mejai y +16% MS para carrilear solo.',
-        routeMetrics: { dmg: '4.35×+ (7,800+ R)', ehp40: '5,650 EHP (Asesina 1v9)', score: 'Snowball Máximo' },
-        totalGold: sbTotalGold,
-        starterItem,
-        bestBacks: sbBestBacks,
-        firstBackCart: sbBestBacks[0],
-        buildItems: sbResolvedItems,
-        situationalPivots: sbSituational,
-        superBuild: sbSuperBuild,
-        summonerSpells: sbSummoners,
-        spellReason: 'Prender (D) + Destello (F): máxima presión de solo-kill en Nv.3–6 para cargar Sello Oscuro y Cazador de Tesoros.',
-        runes: sbRunes,
-        itemSetJson: sbItemSetJson
+      laneBuild = {
+        ...laneBuild,
+        mode: 'lane',
+        label: 'Agresiva · Carrilear',
+        lolalyticsStats: 'Salud plana +65 HP · Electrocutar',
+        selectedRouteName: '🔥 AGRESIVA · CARRILEAR (ELECTROCUTAR + SALUD PLANA)',
+        routeReason: `Runas agresivas (Electrocutar + Impacto Súbito + Tesoros + +65 Salud Plana)${enemyLanerObj ? ` vs ${enemyLanerObj.name}` : ''}: Sablepistola → Mejai → Lumbría para snowball 1v9.`,
+        totalGold: aggTotalGold,
+        starterItem: aggStarter,
+        starterItems: aggStarterItems,
+        bestBacks: aggBacks,
+        firstBackCart: aggBacks[0],
+        buildItems: aggItems,
+        situationalPivots: aggSituational,
+        superBuild: aggSuper,
+        summonerSpells: aggSpells,
+        spellReason: 'Ignición (D) + Destello (F): asegura kill temprana en Nv.3–6 para cargar Sello y Tesoros.',
+        runes: aggRunes
       };
     }
+
+    // ==================== 6. BUILD #3 (snowball): SEGURA · ESCALAR LATE (VIDA ESCALABLE + VALOR + LATE ITEMS) ====================
+    const safeCoreDmg = cKey === 'akali' ? 'AP' : 'AD';
+    const safeSpec = buildSafeLateModeSpec({
+      champMeta: { id: math.id, ddKey: capKey, name: math.name, tags: cKey === 'akali' ? ['Assassin'] : ['Fighter', 'Assassin'] },
+      otData: coreOt || { items6: compBuild.buildItems.map(i => Number(i.id)) },
+      compIds: compBuild.buildItems.map(i => Number(i.id)),
+      effectiveDmg: safeCoreDmg,
+      pos,
+      runeById,
+      enemyAdCount,
+      enemyApCount,
+      highEnemyCC,
+      highEnemyHeal,
+      enemyApRatio,
+      enemyAdRatio,
+      hasSuppression,
+      enemyLanerObj
+    });
+    const safeBuildItems = safeSpec.items6.map((id, idx) => ({
+      slot: idx + 1,
+      key: String(id),
+      ...resolveUniversalItem(String(id), itemCatalog, ddragonVersion),
+      note: idx === 1 ? safeSpec.bootReason : 'Supervivencia + escalado de late game'
+    }));
+    const safeTotalGold = `${safeBuildItems.reduce((s, it) => s + (it.gold || 0), 0).toLocaleString('en-US')}G`;
+    const safeNames = safeBuildItems.filter(it => ![3006, 3008, 3020, 3158, 3047, 3111, 3009].includes(Number(it.id))).slice(0, 3).map(it => it.name).join(' → ');
+    const safeSt = resolveLolalyticsStarter(safeSpec.starterIds, pos, safeCoreDmg, 'dshield', itemCatalog, ddragonVersion);
+    const safeBacks = buildSmartBacksFromItem1(safeSpec.items6[0], safeSpec.bootId, safeCoreDmg, laneHealThreat, itemCatalog, ddragonVersion);
+    const safeSpells = safeSpec.spellIds.map(id => resolveSpell(id));
+    const safeSuper = resolveSuperBuild({
+      title: cKey === 'akali' ? '★ Vender Botas → Sombrero Mortífero de Rabadon / Zhonya' : '★ Vender Botas → Jak\'Sho / Sanguinaria [Full Late]',
+      items: safeBuildItems.slice(0, 5).map(i => i.key).concat(cKey === 'akali' ? ['3089'] : ['3072']).slice(0, 6),
+      metrics: 'Supervivencia máxima + Daño completo Min 40+',
+      desc: 'Conserva tu núcleo defensivo-scaling y sustituye botas al Min 40+ para cerrar teamfights sin caer en un solo combo.'
+    });
+    const safeItemSetJson = {
+      ...compItemSetJson,
+      title: `[MAVA COACH] ${math.name} (${pos}) · Segura Late 26.23`,
+      blocks: [
+        { type: `1. Inicio Seguro (${safeSt.starterItem.name}) + Pink`, items: safeSt.starterItems.map(s => ({ id: String(s.id), count: 1 })).concat([{ id: '2055', count: 1 }]) },
+        ...safeBacks.map((b, idx) => ({ type: `${idx + 2}. Back #${idx + 1} (${b.gold}G)`, items: (b.resolvedItems || []).map(it => ({ id: String(it.id), count: 1 })) })),
+        { type: `5. Build Segura Late (${safeTotalGold})`, items: safeBuildItems.map(it => ({ id: String(it.id), count: 1 })) },
+        ...compItemSetJson.blocks.slice(-2)
+      ]
+    };
+    const snowballBuild = {
+      mode: 'snowball',
+      label: 'Segura · Escalar Late',
+      lolalyticsStats: 'Vida escalable · Late Game',
+      selectedRouteName: `🛡️ SEGURA · ESCALAR LATE (${safeSpec.runes.keystoneName} + VIDA ESCALABLE)`,
+      routeReason: safeSpec.routeReasonFn(safeNames),
+      bootReason: safeSpec.bootReason,
+      routeMetrics: { dmg: 'Escalado Late', ehp40: 'Máx Supervivencia', score: `${scorePct}% Match` },
+      totalGold: safeTotalGold,
+      starterItem: safeSt.starterItem,
+      starterItems: safeSt.starterItems,
+      bestBacks: safeBacks,
+      firstBackCart: safeBacks[0],
+      buildItems: safeBuildItems,
+      situationalPivots: compBuild.situationalPivots,
+      superBuild: safeSuper,
+      summonerSpells: safeSpells,
+      spellReason: safeSpec.spellReason,
+      runes: safeSpec.runes,
+      itemSetJson: safeItemSetJson
+    };
 
     return {
       key: cKey,
@@ -1343,6 +1906,16 @@ export function evaluateLiveDraft({
       portrait: math.portrait,
       splash: math.splash,
       accent: math.accent,
+      singleCarryMode: false,
+      skillMax: coreOt?.skillPriority && /^[QEW]{3}$/i.test(coreOt.skillPriority) ? coreOt.skillPriority.toUpperCase().split('').join(' > ') : 'Q > E > W',
+      lolalyticsMeta: coreOt ? {
+        source: 'Lolalytics Most Common',
+        lane: coreOt.lane,
+        oneTrickGames: coreOt.n || 0,
+        oneTrickWr: coreOt.wr || 50,
+        highEloGames: coreHe?.n || coreOt.n || 0,
+        highEloWr: coreHe?.wr || coreOt.wr || 50
+      } : null,
       available: !isBanned && !isTaken,
       unavailableReason: isBanned ? 'BANEADO EN DRAFT' : isTaken ? 'YA PICKEADO' : null,
       isMyCurrentPick: myCurrentPick.poolKey === cKey,
@@ -1351,40 +1924,248 @@ export function evaluateLiveDraft({
       scorePct,
       tierLabel: finalScore >= 8.5 ? 'S+ PICK IDEAL' : finalScore >= 7.5 ? 'S MUY FUERTE' : finalScore >= 6.5 ? 'A JUGABLE' : finalScore > 0 ? 'B RIESGO ALTO' : 'BLOQUEADO',
       factors: factors.map(f => ({ ...f, deltaPct: Math.round(f.delta * 10) })),
-      summonerSpells,
-      spellReason,
-      selectedRouteName: baseRoute.badge,
-      routeReason,
-      routeMetrics: baseRoute.metrics,
-      totalGold: baseRoute.totalGold,
-      starterItem,
-      bestBacks: compBestBacks,
-      firstBackCart: compFirstBackCart,
-      buildItems: resolvedBuildItems,
+      summonerSpells: compBuild.summonerSpells,
+      spellReason: compBuild.spellReason,
+      selectedRouteName: compBuild.selectedRouteName,
+      routeReason: compBuild.routeReason,
+      routeMetrics: compBuild.routeMetrics,
+      totalGold: compBuild.totalGold,
+      starterItem: compBuild.starterItem,
+      starterItems: compBuild.starterItems,
+      bestBacks: compBuild.bestBacks,
+      firstBackCart: compBuild.firstBackCart,
+      buildItems: compBuild.buildItems,
       situationalPivots,
-      superBuild: compSuperBuild,
-      runes: runePayload,
-      itemSetJson: compItemSetJson,
+      superBuild: compBuild.superBuild,
+      runes: compBuild.runes,
+      itemSetJson: compBuild.itemSetJson,
       compBuild,
       laneBuild,
-      snowballBuild
+      snowballBuild,
+      offmetaBuild
     };
   });
 
-  // Sort by score descending
-  recommendations.sort((a, b) => b.score - a.score);
+  // Evaluate user's Champion Pool Mains (Yasuo/Yone/Akali classic 3-builds + any custom Mains) + Outside-Pool Meta Carries
+  const normSearchSlug = s => String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^A-Za-z0-9]/g, '')
+    .toLowerCase();
+
+  const rawPoolMains = Array.isArray(championPool?.mains) && championPool.mains.length
+    ? championPool.mains
+    : [
+        { ddKey: 'Yasuo', roles: ['MID', 'TOP'], tier: 'MAIN' },
+        { ddKey: 'Yone', roles: ['MID', 'TOP'], tier: 'MAIN' },
+        { ddKey: 'Akali', roles: ['MID', 'TOP'], tier: 'MAIN' }
+      ];
+  const poolMainBySlug = new Map();
+  for (const m of rawPoolMains) {
+    const sk = normSearchSlug(typeof m === 'string' ? m : (m?.ddKey || m?.name || ''));
+    if (!sk) continue;
+    poolMainBySlug.set(sk, {
+      ddKey: String(typeof m === 'string' ? m : (m.ddKey || m.name)).replace(/[^A-Za-z0-9]/g, ''),
+      roles: Array.isArray(m?.roles) && m.roles.length ? m.roles.map(r => String(r).toUpperCase()) : ['MID', 'TOP', 'JGL', 'ADC', 'SUP'],
+      tier: String(m?.tier || 'MAIN').toUpperCase() === 'POCKET' ? 'POCKET' : 'MAIN'
+    });
+  }
+
+  const teamNeeds = computeTeamNeeds({ activeAllies, allChampions, allyAd, allyAp, allyKnockups: knockupAlliesNames, highEnemyHeal, pos });
+  const enemyJunglerObj = activeEnemies.find(e => normalizeRoleCode(e.role) === 'JGL') || null;
+  const prefSlug = normSearchSlug(preferredChampKey);
+  const extraMetas = [];
+  const seenExtraSlugs = new Set(['yasuo', 'yone', 'akali']);
+
+  const pushExtraMeta = (meta, metaKind = 'extra') => {
+    if (!meta) return;
+    const slug = normSearchSlug(meta.ddKey || meta.name);
+    if (!slug || seenExtraSlugs.has(slug)) return;
+    seenExtraSlugs.add(slug);
+    extraMetas.push({ meta, metaKind });
+  };
+
+  if (matchedDdPick && !corePoolMatch) {
+    pushExtraMeta(matchedDdPick, poolMainBySlug.has(normSearchSlug(matchedDdPick.ddKey)) ? 'main' : 'pick');
+  } else if (hasPickChamp && !corePoolMatch) {
+    pushExtraMeta({
+      id: myCurrentPick.championId,
+      ddKey: resolvedPickDdKey || resolvedPickName.replace(/[^A-Za-z]/g, ''),
+      name: resolvedPickName || resolvedPickDdKey,
+      icon: resolvedPickIcon,
+      tags: []
+    }, poolMainBySlug.has(normSearchSlug(resolvedPickDdKey)) ? 'main' : 'pick');
+  }
+
+  if (prefSlug && !seenExtraSlugs.has(prefSlug)) {
+    const prefMeta = (allChampions || []).find(c =>
+      normSearchSlug(c.ddKey) === prefSlug ||
+      normSearchSlug(c.name) === prefSlug
+    ) || null;
+    pushExtraMeta(prefMeta, poolMainBySlug.has(prefSlug) ? 'main' : 'pref');
+  }
+
+  // Add all configured user Mains that aren't in yasuo/yone/akali core
+  for (const [mSlug, mCfg] of poolMainBySlug.entries()) {
+    if (seenExtraSlugs.has(mSlug)) continue;
+    const ddMatch = (allChampions || []).find(c =>
+      normSearchSlug(c.ddKey) === mSlug || normSearchSlug(c.name) === mSlug
+    );
+    if (ddMatch) pushExtraMeta(ddMatch, 'main');
+  }
+
+  // Add up to 6 Carry Recommendations OUTSIDE user's Main Pool tailored to role & team needs
+  if (championPool?.suggestOutsidePool !== false) {
+    const rolePool = ROLE_CARRY_POOL[pos] || ROLE_CARRY_POOL.MID;
+    let addedMeta = 0;
+    for (const cKey of rolePool) {
+      if (addedMeta >= 6) break;
+      const slug = normSearchSlug(cKey);
+      if (seenExtraSlugs.has(slug) || poolMainBySlug.has(slug)) continue;
+      if (bannedKeys.has(cKey.toLowerCase()) || pickedKeys.has(cKey.toLowerCase())) continue;
+      const ddMatch = (allChampions || []).find(c =>
+        normSearchSlug(c.ddKey) === slug || normSearchSlug(c.name) === slug
+      );
+      if (ddMatch) {
+        pushExtraMeta(ddMatch, 'metaCarry');
+        addedMeta++;
+      }
+    }
+  }
+
+  for (const entry of extraMetas) {
+    const extraChampMeta = entry.meta;
+    const extraNormKey = normKey(extraChampMeta).toLowerCase();
+    const extraIsMyPick = Boolean(hasPickChamp && (
+      extraNormKey === resolvedPickDdKey.toLowerCase() ||
+      (myCurrentPick.championId > 0 && Number(extraChampMeta.id) === myCurrentPick.championId)
+    ));
+    const universalRec = evaluateUniversalChampion({
+      champMeta: extraChampMeta,
+      position: pos,
+      effectiveBlind,
+      enemyLanerObj,
+      activeAllies,
+      activeEnemies,
+      isBanned: bannedKeys.has(extraNormKey),
+      isTaken: !extraIsMyPick && pickedKeys.has(extraNormKey),
+      isMyCurrentPick: extraIsMyPick,
+      myPickStatus,
+      allyAd,
+      allyAp,
+      enemyAdCount,
+      enemyApCount,
+      enemyAdRatio,
+      enemyApRatio,
+      compBurstThreats,
+      highEnemyCC,
+      highEnemyHeal,
+      highEnemyTank,
+      hasSuppression,
+      enemyCc,
+      enemyTank,
+      itemCatalog,
+      runeById,
+      ddragonVersion,
+      roleRates,
+      summonerBundle
+    });
+    const slug = normSearchSlug(universalRec.ddKey || universalRec.key);
+    const poolInfo = poolMainBySlug.get(slug);
+    universalRec.isUserMain = Boolean(poolInfo);
+    universalRec.userPoolTier = poolInfo?.tier || null;
+    universalRec.userPoolRoles = poolInfo?.roles || [];
+    universalRec.isMetaCarrySuggestion = !poolInfo && entry.metaKind === 'metaCarry';
+    // Boost picks matching critical team needs (AP / AD / Frontline)
+    if (poolInfo && !poolInfo.roles.includes(pos) && !extraIsMyPick) {
+      universalRec.score = Math.max(4.5, Number((universalRec.score - 0.6).toFixed(1)));
+      universalRec.scorePct = Math.round(universalRec.score * 10);
+    }
+    recommendations.push(universalRec);
+  }
+
+  // Enrich ALL recommendations (including Yasuo/Yone/Akali) with Pool badge, Matchup Verdict & How To Play tips
+  for (const r of recommendations) {
+    const slug = normSearchSlug(r.ddKey || r.key);
+    const poolInfo = poolMainBySlug.get(slug);
+    if (poolInfo) {
+      r.isUserMain = true;
+      r.userPoolTier = poolInfo.tier;
+      r.userPoolRoles = poolInfo.roles;
+      r.isMetaCarrySuggestion = false;
+    } else {
+      r.isUserMain = false;
+      r.userPoolTier = null;
+      r.userPoolRoles = [];
+      if (typeof r.isMetaCarrySuggestion !== 'boolean') r.isMetaCarrySuggestion = !r.isMyCurrentPick;
+    }
+
+    const rDmg = r.key === 'akali' ? 'AP' : (r.key === 'yasuo' || r.key === 'yone') ? 'AD' : (inferChampDamageType(r, allChampions) || 'AD');
+    const laneMod = (r.isUniversalFlex ? 0 : (LANE_MATCHUPS[r.key]?.[enemyLanerKey] || 0));
+    const personal = (summonerBundle?.champDiagnostics || []).find(d => Number(d.id) === Number(r.id));
+    r.matchupVerdict = buildMatchupVerdict({
+      champName: r.name,
+      champScore: r.score,
+      laneMod,
+      enemyLanerObj,
+      pos,
+      personal,
+      isBlindPick: effectiveBlind
+    });
+    r.howToPlayTips = buildHowToPlayTips({
+      champName: r.name,
+      champDmg: rDmg,
+      enemyLanerObj,
+      enemyLanerKey,
+      activeEnemies,
+      highEnemyHeal,
+      highEnemyCC,
+      compBurstThreats,
+      enemyJunglerObj,
+      pos
+    });
+    const topNeedsAdded = [];
+    if (rDmg === 'AP' && allyAd >= 2 && allyAp <= 0.5) topNeedsAdded.push('aporta daño mágico');
+    if (rDmg === 'AD' && allyAp >= 2 && allyAd <= 0.5) topNeedsAdded.push('aporta daño físico');
+    const ddRec = (allChampions || []).find(c => Number(c.id) === Number(r.id));
+    if (ddRec?.tags?.includes('Tank') && teamNeeds.some(n => n.key === 'frontline')) topNeedsAdded.push('aporta frontline');
+    if (getEnemyArch(r)?.cc >= 1.8 && teamNeeds.some(n => n.key === 'cc')) topNeedsAdded.push('aporta CC');
+    if (r.isUserMain) topNeedsAdded.unshift(poolInfo?.tier === 'POCKET' ? 'Pocket Pool' : 'Tu Main');
+    else if (r.isMetaCarrySuggestion) topNeedsAdded.unshift('Carry Meta');
+    r.teamFitSummary = `${enemyLanerObj ? `vs ${enemyLanerObj.name}` : `Blind ${pos}`} · ${topNeedsAdded.join(' · ') || 'Carry 1v9'}`;
+  }
+
+  // Sort by: Current Pick first -> Preferred search -> Available -> User Mains boost (+0.35) -> Score
+  recommendations.sort((a, b) => {
+    if (a.isMyCurrentPick !== b.isMyCurrentPick) return a.isMyCurrentPick ? -1 : 1;
+    if (prefSlug && (normSearchSlug(a.ddKey) === prefSlug) !== (normSearchSlug(b.ddKey) === prefSlug)) {
+      return normSearchSlug(a.ddKey) === prefSlug ? -1 : 1;
+    }
+    if (a.available !== b.available) return a.available ? -1 : 1;
+    const scoreA = a.score + (a.isUserMain ? 0.35 : 0);
+    const scoreB = b.score + (b.isUserMain ? 0.35 : 0);
+    return scoreB - scoreA;
+  });
+
+  const bestMainPicks = recommendations.filter(r => r.isUserMain).slice(0, 6);
+  const bestMetaCarryPicks = recommendations.filter(r => !r.isUserMain && r.available).slice(0, 6);
 
   // Live In-Game Real-Time Next-Buy Advisor (when port 2999 is active!)
   let liveInGameAdvice = null;
   if (inGame) {
     const gold = inGame.currentGold || 0;
     const ownedIds = new Set((inGame.myItems || []).map(i => String(i.id)));
-    const activeChampRec = recommendations.find(r => r.name.toLowerCase() === String(inGame.championName || '').toLowerCase()) || recommendations[0];
+    const igSlug = normSearchSlug(inGame.championDdKey || inGame.championName);
+    const activeChampRec = recommendations.find(r =>
+      r.key === igSlug ||
+      normSearchSlug(r.ddKey) === igSlug ||
+      r.name.toLowerCase() === String(inGame.championName || '').toLowerCase()
+    ) || recommendations[0];
 
     // Check if any enemy already bought healing or heavy armor/MR in real-time
     const nextCoreItem = activeChampRec.buildItems.find(it => !ownedIds.has(String(it.id)));
     let pocketAction = '';
-    if (inGame.level <= 6 && gold >= 1000 && gold < 1600) {
+    if (inGame.level <= 6 && gold >= 1000 && gold < 1600 && activeChampRec.firstBackCart?.name) {
       pocketAction = `Tienes ${gold}G en bolsillo (Nv.${inGame.level}): compra tu carrito #1 (${activeChampRec.firstBackCart.name}) + 1 Control Ward (75G). ¡NO compres botas Tier 2 directas!`;
     } else if (nextCoreItem && gold >= nextCoreItem.gold) {
       pocketAction = `¡Tienes ${gold}G! Busca crash de oleada inmediato y resetea para cerrar ${nextCoreItem.name} (${nextCoreItem.gold}G) antes del próximo objetivo.`;
@@ -1419,7 +2200,7 @@ export function evaluateLiveDraft({
 
   const intendedChamp = (myCurrentPick.ddKey || myCurrentPick.name)
     ? myCurrentPick
-    : (recommendations.find(r => r.key === String(preferredChampKey || '').toLowerCase()) || recommendations[0]);
+    : (recommendations.find(r => r.key === prefSlug || normSearchSlug(r.ddKey) === prefSlug) || recommendations[0]);
   const banRecommendations = buildBanRecommendations({
     intendedChamp,
     position: pos,
@@ -1456,10 +2237,17 @@ export function evaluateLiveDraft({
       enemyDamageSplit: `${enemyAdRatio}% AD / ${enemyApRatio}% AP`,
       highEnemyCC,
       highEnemyHeal,
-      highEnemyTank
+      highEnemyTank,
+      teamNeeds,
+      championPool: {
+        mains: rawPoolMains,
+        suggestOutsidePool: championPool?.suggestOutsidePool !== false
+      }
     },
     bestPick: recommendations[0],
     recommendations,
+    bestMainPicks,
+    bestMetaCarryPicks,
     banRecommendations,
     liveInGameAdvice
   };

@@ -1204,7 +1204,7 @@ export function computeAiRankPrediction({ soloQueue, soloPeak, estimatedMmr, cur
 
   if (isMasterPlus || currentTotalLp >= 2700) {
     reasons.push(
-      `Cortes reales ${regionTag}: Grandmaster ${gmCutoffLp.toLocaleString('es-ES')} LP · Challenger ${challCutoffLp.toLocaleString('es-ES')} LP.`
+      `Cortes reales ${regionTag}: Grandmaster ${gmCutoffLp.toLocaleString('es-MX')} LP · Challenger ${challCutoffLp.toLocaleString('es-MX')} LP.`
     );
   }
 

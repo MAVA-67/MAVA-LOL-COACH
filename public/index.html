@@ -62,6 +62,10 @@
             <span class="tab-ico">🎲</span>
             <span class="tab-lbl">Mayhem</span>
           </button>
+          <button class="tab-btn" data-tab="macros" title="TEMPEST // Yasuo Macro & Combo Studio">
+            <span class="tab-ico">🌪️</span>
+            <span class="tab-lbl">Macros</span>
+          </button>
           <button class="tab-btn" data-tab="coach" title="Coach Gemini Táctico">
             <span class="tab-ico">🧠</span>
             <span class="tab-lbl">Coach IA</span>
@@ -91,48 +95,33 @@
               </p>
               <div class="live-idle-actions">
                 <button id="enterLiveSimBtn" class="btn btn-primary" style="padding: 10px 20px; font-size: 0.85rem;">🧪 Abrir Simulador de Draft</button>
+                <button id="idleOpenChampPoolBtn" class="btn btn-gold" style="padding: 10px 16px; font-size: 0.82rem;">⭐ Configurar Mis Mains</button>
                 <button id="liveIdleRefreshBtn" class="btn" style="padding: 10px 16px; font-size: 0.82rem;">↻ Comprobar Cliente LoL</button>
               </div>
               <div class="live-idle-features mono">
+                <span>⭐ Tu Champion Pool</span>
+                <span>🔥 Carries Meta fuera de Pool</span>
                 <span>🚫 Bans con 1 clic</span>
-                <span>🔒 Pick & Lock en Cliente</span>
-                <span>⚔️ 3 Builds adaptativas</span>
-                <span>🔎 Scouting 10 OP.GG</span>
+                <span>⚡ Enviar todo al LoL</span>
               </div>
             </div>
           </div>
 
-          <!-- ESPACIO DE TRABAJO ACTIVO (SOLO EN CHAMP SELECT / PARTIDA O MODO SIMULADOR) -->
+          <!-- ESPACIO DE TRABAJO ACTIVO · THE PICK DESIGN -->
           <div id="liveActiveWorkspace" hidden>
-            <div class="live-toolbar">
-              <span id="liveModeBadge" class="phase-pill">SIMULADOR</span>
-              <span id="liveLcuActionPill" class="badge badge-gold mono" hidden>ESPERANDO TURNO</span>
-
-              <div id="liveSimControls" class="live-sim-controls">
-                <div class="seg" id="livePosBtns">
-                  <button class="seg-btn active" data-lpos="MID">MID</button>
-                  <button class="seg-btn" data-lpos="TOP">TOP</button>
-                  <button class="seg-btn" data-lpos="ADC">ADC</button>
-                </div>
-                <div class="seg" id="liveBlindBtns">
-                  <button class="seg-btn active" data-blind="1">Blind</button>
-                  <button class="seg-btn" data-blind="0">Counter</button>
-                </div>
-                <select id="liveScenarioSelect" class="select-dark compact-select">
-                  <option value="">Simular escenario…</option>
-                  <option value="blind_mid">1. Blind Mid puro (0 picks)</option>
-                  <option value="knockup_synergy">2. Diana + Nautilus vs Ornn/Syndra</option>
-                  <option value="full_ad_trap">3. Equipo Full AD → Alerta AP</option>
-                  <option value="top_counter">4. Top vs Jax + Leona</option>
-                  <option value="clear">✕ Vaciar draft</option>
-                </select>
-                <button id="liveRandomDraftBtn" class="btn btn-gold" title="Generar composiciones aleatorias coherentes por rol para probar la herramienta">🎲 Aleatorio</button>
-                <button id="exitLiveSimBtn" class="btn btn-xs" style="border-color: var(--crimson); color: var(--crimson);" title="Volver a la pantalla en espera">✕ Salir Simulador</button>
+            <!-- BARRA SUPERIOR DE ESTADO VERDE / SIMULADOR -->
+            <div class="tp-top-status-bar">
+              <div class="tp-status-left">
+                <span class="tp-status-dot"></span>
+                <span id="liveModeBadge" class="phase-pill">SIMULADOR</span>
+                <span id="tpStatusText" class="tp-status-msg">Simulador de Draft · Haz clic en cualquier campeón rival o aliado para probar builds</span>
+                <span id="liveLcuActionPill" class="badge badge-gold mono" hidden>ESPERANDO TURNO</span>
               </div>
-
-              <div style="display:flex; align-items:center; gap:6px; margin-left:auto; flex-wrap:wrap;">
-                <button id="liveScoutLobbyBtn" class="btn btn-xs" style="border-color: var(--cyan); color: var(--cyan);" title="Ver Scouting OP.GG de los 10 jugadores (Dúos/Tríos, OTP/Main, Fortalezas y Debilidades)">🔎 Scouting Lobby (10 OP.GG)</button>
-                <button id="toggleAutoRoleBtn" class="btn btn-xs" style="border-color: var(--emerald); color: var(--emerald);" title="Asigna automáticamente a cada rival su rol más probable (TOP/JGL/MID/ADC/SUP)">🤖 Auto-Rol: ON</button>
+              <div class="tp-status-right">
+                <span class="tp-status-hint">Clic en cualquier rival para cambiar tu oponente de línea</span>
+                <button id="openChampPoolModalBtn" type="button" class="btn btn-xs btn-gold" title="Configurar tus campeones Main (Champion Pool) y roles">⭐ Mi Champion Pool</button>
+                <button id="liveScoutLobbyBtn" type="button" class="btn btn-xs" style="border-color: var(--cyan); color: var(--cyan);" title="Ver Scouting OP.GG de los 10 jugadores">🔎 Scouting 10</button>
+                <button id="toggleAutoRoleBtn" type="button" class="btn btn-xs" style="border-color: var(--emerald); color: var(--emerald);">🤖 Auto-Rol: ON</button>
                 <label class="switch" title="Sincronizar automáticamente con Champ Select abierto">
                   <input type="checkbox" id="autoSyncLcuCheck" checked />
                   <span class="switch-track"></span>
@@ -141,57 +130,133 @@
               </div>
             </div>
 
+            <!-- CONTROLES DEL SIMULADOR (OCULTOS EN PARTIDA REAL) -->
+            <div id="liveSimControls" class="tp-sim-bar">
+              <div class="seg" id="liveBlindBtns">
+                <button class="seg-btn active" data-blind="1">Blind Pick</button>
+                <button class="seg-btn" data-blind="0">Counter Pick</button>
+              </div>
+              <select id="liveScenarioSelect" class="select-dark compact-select">
+                <option value="">Simular escenario…</option>
+                <option value="blind_mid">1. Blind Mid puro (0 picks)</option>
+                <option value="knockup_synergy">2. Diana + Nautilus vs Ornn/Syndra</option>
+                <option value="full_ad_trap">3. Equipo Full AD → Alerta AP</option>
+                <option value="top_counter">4. Top vs Jax + Leona</option>
+                <option value="akshan_onhit">5. Akshan Mid (Kraken + 100% Crit)</option>
+                <option value="locke_raidboss">6. Locke Asesino AP (Liche + Pen)</option>
+                <option value="clear">✕ Vaciar draft</option>
+              </select>
+              <button id="liveRandomDraftBtn" type="button" class="btn btn-xs btn-gold">🎲 Draft Aleatorio</button>
+              <button type="button" id="evalAnyChampBtn" class="btn btn-xs btn-cyan" title="Ver build y runas 1v9 de cualquiera de los 173 campeones">⚡ Evaluar Cualquier Campeón</button>
+              <button id="exitLiveSimBtn" type="button" class="btn btn-xs" style="border-color: var(--crimson); color: var(--crimson); margin-left: auto;">✕ Salir Simulador</button>
+            </div>
+
             <div id="liveLcuActionToast" class="live-lcu-toast mono" hidden></div>
             <div id="liveLoadingScoutPanel" class="panel-card" hidden style="margin-bottom: 10px;"></div>
 
-            <div class="live-grid">
-              <div class="card draft-card">
-                <div class="draft-section-box">
-                  <div class="draft-block-head">🔵 Tu Equipo (5)</div>
-                  <div id="liveAllySlots" class="draft-slots-list"></div>
+            <!-- 1. SECCIÓN DRAFT: BANS + YOUR TEAM + BEST PICKS + ENEMY TEAM -->
+            <div class="tp-card tp-draft-card">
+              <div class="tp-draft-top">
+                <div class="tp-draft-title-grp">
+                  <span class="tp-card-title">Draft</span>
+                  <span class="tp-card-sub">Bans y picks</span>
                 </div>
-
-                <div class="draft-section-box" style="margin-top: 8px;">
-                  <div class="draft-block-head">🚫 Bans Recomendados (1 clic al Cliente)</div>
-                  <div id="liveBanRecsContainer" class="ban-recs-wrap"></div>
-                  <div class="draft-block-head" style="margin-top: 8px;">Bans en Partida</div>
-                  <div id="liveBanSlots" class="ban-row"></div>
-                </div>
-
-                <div class="draft-section-box" style="margin-top: 8px;">
-                  <div class="draft-block-head">🔴 Equipo Rival (5 · Roles Predichos)</div>
-                  <div id="liveEnemySlots" class="draft-slots-list"></div>
-                </div>
-
-                <div id="livePickerPanel" class="picker-panel" hidden>
-                  <div class="picker-head">
-                    <span id="liveActiveSlotLabel" class="badge badge-cyan mono">Asignar</span>
-                    <button id="livePickerClose" class="btn btn-xs" title="Cerrar selector">✕</button>
-                  </div>
-                  <div class="picker-search-row">
-                    <input id="liveChampSearch" type="text" class="input-dark" placeholder="Buscar campeón..." />
-                    <button id="clearActiveDraftSlotBtn" class="btn btn-xs">Vaciar</button>
-                  </div>
-                  <div id="livePickerLcuModeRow" class="picker-lcu-mode-row" hidden>
-                    <button type="button" id="pickerModeHoverBtn" class="btn btn-xs active">👁 Al clicar: Hover / Simular</button>
-                    <button type="button" id="pickerModeLockBtn" class="btn btn-xs">🔒 Al clicar: Lockear en Cliente LoL</button>
-                  </div>
-                  <div id="liveChampGrid" class="champ-picker-grid compact-picker-grid"></div>
+                <div class="tp-draft-turn-grp">
+                  <span id="tpTurnPill" class="tp-turn-pill">Listo para evaluar</span>
+                  <span id="tpTimerClock" class="tp-timer-clock mono" hidden>0:00</span>
                 </div>
               </div>
 
-              <div class="live-right">
-                <div id="liveCurrentPickBanner"></div>
-                <div class="card">
-                  <div class="rec-card-head">
-                    <span class="rec-head-title">Mejor pick ahora · Pick & Lock directo</span>
-                    <div id="liveContextPills" class="context-pills"></div>
-                  </div>
-                  <div id="liveScoreCards" class="rec-list"></div>
+              <!-- BANS ROW (IZQUIERDA ALIADOS · CENTRO RECOMENDADOS · DERECHA RIVALES) -->
+              <div class="tp-bans-bar">
+                <div id="tpAllyBanSlots" class="tp-bans-five"></div>
+                <div class="tp-bans-center">
+                  <div class="tp-section-micro-lbl">BANS</div>
+                  <div id="liveBanSlots" class="ban-row" style="display:none;"></div>
                 </div>
-                <div id="liveLoadoutContainer"></div>
+                <div id="tpEnemyBanSlots" class="tp-bans-five is-right"></div>
+              </div>
+              <div id="liveBanRecsContainer" class="tp-ban-recs-bar"></div>
+
+              <!-- 3 COLUMNAS: YOUR TEAM | BEST PICKS | ENEMY TEAM -->
+              <div class="tp-draft-cols">
+                <div class="tp-team-col">
+                  <div class="tp-col-label">TU EQUIPO</div>
+                  <div id="liveAllySlots" class="tp-slots-stack"></div>
+                </div>
+
+                <div class="tp-best-picks-col">
+                  <div class="tp-best-head">
+                    <div>
+                      <span class="tp-best-title">MEJORES PICKS PARA ESTA PARTIDA</span>
+                      <span id="tpBestPicksSub" class="tp-best-sub mono"></span>
+                    </div>
+                    <div class="tp-filter-pills" id="tpPickFilterGroup">
+                      <button type="button" class="tp-filter-btn active" data-pfilter="all">Todos</button>
+                      <button type="button" class="tp-filter-btn" data-pfilter="mains">★ Mains</button>
+                      <button type="button" class="tp-filter-btn" data-pfilter="meta">⚡ Carry Meta</button>
+                    </div>
+                  </div>
+                  <div id="liveScoreCards" class="tp-picks-list"></div>
+                  <div class="tp-team-needs-bar">
+                    <span class="tp-needs-lbl">Tu equipo necesita:</span>
+                    <div id="tpTeamNeedsRow" class="tp-needs-pills"></div>
+                  </div>
+                </div>
+
+                <div class="tp-team-col">
+                  <div class="tp-col-label" style="text-align:right;">EQUIPO RIVAL</div>
+                  <div id="liveEnemySlots" class="tp-slots-stack"></div>
+                </div>
+              </div>
+
+              <!-- PICKER INLINE PARA CAMBIAR CAMPEONES / EVALUAR / BANEAR -->
+              <div id="livePickerPanel" class="picker-panel" hidden style="margin-top: 10px;">
+                <div class="picker-head">
+                  <span id="liveActiveSlotLabel" class="badge badge-cyan mono">Asignar</span>
+                  <button id="livePickerClose" type="button" class="btn btn-xs" title="Cerrar selector">✕</button>
+                </div>
+                <div class="picker-search-row">
+                  <input id="liveChampSearch" type="text" class="input-dark" placeholder="Buscar campeón entre los 173..." />
+                  <button id="clearActiveDraftSlotBtn" type="button" class="btn btn-xs">Vaciar</button>
+                </div>
+                <div id="livePickerLcuModeRow" class="picker-lcu-mode-row" hidden>
+                  <button type="button" id="pickerModeHoverBtn" class="btn btn-xs active">👁 Al clicar: Hover / Simular</button>
+                  <button type="button" id="pickerModeLockBtn" class="btn btn-xs">🔒 Al clicar: Lockear en Cliente LoL</button>
+                </div>
+                <div id="liveChampGrid" class="champ-picker-grid compact-picker-grid"></div>
               </div>
             </div>
+
+            <!-- 2. BARRA HORIZONTAL: TU LÍNEA (MID · TOP · JUNGLE · BOT · SUPPORT) -->
+            <div class="tp-lane-strip">
+              <div class="tp-col-label">TU LÍNEA</div>
+              <div class="tp-lane-cards" id="livePosBtns">
+                <button type="button" class="seg-btn tp-lane-btn active" data-lpos="MID">
+                  <strong>Mid</strong>
+                  <span class="tp-lane-sub" data-lane-sub="MID">Línea principal</span>
+                </button>
+                <button type="button" class="seg-btn tp-lane-btn" data-lpos="TOP">
+                  <strong>Top</strong>
+                  <span class="tp-lane-sub" data-lane-sub="TOP">Secundaria</span>
+                </button>
+                <button type="button" class="seg-btn tp-lane-btn" data-lpos="JGL">
+                  <strong>Jungle</strong>
+                  <span class="tp-lane-sub" data-lane-sub="JGL">Carry Jungla</span>
+                </button>
+                <button type="button" class="seg-btn tp-lane-btn" data-lpos="ADC">
+                  <strong>Bot</strong>
+                  <span class="tp-lane-sub" data-lane-sub="ADC">Tirador Carry</span>
+                </button>
+                <button type="button" class="seg-btn tp-lane-btn" data-lpos="SUP">
+                  <strong>Support</strong>
+                  <span class="tp-lane-sub" data-lane-sub="SUP">Support Carry</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- 3–6. YOU vs ENEMY + VERDICT + YOUR SETUP + HOW TO PLAY -->
+            <div id="liveLoadoutContainer"></div>
           </div>
         </section>
 
@@ -655,7 +720,7 @@
             <div class="section-sub">Clasificación exacta para este campeón (el overlay in-game muestra el Tier automáticamente debajo de cada carta con Windows OCR)</div>
           </div>
           <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-            <input id="mayhemAugSearchInput" type="text" class="input-dark" placeholder="Filtrar aumento (ej. Abejas, Guantazo)..." style="width: 220px;" />
+            <input id="mayhemAugSearchInput" type="text" class="input-dark" placeholder="Filtrar aumento (ej. Daño Habilidoso, Baile)..." style="width: 240px;" />
             <div class="seg" id="mayhemRarityFilter">
               <button class="seg-btn active" data-rarity="ALL">Todos</button>
               <button class="seg-btn" data-rarity="Prismatic">💎 Prismático</button>
@@ -666,6 +731,45 @@
         </div>
         <div id="mayhemTierListContainer" class="mayhem-tier-rows"></div>
         <div id="mayhemCombosStrip" style="margin-top: 12px;"></div>
+      </div>
+    </section>
+
+    <!-- TAB: TEMPEST // YASUO MACRO STUDIO -->
+    <section id="tab-macros" class="tab-panel macros-tab-panel">
+      <div class="macro-studio-bar panel-card">
+        <div class="macro-studio-bar-left">
+          <span class="badge badge-gold mono">🌪️ TEMPEST // YASUO MACROS</span>
+          <span id="macroStudioStatusBadge" class="phase-pill">⚪ VERIFICANDO...</span>
+          <span id="macroStudioMacrosCount" class="badge mono" hidden>0 activas</span>
+          <span id="macroStudioModeBadge" class="badge badge-cyan mono" hidden>Embebido</span>
+        </div>
+        <div class="macro-studio-bar-actions">
+          <button id="macroStudioToggleBtn" class="btn btn-xs" disabled title="Pausar o reanudar la ejecución global de macros">⏯ Pausar / Activar</button>
+          <button id="macroStudioPanicBtn" class="btn btn-xs" disabled title="Parada de emergencia y liberación inmediata de teclas">🛑 Pánico</button>
+          <button id="macroStudioStartBtn" class="btn btn-xs btn-primary" title="Iniciar o reiniciar el servidor Python de Macro Studio">▶ Iniciar</button>
+          <button id="macroStudioStopBtn" class="btn btn-xs" disabled title="Detener el proceso de Macro Studio">⏹ Detener</button>
+          <button id="macroStudioAdminBtn" class="btn btn-xs btn-gold" title="Relanzar el motor de macros con permisos de Administrador Windows (UAC)">🛡️ Admin (UAC)</button>
+          <a id="macroStudioExternalLink" href="http://127.0.0.1:5050/" target="_blank" rel="noopener" class="btn btn-xs" hidden title="Abrir TEMPEST en una ventana externa">↗ Web</a>
+        </div>
+      </div>
+
+      <div id="macroStudioBanner" class="toast-banner" hidden>
+        <div id="macroStudioBannerText"></div>
+      </div>
+
+      <div class="macro-studio-stage">
+        <div id="macroStudioPlaceholder" class="macro-studio-placeholder">
+          <div class="macro-studio-placeholder-ico">🌪️</div>
+          <div class="macro-studio-placeholder-title">TEMPEST // Yasuo Macro &amp; Combo Studio</div>
+          <div id="macroStudioPlaceholderSub" class="macro-studio-placeholder-sub">
+            Iniciando servidor local Python de macros en segundo plano...
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:center; margin-top:6px;">
+            <button id="macroStudioRetryBtn" class="btn btn-primary">▶ Iniciar Macro Studio</button>
+            <button id="macroStudioRetryAdminBtn" class="btn btn-gold">🛡️ Iniciar como Administrador (UAC)</button>
+          </div>
+        </div>
+        <iframe id="macroStudioFrame" class="macro-studio-frame" title="TEMPEST // Yasuo Macro & Combo Studio" hidden></iframe>
       </div>
     </section>
 
@@ -752,6 +856,48 @@
         </p>
         <div style="display: flex; justify-content: flex-end; gap: 0.5rem;">
           <button id="saveGeminiCfgBtn" class="btn btn-primary">Guardar y Activar Gemini</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CONFIGURACIÓN CHAMPION POOL (MAINS) -->
+  <div id="champPoolModal" class="modal-backdrop" hidden>
+    <div class="modal-card tp-pool-modal">
+      <div class="section-head">
+        <div>
+          <div class="section-title">⭐ Configurar Mi Champion Pool (Mains)</div>
+          <div class="section-sub">Añade tus campeones Main por línea y elige si quieres recomendaciones Carry Meta fuera de tu pool</div>
+        </div>
+        <button id="closeChampPoolModalBtn" type="button" class="btn">✕</button>
+      </div>
+
+      <div class="tp-pool-toggle-row">
+        <label class="switch">
+          <input type="checkbox" id="poolSuggestOutsideCheck" checked />
+          <span class="switch-track"></span>
+          <span class="switch-lbl" style="font-size: 0.78rem; color: var(--text-main);">Recomendar también campeones <strong>Carry Meta fuera de mi Pool</strong> cuando aporten lo que falta (AP, Frontline, CC, Counter)</span>
+        </label>
+      </div>
+
+      <div class="tp-pool-grid">
+        <div>
+          <div class="kpi-label" style="margin-bottom: 6px;">TUS MAINS ACTUALES (<span id="poolMainsCount">0</span>)</div>
+          <div id="champPoolSelectedList" class="tp-pool-selected-list"></div>
+        </div>
+
+        <div>
+          <div class="kpi-label" style="margin-bottom: 6px;">AÑADIR CAMPEÓN DE LOL (173)</div>
+          <input id="champPoolSearchInput" type="text" class="input-dark" placeholder="Buscar por nombre (ej: Akshan, Locke, Ambessa, Sylas...)" style="width: 100%; margin-bottom: 8px;" />
+          <div id="champPoolSearchGrid" class="champ-picker-grid tp-pool-picker-grid"></div>
+        </div>
+      </div>
+
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap;">
+        <button id="resetChampPoolBtn" type="button" class="btn btn-xs">↺ Restaurar Yasuo / Yone / Akali</button>
+        <div style="display: flex; gap: 8px;">
+          <button id="cancelChampPoolBtn" type="button" class="btn">Cancelar</button>
+          <button id="saveChampPoolBtn" type="button" class="btn btn-emerald">💾 Guardar Champion Pool</button>
         </div>
       </div>
     </div>
