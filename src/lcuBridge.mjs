@@ -5,7 +5,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
 import crypto from 'node:crypto';
-import { resolveChampImages } from './opggClient.mjs';
+import { resolveChampImages, orderSpellIdsFlashOnF } from './opggClient.mjs';
+import { enrichSummonersRiftItemSet } from './universalChampEngine.mjs';
+import { getCacheDir } from './appPaths.mjs';
 import { CANONICAL_ROLES, getChampionRoleRates, predictTeamRoles } from './rolePredictor.mjs';
 import {
   classifyMatchQueue,
@@ -858,11 +860,13 @@ export async function getLiveClientSnapshot(catalog, roleRates = null) {
   let phase = 'None';
   let currentSummoner = null;
   let gameflowSession = null;
+  let regionLocale = null;
   try {
-    [phase, currentSummoner, gameflowSession] = await Promise.all([
+    [phase, currentSummoner, gameflowSession, regionLocale] = await Promise.all([
       lcuRequest(lock, 'GET', '/lol-gameflow/v1/gameflow-phase').catch(() => 'None'),
       lcuRequest(lock, 'GET', '/lol-summoner/v1/current-summoner').catch(() => null),
-      lcuRequest(lock, 'GET', '/lol-gameflow/v1/session').catch(() => null)
+      lcuRequest(lock, 'GET', '/lol-gameflow/v1/session').catch(() => null),
+      lcuRequest(lock, 'GET', '/riotclient/region-locale', null, 500).catch(() => null)
     ]);
   } catch {
     return {
@@ -1069,7 +1073,19 @@ export async function getLiveClientSnapshot(catalog, roleRates = null) {
     summoner: currentSummoner ? {
       summonerId: currentSummoner.summonerId,
       accountId: currentSummoner.accountId,
-      displayName: currentSummoner.gameName ? `${currentSummoner.gameName}#${currentSummoner.tagLine}` : currentSummoner.displayName
+      displayName: currentSummoner.gameName ? `${currentSummoner.gameName}#${currentSummoner.tagLine}` : currentSummoner.displayName,
+      region: (() => {
+        const raw = String(regionLocale?.region || regionLocale?.webRegion || '').toUpperCase();
+        const MAP = {
+          EUW: 'euw', EUW1: 'euw', EUNE: 'eune', EUN1: 'eune',
+          LA1: 'lan', LAN: 'lan', LA2: 'las', LAS: 'las',
+          NA: 'na', NA1: 'na', BR: 'br', BR1: 'br',
+          KR: 'kr', JP: 'jp', JP1: 'jp', OCE: 'oce', OC1: 'oce',
+          TR: 'tr', TR1: 'tr', RU: 'ru', TW: 'tw', TW2: 'tw',
+          PH2: 'ph', SG2: 'sg', TH2: 'th', VN2: 'vn'
+        };
+        return MAP[raw] || '';
+      })()
     } : null,
     champSelect,
     inGame
@@ -1087,7 +1103,7 @@ export async function importBuildToLolClient({ itemSet, champDdKey }) {
 
   const uidSuffix = String(itemSet.uidSuffix || 'optimal').toLowerCase();
   const isMayhemSet = uidSuffix.startsWith('mayhem');
-  const fullSet = {
+  const rawSet = {
     uid: `mava-coach-${champDdKey.toLowerCase()}-${uidSuffix}`,
     title: itemSet.title,
     associatedChampions: itemSet.associatedChampions,
@@ -1100,6 +1116,7 @@ export async function importBuildToLolClient({ itemSet, champDdKey }) {
     startedFrom: 'blank',
     type: 'custom'
   };
+  const fullSet = isMayhemSet ? rawSet : enrichSummonersRiftItemSet(rawSet);
 
   const lolDir = findLolDirectory();
   const champId = Number((itemSet.associatedChampions || [])[0] || 0);
@@ -1221,17 +1238,18 @@ export async function importRunesToLolClient(runePayload) {
   return { ok: true, pageName: created?.name || runePayload.name };
 }
 
-// Equip Recommended Summoner Spells in active Champ Select
+// Equip Recommended Summoner Spells in active Champ Select (Flash ALWAYS on F / spell2Id)
 export async function applySummonerSpellsInChampSelect(spell1Id, spell2Id) {
   const lock = readLockfile();
   if (!lock) {
     throw new Error('El Cliente de LoL no está abierto.');
   }
+  const [finalSpell1Id, finalSpell2Id] = orderSpellIdsFlashOnF([spell1Id, spell2Id]);
   await lcuRequest(lock, 'PATCH', '/lol-champ-select/v1/session/my-selection', {
-    spell1Id: Number(spell1Id),
-    spell2Id: Number(spell2Id)
+    spell1Id: Number(finalSpell1Id),
+    spell2Id: Number(finalSpell2Id)
   });
-  return { ok: true, spell1Id, spell2Id };
+  return { ok: true, spell1Id: finalSpell1Id, spell2Id: finalSpell2Id };
 }
 
 // Hover, Pick+Lock, or Ban a champion directly in League of Legends Client (LCU)
@@ -1297,7 +1315,7 @@ export async function performChampSelectActionInLolClient({ actionType = 'pick',
   };
 }
 
-const LCU_HISTORY_CACHE_DIR = path.resolve(process.cwd(), '.cache', 'lcu-history');
+const LCU_HISTORY_CACHE_DIR = getCacheDir('lcu-history');
 
 function resolveLcuItemObj(itemId, catalog, mayhemItemsById = {}) {
   const id = Number(itemId || 0);

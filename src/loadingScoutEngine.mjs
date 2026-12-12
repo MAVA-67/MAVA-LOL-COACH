@@ -699,7 +699,7 @@ export async function buildSimulatedLoadingScout(myChampInput = 'Yasuo', ddragon
       weaknesses: ['💀 Muere Mucho (6.4/p)']
     },
     {
-      isAlly: true, isMe: true, position: 'MID', riotId: 'MAVA#NKP', opggUrl: 'https://www.op.gg/summoners/euw/MAVA-NKP',
+      isAlly: true, isMe: true, position: 'MID', riotId: 'TuInvocador#TAG', opggUrl: 'https://www.op.gg/',
       championName: myC.name, championIcon: myC.icon,
       scoutingStatus: 'ready', rankText: 'E1 78LP · 54%', soloWinRate: 54,
       proficiencyBadge: `⭐ MAIN ${myC.name}`, proficiencyTone: 'main', champGames: 59, champWinRate: 56,

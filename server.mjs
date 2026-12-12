@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getSummonerBundle, getMatchDetail, getChampionMeta, getDDragonCatalog, getChampionUltCdsCatalog, warmChampionRunesMeta, getCachedChampionRunesMetaMap, loadMoreSummonerMatches, searchSummonersAutocomplete } from './src/opggClient.mjs';
 import { resolveProStreamerProfileBySlug, lookupStreamerByRiotId, toCompactBadge } from './src/streamerProEngine.mjs';
 import { ITEMS_DB, CHAMPIONS_MATH, TACTICAL_PLAYBOOK, ENEMY_ARCHETYPES } from './src/lolMathData.mjs';
+import { getCacheDir } from './src/appPaths.mjs';
 import { getCoachConfig, setCoachConfig, askGeminiCoach } from './src/geminiCoach.mjs';
 import { getLiveClientSnapshot, getOverlayLiveContext, getLcuPhaseFast, readLolHudConfig, importBuildToLolClient, importRunesToLolClient, applySummonerSpellsInChampSelect, performChampSelectActionInLolClient } from './src/lcuBridge.mjs';
 import { getChampionRoleRates, normalizeRoleCode, predictTeamRoles } from './src/rolePredictor.mjs';
@@ -93,7 +94,7 @@ const overlayStateTracker = {
   }
 };
 
-const CHAMPION_POOL_FILE = path.resolve(process.cwd(), '.cache', 'champion-pool.json');
+const CHAMPION_POOL_FILE = getCacheDir('champion-pool.json');
 const DEFAULT_CHAMPION_POOL = {
   suggestOutsidePool: true,
   mains: [
@@ -295,13 +296,14 @@ function readJsonBody(req) {
   });
 }
 
-function parseRiotId(riotId = 'MAVA#NKP') {
-  const clean = riotId.trim();
+function parseRiotId(riotId = '') {
+  const clean = String(riotId || '').trim();
+  if (!clean) return null;
   const idx = clean.indexOf('#');
-  if (idx === -1) return { gameName: clean || 'MAVA', tagLine: 'NKP' };
+  if (idx === -1) return { gameName: clean, tagLine: '' };
   return {
-    gameName: clean.slice(0, idx).trim() || 'MAVA',
-    tagLine: clean.slice(idx + 1).trim() || 'NKP'
+    gameName: clean.slice(0, idx).trim(),
+    tagLine: clean.slice(idx + 1).trim()
   };
 }
 
@@ -329,11 +331,14 @@ const server = http.createServer(async (req, res) => {
 
     // API: Live OP.GG Summoner Profile + KPIs + Match History
     if (req.method === 'GET' && pathname === '/api/summoner') {
-      const riotId = url.searchParams.get('riotId') || 'MAVA#NKP';
+      const riotId = url.searchParams.get('riotId') || '';
       const region = url.searchParams.get('region') || 'euw';
       const refresh = url.searchParams.get('refresh') === '1';
-      const { gameName, tagLine } = parseRiotId(riotId);
-      const bundle = await getSummonerBundle(gameName, tagLine, region, refresh);
+      const parsed = parseRiotId(riotId);
+      if (!parsed?.gameName || !parsed?.tagLine) {
+        return sendJson(res, 400, { error: 'Introduce tu Riot ID (Nombre#TAG) para sincronizar con OP.GG.' });
+      }
+      const bundle = await getSummonerBundle(parsed.gameName, parsed.tagLine, region, refresh);
       cacheTierFromBundle(bundle);
       return sendJson(res, 200, bundle);
     }
@@ -373,7 +378,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/api/summoner-more-matches') {
       const region = url.searchParams.get('region') || 'euw';
       const summonerId = url.searchParams.get('summonerId') || '';
-      const riotId = url.searchParams.get('riotId') || 'MAVA#NKP';
+      const riotId = url.searchParams.get('riotId') || '';
       const puuid = url.searchParams.get('puuid') || '';
       const endedAt = url.searchParams.get('endedAt') || '';
       if (!summonerId || !endedAt) {
@@ -385,13 +390,16 @@ const server = http.createServer(async (req, res) => {
 
     // API: 8-Category KPI Skill Constellation Analysis (General / Champion / Role vs Target Elo)
     if (req.method === 'GET' && pathname === '/api/kpi-analysis') {
-      const riotId = url.searchParams.get('riotId') || 'MAVA#NKP';
+      const riotId = url.searchParams.get('riotId') || '';
       const region = url.searchParams.get('region') || 'euw';
       const champion = url.searchParams.get('champion') || 'ALL';
       const role = url.searchParams.get('role') || 'ALL';
       const targetElo = url.searchParams.get('targetElo') || 'EMERALD';
-      const { gameName, tagLine } = parseRiotId(riotId);
-      const bundle = await getSummonerBundle(gameName, tagLine, region, false);
+      const parsed = parseRiotId(riotId);
+      if (!parsed?.gameName || !parsed?.tagLine) {
+        return sendJson(res, 400, { error: 'Introduce tu Riot ID (Nombre#TAG) para analizar tus KPIs.' });
+      }
+      const bundle = await getSummonerBundle(parsed.gameName, parsed.tagLine, region, false);
       const analysis = computeKpiConstellation(bundle, { champion, role, targetElo });
       return sendJson(res, 200, {
         ...analysis,
@@ -405,13 +413,13 @@ const server = http.createServer(async (req, res) => {
       const gameId = url.searchParams.get('gameId');
       const createdAt = url.searchParams.get('createdAt');
       const region = url.searchParams.get('region') || 'euw';
-      const riotId = url.searchParams.get('riotId') || 'MAVA#NKP';
+      const riotId = url.searchParams.get('riotId') || '';
       const includeTiers = url.searchParams.get('tiers') === '1';
       if (!gameId || !createdAt) {
         return sendJson(res, 400, { error: 'Faltan gameId o createdAt' });
       }
-      const { gameName, tagLine } = parseRiotId(riotId);
-      const detail = await getMatchDetail(gameId, createdAt, region, gameName, tagLine, { includeTiers });
+      const parsed = parseRiotId(riotId);
+      const detail = await getMatchDetail(gameId, createdAt, region, parsed?.gameName || '', parsed?.tagLine || '', { includeTiers });
       return sendJson(res, 200, detail);
     }
 
@@ -484,10 +492,15 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/coach') {
       const body = await readJsonBody(req);
       let summonerContext = body.summonerContext || null;
-      if (!summonerContext) {
+      if (!summonerContext && body.riotId) {
         try {
-          const { gameName, tagLine } = parseRiotId(body.riotId || 'MAVA#NKP');
-          summonerContext = await getSummonerBundle(gameName, tagLine, body.region || 'euw', false);
+          const parsed = parseRiotId(body.riotId);
+          if (parsed?.gameName && parsed?.tagLine) {
+            summonerContext = await Promise.race([
+              getSummonerBundle(parsed.gameName, parsed.tagLine, body.region || 'euw', false),
+              new Promise(r => setTimeout(() => r(null), 900))
+            ]);
+          }
         } catch { /* ignore if offline */ }
       }
       const result = await askGeminiCoach({
@@ -524,14 +537,16 @@ const server = http.createServer(async (req, res) => {
       }
       let summonerBundle = null;
       try {
-        const riotId = url.searchParams.get('riotId') || 'MAVA#NKP';
-        const region = url.searchParams.get('region') || 'euw';
-        const { gameName, tagLine } = parseRiotId(riotId);
-        summonerBundle = await Promise.race([
-          getSummonerBundle(gameName, tagLine, region, false),
-          new Promise(r => setTimeout(() => r(null), 900))
-        ]);
-        if (summonerBundle) cacheTierFromBundle(summonerBundle);
+        const riotId = url.searchParams.get('riotId') || snapshot.summoner?.displayName || '';
+        const region = url.searchParams.get('region') || snapshot.summoner?.region || 'euw';
+        const parsed = parseRiotId(riotId);
+        if (parsed?.gameName && parsed?.tagLine) {
+          summonerBundle = await Promise.race([
+            getSummonerBundle(parsed.gameName, parsed.tagLine, region, false),
+            new Promise(r => setTimeout(() => r(null), 900))
+          ]);
+          if (summonerBundle) cacheTierFromBundle(summonerBundle);
+        }
       } catch { /* ignore */ }
 
       const preferredChampKey = url.searchParams.get('preferredChampKey') || null;
@@ -1258,13 +1273,15 @@ const server = http.createServer(async (req, res) => {
         getChampionRoleRates()
       ]);
       let summonerBundle = body.summonerContext || null;
-      if (!summonerBundle) {
+      if (!summonerBundle && body.riotId) {
         try {
-          const { gameName, tagLine } = parseRiotId(body.riotId || 'MAVA#NKP');
-          summonerBundle = await Promise.race([
-            getSummonerBundle(gameName, tagLine, body.region || 'euw', false),
-            new Promise(r => setTimeout(() => r(null), 1100))
-          ]);
+          const parsed = parseRiotId(body.riotId);
+          if (parsed?.gameName && parsed?.tagLine) {
+            summonerBundle = await Promise.race([
+              getSummonerBundle(parsed.gameName, parsed.tagLine, body.region || 'euw', false),
+              new Promise(r => setTimeout(() => r(null), 1100))
+            ]);
+          }
         } catch { /* ignore */ }
       }
       const poolCfg = body.championPool ? sanitizeChampionPool(body.championPool) : getChampionPoolConfig();
@@ -1480,7 +1497,7 @@ export function startCoachServer(preferredPort = PORT) {
   return new Promise(resolve => {
     const onError = err => {
       if (err && err.code === 'EADDRINUSE') {
-        console.log(`MAVA#NKP Coach reusing active local server on http://127.0.0.1:${preferredPort}`);
+        console.log(`MAVA LoL Coach reusing active local server on http://localhost:${preferredPort}`);
         resolve({ port: preferredPort, reused: true, server: null });
       } else {
         console.error('Server listen error:', err);
@@ -1490,7 +1507,7 @@ export function startCoachServer(preferredPort = PORT) {
     server.once('error', onError);
     server.listen(preferredPort, () => {
       server.removeListener('error', onError);
-      console.log(`MAVA#NKP High-Elo LoL Coach running at http://localhost:${preferredPort}`);
+      console.log(`MAVA LoL Coach running at http://localhost:${preferredPort}`);
       warmMayhemCatalog().catch(() => {});
       resolve({ port: preferredPort, reused: false, server });
     });

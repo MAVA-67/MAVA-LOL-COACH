@@ -12,8 +12,9 @@ import {
 } from './opggClient.mjs';
 import { getChampionRoleRates, CANONICAL_ROLES, normalizeRoleCode } from './rolePredictor.mjs';
 import { getCachedStreamerByRiotId, normalizeRiotIdKey } from './streamerProEngine.mjs';
+import { getCacheDir } from './appPaths.mjs';
 
-const CACHE_DIR = path.resolve(process.cwd(), '.cache');
+const CACHE_DIR = getCacheDir();
 const LADDER_CACHE_TTL_MS = 6 * 60 * 1000;
 const MAJOR_REGIONS = ['euw', 'kr', 'na', 'eune', 'tw', 'br'];
 const ALL_REGIONS = ['euw', 'kr', 'na', 'eune', 'tw', 'br', 'lan', 'las', 'jp', 'tr', 'oce'];

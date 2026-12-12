@@ -1,6 +1,7 @@
 // Official OP.GG MCP Client + Riot Data Dragon 16.23.1 Resolver + High-Elo KPI Engine
 import fs from 'node:fs';
 import path from 'node:path';
+import { getCacheDir } from './appPaths.mjs';
 import { fetchLcuMatchHistoryForSummoner } from './lcuBridge.mjs';
 import { getMayhemStaticCatalog } from './aramMayhemEngine.mjs';
 import {
@@ -30,10 +31,10 @@ import {
 
 const OPGG_MCP_URL = 'https://mcp-api.op.gg/mcp';
 const DDRAGON_VER = '16.23.1';
-const MATCH_DETAIL_CACHE_DIR = path.resolve(process.cwd(), '.cache', 'match-details');
-const SUMMONER_HISTORY_DIR = path.resolve(process.cwd(), '.cache', 'summoner-history');
-const SUMMONER_BUNDLE_CACHE_DIR = path.resolve(process.cwd(), '.cache', 'summoner-bundles');
-const PLAYER_TIERS_FILE = path.resolve(process.cwd(), '.cache', 'player-tiers.json');
+const MATCH_DETAIL_CACHE_DIR = getCacheDir('match-details');
+const SUMMONER_HISTORY_DIR = getCacheDir('summoner-history');
+const SUMMONER_BUNDLE_CACHE_DIR = getCacheDir('summoner-bundles');
+const PLAYER_TIERS_FILE = getCacheDir('player-tiers.json');
 const inflightBundles = new Map();
 const BUNDLE_TTL_MS = 300_000;
 
@@ -114,7 +115,7 @@ const DEFAULT_CUTOFFS = {
   EUNE: { gmCutoffLp: 950, challCutoffLp: 1500, challenger1st: 3200 },
   BR: { gmCutoffLp: 950, challCutoffLp: 1500, challenger1st: 3200 },
 };
-const TIER_CUTOFFS_FILE = path.resolve(process.cwd(), '.cache', 'tier-cutoffs.json');
+const TIER_CUTOFFS_FILE = getCacheDir('tier-cutoffs.json');
 let tierCutoffsMem = null;
 
 function loadTierCutoffsDisk() {
@@ -503,7 +504,7 @@ function parseItemHasteStats(id, itEn) {
 }
 
 let champUltCdsCache = null;
-const ULT_CD_CACHE_FILE = path.resolve(process.cwd(), '.cache', `champ-ult-cds-${DDRAGON_VER}.json`);
+const ULT_CD_CACHE_FILE = getCacheDir(`champ-ult-cds-${DDRAGON_VER}.json`);
 
 export async function getChampionUltCdsCatalog() {
   if (champUltCdsCache) return champUltCdsCache;
@@ -578,7 +579,7 @@ function cleanChampSlug(v = '') {
 
 // Data Dragon metadata cache (champions, runes, spells) — persisted to disk for instant boot
 let ddragonCatalog = null;
-const DDRAGON_DISK_CACHE_FILE = path.resolve(process.cwd(), '.cache', `ddragon-catalog-${DDRAGON_VER}-v1.json`);
+const DDRAGON_DISK_CACHE_FILE = getCacheDir(`ddragon-catalog-${DDRAGON_VER}-v1.json`);
 
 export async function getDDragonCatalog() {
   if (ddragonCatalog) return ddragonCatalog;
@@ -704,6 +705,23 @@ export function resolveSpell(spellId) {
     name: sp.name,
     icon: `https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/img/spell/${sp.file}`
   };
+}
+
+/**
+ * Ensures Flash (ID 4) is ALWAYS assigned to slot F (index 1 / spell2Id),
+ * leaving slot D (index 0 / spell1Id) for Ignite/TP/Exhaust/Smite/etc.
+ */
+export function orderSpellIdsFlashOnF(spellIds = [], fallbackD = 14) {
+  const clean = (spellIds || []).map(Number).filter(n => n > 0);
+  const a = clean[0] || Number(fallbackD) || 14;
+  const b = clean[1] || 4;
+  if (a === 4 && b !== 4) return [b, 4];
+  if (a === 4 && b === 4) return [Number(fallbackD) || 14, 4];
+  return [a, b];
+}
+
+export function resolveSpellsFlashOnF(spellIds = [], fallbackD = 14) {
+  return orderSpellIdsFlashOnF(spellIds, fallbackD).map(resolveSpell);
 }
 
 export function resolveChampImages(catalog, champId, champName) {
@@ -2570,7 +2588,7 @@ export async function getSummonerBundle(gameName = 'MAVA', tagLine = 'NKP', regi
   }
 }
 
-export async function loadMoreSummonerMatches({ region = 'euw', summonerId, riotId = 'MAVA#NKP', puuid = '', endedAt }) {
+export async function loadMoreSummonerMatches({ region = 'euw', summonerId, riotId = '', puuid = '', endedAt }) {
   if (!summonerId || !endedAt) return { matches: [], nextCursor: null };
   const [mayhemCat, catalog, page] = await Promise.all([
     getMayhemStaticCatalog().catch(() => ({ itemsById: {} })),
@@ -2584,7 +2602,7 @@ export async function loadMoreSummonerMatches({ region = 'euw', summonerId, riot
     const norm = normalizeOpggWebFullGame(g, riotId, puuid, catalog, mayhemItemsById);
     if (norm) matches.push(norm);
   }
-  const [gn, tl] = String(riotId || 'MAVA#NKP').split('#');
+  const [gn, tl] = String(riotId || '').split('#');
   const reg = String(region || 'euw').toLowerCase();
   let updatedPrediction = null;
   let updatedFate = null;
@@ -3185,7 +3203,7 @@ export async function searchSummonersAutocomplete(query, region = 'euw') {
 // ============================================================================
 // Champion Minor Runes & Shard Meta Catalog (for Auto-Resolving Live Runes)
 // ============================================================================
-const RUNE_META_CACHE_FILE = path.resolve(process.cwd(), '.cache', 'champ-runes-meta.json');
+const RUNE_META_CACHE_FILE = getCacheDir('champ-runes-meta.json');
 let runeMetaMemCache = null;
 const runeMetaInFlight = new Map();
 

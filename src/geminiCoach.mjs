@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { GoogleGenAI } from '@google/genai';
 import { CHAMPIONS_MATH } from './lolMathData.mjs';
+import { getEnvFilePath } from './appPaths.mjs';
 
-const ENV_PATH = path.resolve(process.cwd(), '.env');
+const ENV_PATH = getEnvFilePath();
 
 function normalizeModelName(m) {
   const clean = (m || '').trim();
@@ -67,7 +68,7 @@ function buildSystemInstruction(summonerContext) {
 - Elo actual: SoloQ ${s.soloQueue?.tier || ''} ${s.soloQueue?.division || ''} (${s.soloQueue?.lp ?? 0} LP · ${s.soloQueue?.wins}V/${s.soloQueue?.losses}D · ${s.soloQueue?.winRate}% WR) | Flex ${s.flexQueue?.tier || ''} ${s.flexQueue?.division || ''} (${s.flexQueue?.lp ?? 0} LP · ${s.flexQueue?.winRate}% WR) — Lobbies MMR Esmeralda 1 / Diamante 4.
 - KPIs Reales Champion Pool:
 ${champs.map(c => `  * ${c.name} (${c.games}G, ${c.winRate}% WR): ${c.killsPg}/${c.deathsPg}/${c.assistsPg} (${c.kda} KDA), ${c.csPerMin} CS/min (${c.csAt10 ?? '-'} CS@10), ${c.soloKillsPg} solo kills/partida (${c.soloKillGameRate}% de partidas), ${c.turretKillsPg} torres/partida, ${c.controlWardsPg} Control Wards/partida. Fuga detectada: ${c.leakTitle}.`).join('\n')}`
-    : 'Cuenta objetivo: MAVA#NKP (EUW).';
+    : 'Invocador en SoloQ.';
 
   return `Eres un entrenador analítico, táctico y estadístico de alto elo en League of Legends (Diamante+). Tu objetivo es maximizar el rendimiento competitivo mediante el seguimiento de KPIs, el perfeccionamiento del microjuego mecánico, la toma de decisiones de macrojuego y la optimización matemática de builds y runas (Parche 26.23).
 
@@ -130,29 +131,32 @@ function buildOfflineTacticalReply({ protocol, champion = 'yasuo', enemyLaner = 
   }
 
   if (protocol === 'kpi') {
-    const yas = (summonerContext?.champDiagnostics || []).find(c => c.id === 157);
-    const aka = (summonerContext?.champDiagnostics || []).find(c => c.id === 84);
-    const yon = (summonerContext?.champDiagnostics || []).find(c => c.id === 777);
-    return `### Protocolo 2 · Auditoría Cuantitativa de KPIs en Vivo (\`MAVA#NKP\` · EUW)
+    const s = summonerContext?.summoner;
+    const playerTitle = s?.gameName ? `\`${s.gameName}#${s.tagLine}\` · ${s.region || ''}` : 'Tu Cuenta';
+    const topChamps = (summonerContext?.champDiagnostics || []).slice(0, 3);
+    if (!topChamps.length) {
+      return `### Protocolo 2 · Auditoría Cuantitativa de KPIs (${playerTitle})
+
+Sincroniza tu **Riot ID (Nombre#TAG)** en la barra de **Perfil** o **Ajustes** (o abre el Cliente de LoL para detectarlo automáticamente) para analizar tus muertes evitables, CS/min, visión (Control Wards) y winrate por campeón.
+
+*Conecta tu Gemini API Key arriba si además quieres auditoría libre de jugadas concretas.*`;
+    }
+    const lead = topChamps[0];
+    const second = topChamps[1] || lead;
+    return `### Protocolo 2 · Auditoría Cuantitativa de KPIs en Vivo (${playerTitle})
 
 #### 1. Diagnóstico Ordenado por Impacto Real en Winrate
-1. **Fuga #1 Crítica — Muertes Evitables por Ceguera en Sidelane/Mid (Impacto: Muy Alto):**
-   - **Datos OP.GG:** Promedias **\`${yas?.deathsPg ?? 6.04}\` muertes/partida en Yasuo** (${yas?.games ?? 50}G) y **\`${aka?.deathsPg ?? 5.91}\` muertes/partida en Akali** (${aka?.games ?? 22}G), comprando apenas **\`${yas?.controlWardsPg ?? 0.12}\` Control Wards/partida** en Yasuo y **\`${aka?.controlWardsPg ?? 0.09}\`** en Akali.
-   - **Lectura táctica:** Sacas *solo kill* en el **\`${yas?.soloKillGameRate ?? 82}%\`** de tus partidas con Yasuo y **\`${aka?.soloKillGameRate ?? 90.9}%\`** con Akali, generando *bounties* tempranos de \`+300G a +700G\` sobre tu cabeza. Morir 6 veces transfiere \`~1,800G–2,400G\` directos a los carries enemigos y regala ventanas de Barón/Atakhan.
-2. **Fuga #2 — Caída de Conversión Macro en Akali Post-Minuto 14 (Impacto: Alto):**
-   - **Datos OP.GG:** Con Akali pasas de dominar el 1v1 (\`${aka?.soloKillsPg ?? 2.77}\` solo kills/p) a **\`${aka?.winRate ?? 50}%\` WR**, porque tu farmeo cae a **\`${aka?.csPerMin ?? 6.36}\` CS/min** (frente a \`${yas?.csPerMin ?? 7.56}\` en Yasuo) y tu daño a estructuras/objetivos cae casi un **45%** (\`${aka?.turretKillsPg ?? 1.05}\` torres/p vs \`${yas?.turretKillsPg ?? 1.90}\` en Yasuo).
-3. **Fuga #3 — Dispersión fuera del Champion Pool Principal:**
-   - Tu núcleo (**Yasuo + Yone + Akali** = \`${summonerContext?.corePoolSummary?.games ?? 85}\` partidas) sostiene **\`${summonerContext?.corePoolSummary?.winRate ?? 55.3}%\` WR**, mientras que rotar a picks secundarios frena la subida limpia a **Diamante IV+**.
+1. **Fuga #1 Crítica — Control de Muertes y Visión:**
+   - **Datos OP.GG:** Promedias **\`${lead.deathsPg}\` muertes/partida en ${lead.name}** (${lead.games}G, \`${lead.winRate}%\` WR) comprando **\`${lead.controlWardsPg}\` Control Wards/partida**${second !== lead ? `, y **\`${second.deathsPg}\` muertes/p en ${second.name}** (${second.games}G, \`${second.winRate}%\` WR)` : ''}.
+   - **Lectura táctica:** Sacas *solo kill* en el **\`${lead.soloKillGameRate ?? '-'}\`%** de partidas con ${lead.name}. Reducir muertes innecesarias al hacer push pasado el río protege *bounties* y ventanas de Barón/Atakhan.
+2. **Fuga #2 — Conversión Macro & CS/min:**
+   - **Datos OP.GG:** En ${lead.name} sostienes **\`${lead.csPerMin}\` CS/min** y **\`${lead.turretKillsPg}\` torres/partida**.
 
 #### 2. Objetivos Numéricos Accionables (Próximo Bloque de 15 Partidas)
-- **Objetivo KPI #1:** Bajar muertes medias de \`6.0\` → **\`≤ 4.2 muertes/partida\`** y subir de \`0.12\` → **\`≥ 1.8 Control Wards/partida\`** (1 en cada *reset* pre-objetivo a \`T-60s\`).
-- **Objetivo KPI #2:** Subir Akali de \`6.36\` → **\`≥ 7.4 CS/min\`** cobrando siempre 2 oleadas de *sidelane* antes de agrupar al bolsillo de flanqueo.
+- **Objetivo KPI #1:** Mantener **\`≤ 4.2 muertes/partida\`** y subir a **\`≥ 1.5 Control Wards/partida\`** (1 en cada *reset* pre-objetivo a \`T-60s\`).
+- **Objetivo KPI #2:** Asegurar **\`≥ 7.5 CS/min\`** cobrando oleadas laterales antes de agrupar.
 
-#### 3. Ajuste Táctico Paso a Paso en Partida
-1. **Min 3:05–3:45:** Tras estrellar oleada 3/4, si no ves al jungla rival en el minimapa, retrocede a línea de visión aliada o ejecuta *Cheater Reset* de \`1,050G–1,250G\`.
-2. **Min 14:00+ (Sidelane):** Empuja pasando el río **ÚNICAMENTE** cuando veas a 3+ rivales en el lado opuesto del mapa o tengas *Control Ward* en el *bush* interior de jungla enemiga. Si desaparecen >5s, recula a niebla de guerra (*shadowing*) y fuerza rotación antes que tu par.
-
-${message ? `\n> **Nota sobre tu consulta específica:** *"${message.slice(0, 160)}"* — Conecta tu Gemini API Key en la barra superior para auditar jugadas o CSVs personalizados línea por línea con Gemini.` : ''}`;
+${message ? `\n> **Nota sobre tu consulta específica:** *"${message.slice(0, 160)}"* — Conecta tu Gemini API Key arriba para auditar jugadas o CSVs personalizados línea por línea con Gemini.` : ''}`;
   }
 
   // Default / Protocol 3: Builds & Theorycrafting
@@ -181,8 +185,9 @@ Jungla enemigo: ${enemyJungler || 'Skirmisher AD temprano'}
 Contexto adicional del jugador: ${message || 'Línea de Diamante+, dame condición de victoria 1v1, plan exacto oleadas 1-4, runas con valor numérico de menores y hechizos.'}`;
   } else if (protocol === 'kpi') {
     const matchJson = matchContext ? `\nTELEMETRÍA DE LA PARTIDA SELECCIONADA:\n${JSON.stringify(matchContext, null, 2)}` : '';
+    const playerLabel = summonerContext?.summoner?.gameName ? `${summonerContext.summoner.gameName}#${summonerContext.summoner.tagLine}` : 'este invocador';
     userPrompt = `[PROTOCOLO 2: REVISIÓN DE PARTIDA / JUGADA / KPIS]
-Analiza cuantitativamente los KPIs de MAVA#NKP${matchContext ? ' y esta partida concreta' : ''}, ordena las fugas por impacto real, fija 1-2 objetivos numéricos accionables y detalla el ajuste táctico paso a paso.${matchJson}
+Analiza cuantitativamente los KPIs de ${playerLabel}${matchContext ? ' y esta partida concreta' : ''}, ordena las fugas por impacto real, fija 1-2 objetivos numéricos accionables y detalla el ajuste táctico paso a paso.${matchJson}
 Notas / CSV del jugador: ${message || 'Usa mis datos reales en vivo de OP.GG.'}`;
   } else if (protocol === 'build') {
     userPrompt = `[PROTOCOLO 3: BUILDS / THEORYCRAFTING MATEMÁTICO]

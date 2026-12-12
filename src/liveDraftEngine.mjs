@@ -3,7 +3,7 @@
 // and Outputs Exact LoLMath 26.23 Mathematical Build + Dynamic Pivots + Runes + Summoner Spells + Riot ItemSet JSON
 
 import { ITEMS_DB, CHAMPIONS_MATH, ENEMY_ARCHETYPES } from './lolMathData.mjs';
-import { resolveSpell } from './opggClient.mjs';
+import { resolveSpell, resolveSpellsFlashOnF } from './opggClient.mjs';
 import { getLolalyticsPairSync, getLolalyticsMatchupSync } from './lolalyticsClient.mjs';
 import { CANONICAL_ROLES, normalizeRoleCode, predictTeamRoles } from './rolePredictor.mjs';
 import {
@@ -18,7 +18,8 @@ import {
   buildSmartBacksFromItem1,
   buildSafeLateModeSpec,
   buildPureLolalyticsThreeModes,
-  makeUniversalItemSet
+  makeUniversalItemSet,
+  enrichSummonersRiftItemSet
 } from './universalChampEngine.mjs';
 
 const RUNE_IMG_BASE_CORE = 'https://ddragon.leagueoflegends.com/cdn/img/';
@@ -133,7 +134,8 @@ function buildCoreCustomFourthBuild({
     buildItems,
     situationalList: [],
     superBuild: null,
-    extraEarlyIds: []
+    extraEarlyIds: [],
+    dmg: isWind ? 'AD' : 'AP'
   });
 
   return {
@@ -919,13 +921,14 @@ export function evaluateLiveDraft({
       }
     }
 
-    // 5. Personal Mastery Comfort from MAVA#NKP OP.GG
+    // 5. Personal Mastery Comfort from linked OP.GG profile
     const personal = (summonerBundle?.champDiagnostics || []).find(d => d.id === math.id);
     if (personal && personal.games >= 10) {
       const comfortBonus = personal.winRate >= 56 ? 0.4 : personal.winRate >= 52 ? 0.2 : 0.0;
       if (comfortBonus > 0) {
         rawScore += comfortBonus;
-        factors.push({ delta: comfortBonus, text: `Confort personal MAVA#NKP: ${personal.winRate}% WR en ${personal.games} partidas clasificatorias.` });
+        const playerName = summonerBundle?.summoner?.gameName || 'OP.GG';
+        factors.push({ delta: comfortBonus, text: `Confort personal (${playerName}): ${personal.winRate}% WR en ${personal.games} partidas clasificatorias.` });
       }
     }
 
@@ -1095,7 +1098,7 @@ export function evaluateLiveDraft({
         ...situationalList.map(pv => ({ id: pv.id, count: 1 })),
         { id: '2055', count: 2 }
       ]);
-      return {
+      return enrichSummonersRiftItemSet({
         title: `[MAVA COACH] ${math.name} (${pos}) · ${modeTitle} 26.23`,
         associatedChampions: [math.id],
         associatedMaps: [11],
@@ -1104,7 +1107,7 @@ export function evaluateLiveDraft({
           : [{ id: '3140', preferredSlot: 1 }, { id: '3139', preferredSlot: 1 }],
         blocks: [
           {
-            type: `1. Inicio (${starter.name} ${starter.gold}G) + Poción + Control Ward`,
+            type: `1. Inicio (${starter.name} ${starter.gold}G) + Reutilizable + Control Ward`,
             items: startItems
           },
           ...backBlocks,
@@ -1121,7 +1124,7 @@ export function evaluateLiveDraft({
             items: dedupIds(superBuild.items.map(k => ({ id: ITEMS_DB[k].id, count: 1 })))
           }
         ]
-      };
+      }, { dmg: cKey === 'akali' ? 'AP' : 'AD', starterId: starter.id });
     };
 
     const buildYasuoYoneSituational = (appliedList, contextMode) => {
@@ -1493,7 +1496,9 @@ export function evaluateLiveDraft({
       const otTotalGold = `${otBuildItems.reduce((s, it) => s + (it.gold || 0), 0).toLocaleString('en-US')}G`;
       const otNames = otBuildItems.filter(it => ![3006, 3008, 3020, 3158, 3047, 3111, 3009].includes(Number(it.id))).slice(0, 3).map(it => it.name).join(' → ');
       const otBacks = buildSmartBacksFromItem1(otAdapted.ids[0], otBootSel.bootId, coreDmg, highEnemyHeal, itemCatalog, ddragonVersion);
-      const otSpells = coreOt.spells?.ids?.length >= 2 ? coreOt.spells.ids.map(id => resolveSpell(id)) : summonerSpells;
+      const otSpells = coreOt.spells?.ids?.length >= 2
+        ? resolveSpellsFlashOnF(coreOt.spells.ids, pos === 'JGL' ? 11 : 14)
+        : summonerSpells;
       compBuild = {
         ...compBuild,
         label: 'Balanceada · LoLalytics',
@@ -1511,16 +1516,16 @@ export function evaluateLiveDraft({
         spellReason: `Hechizos más comunes en 1Trick (${coreOt.spells?.wr || coreOt.wr}% WR).`,
         runes: otRunes
       };
-      compBuild.itemSetJson = {
+      compBuild.itemSetJson = enrichSummonersRiftItemSet({
         ...compItemSetJson,
         title: `[MAVA COACH] ${math.name} (${pos}) · 1Trick Lolalytics 26.23`,
         blocks: [
-          { type: `1. Inicio (${otSt.starterItem.name}) + Pink`, items: otSt.starterItems.map(s => ({ id: String(s.id), count: 1 })).concat([{ id: '2055', count: 1 }]) },
+          { type: `1. Inicio (${otSt.starterItem.name}) + Reutilizable + Pink`, items: otSt.starterItems.map(s => ({ id: String(s.id), count: 1 })).concat([{ id: '2055', count: 1 }]) },
           ...otBacks.map((b, idx) => ({ type: `${idx + 2}. Back #${idx + 1} (${b.gold}G)`, items: (b.resolvedItems || []).map(it => ({ id: String(it.id), count: 1 })) })),
           { type: `5. Build Core 1Trick (${otTotalGold})`, items: otBuildItems.map(it => ({ id: String(it.id), count: 1 })) },
           ...compItemSetJson.blocks.slice(-2)
         ]
-      };
+      }, { dmg: coreDmg, starterId: otSt.starterItem.id });
     }
 
     // ==================== 5. LANE DOMINANCE / EARLY ADVANTAGE BUILD (VS DIRECT OPPONENT) ====================
@@ -1859,23 +1864,23 @@ export function evaluateLiveDraft({
     const safeNames = safeBuildItems.filter(it => ![3006, 3008, 3020, 3158, 3047, 3111, 3009].includes(Number(it.id))).slice(0, 3).map(it => it.name).join(' → ');
     const safeSt = resolveLolalyticsStarter(safeSpec.starterIds, pos, safeCoreDmg, 'dshield', itemCatalog, ddragonVersion);
     const safeBacks = buildSmartBacksFromItem1(safeSpec.items6[0], safeSpec.bootId, safeCoreDmg, laneHealThreat, itemCatalog, ddragonVersion);
-    const safeSpells = safeSpec.spellIds.map(id => resolveSpell(id));
+    const safeSpells = resolveSpellsFlashOnF(safeSpec.spellIds, pos === 'JGL' ? 11 : 14);
     const safeSuper = resolveSuperBuild({
       title: cKey === 'akali' ? '★ Vender Botas → Sombrero Mortífero de Rabadon / Zhonya' : '★ Vender Botas → Jak\'Sho / Sanguinaria [Full Late]',
       items: safeBuildItems.slice(0, 5).map(i => i.key).concat(cKey === 'akali' ? ['3089'] : ['3072']).slice(0, 6),
       metrics: 'Supervivencia máxima + Daño completo Min 40+',
       desc: 'Conserva tu núcleo defensivo-scaling y sustituye botas al Min 40+ para cerrar teamfights sin caer en un solo combo.'
     });
-    const safeItemSetJson = {
+    const safeItemSetJson = enrichSummonersRiftItemSet({
       ...compItemSetJson,
       title: `[MAVA COACH] ${math.name} (${pos}) · Segura Late 26.23`,
       blocks: [
-        { type: `1. Inicio Seguro (${safeSt.starterItem.name}) + Pink`, items: safeSt.starterItems.map(s => ({ id: String(s.id), count: 1 })).concat([{ id: '2055', count: 1 }]) },
+        { type: `1. Inicio Seguro (${safeSt.starterItem.name}) + Reutilizable + Pink`, items: safeSt.starterItems.map(s => ({ id: String(s.id), count: 1 })).concat([{ id: '2055', count: 1 }]) },
         ...safeBacks.map((b, idx) => ({ type: `${idx + 2}. Back #${idx + 1} (${b.gold}G)`, items: (b.resolvedItems || []).map(it => ({ id: String(it.id), count: 1 })) })),
         { type: `5. Build Segura Late (${safeTotalGold})`, items: safeBuildItems.map(it => ({ id: String(it.id), count: 1 })) },
         ...compItemSetJson.blocks.slice(-2)
       ]
-    };
+    }, { dmg: safeCoreDmg, starterId: safeSt.starterItem.id });
     const snowballBuild = {
       mode: 'snowball',
       label: 'Segura · Escalar Late',

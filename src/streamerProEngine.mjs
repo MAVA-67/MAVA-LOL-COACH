@@ -1,8 +1,9 @@
 // Global Pro Player, Ex-Pro & Streamer Registry (DeepLoL + Liquipedia + LOLPROS + Twitch VODs)
 import fs from 'node:fs';
 import path from 'node:path';
+import { getCacheDir } from './appPaths.mjs';
 
-const CACHE_DIR = path.resolve(process.cwd(), '.cache');
+const CACHE_DIR = getCacheDir();
 const INDEX_CACHE_FILE = path.join(CACHE_DIR, 'pro-streamer-index-v2.json');
 const INDEX_SCHEMA_VER = 5;
 const MAX_ACTIVE_ACCOUNTS = 6;

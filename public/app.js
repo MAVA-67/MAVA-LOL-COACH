@@ -1,4 +1,4 @@
-// Frontend Application: MAVA#NKP High-Elo LoL Tactical & Mathematical Coach
+// Frontend Application: MAVA LoL Coach (High-Elo Tactical & Mathematical LoL Companion)
 
 const state = {
   staticData: null,
@@ -13,7 +13,7 @@ const state = {
   microChamp: 'yasuo',
   akaliLevel: 5,
   selectedTimelineMatchIdx: 0,
-  homeRiotId: localStorage.getItem('mava_home_riot_id') || 'MAVA#NKP',
+  homeRiotId: localStorage.getItem('mava_home_riot_id') || '',
   homeRegion: localStorage.getItem('mava_home_region') || 'euw',
   clientBundleCache: new Map(),
   inflightBundleMap: new Map(),
@@ -241,8 +241,75 @@ function renderMarkdown(md) {
   return `<div class="md-body">${html}</div>`;
 }
 
+function getActiveRiotId() {
+  const inpVal = document.getElementById('riotIdInput')?.value?.trim() || '';
+  if (inpVal) return inpVal;
+  const s = state.summonerBundle?.summoner;
+  if (s?.gameName && s?.tagLine) return `${s.gameName}#${s.tagLine}`;
+  return state.homeRiotId || '';
+}
+
+function saveHomeProfile(riotId, region) {
+  const cleanId = String(riotId || '').trim();
+  const cleanReg = String(region || 'euw').toLowerCase();
+  if (!cleanId) return;
+  state.homeRiotId = cleanId;
+  state.homeRegion = cleanReg;
+  localStorage.setItem('mava_home_riot_id', cleanId);
+  localStorage.setItem('mava_home_region', cleanReg);
+  const inp = document.getElementById('riotIdInput');
+  const reg = document.getElementById('regionSelect');
+  if (inp && document.activeElement !== inp) inp.value = cleanId;
+  if (reg) reg.value = cleanReg;
+}
+
+function renderWelcomeOnboardingProfile() {
+  const root = document.getElementById('dpmProfileRoot');
+  const chip = document.getElementById('titleSummonerChip');
+  if (chip) chip.textContent = 'Conecta tu Riot ID';
+  if (!root) return;
+  const savedReg = state.homeRegion || 'euw';
+  root.innerHTML = `
+    <div class="dpm-hero-bar" style="flex-direction: column; align-items: stretch; gap: 14px; padding: 20px;">
+      <div>
+        <div style="font-size: 1.15rem; font-weight: 900; color: #f8fafc;">👋 Bienvenido a MAVA LoL Coach</div>
+        <div style="font-size: 0.84rem; color: var(--text-muted); margin-top: 4px; line-height: 1.45;">
+          Vincula tu <strong>Riot ID (Nombre#TAG)</strong> para cargar tu rango, historial de partidas y KPIs de OP.GG.<br/>
+          Si abres el <strong>Cliente de League of Legends</strong>, tu cuenta se detectará automáticamente. Mientras tanto, todas las pestañas (<strong>En Vivo, Matchups, Clasif., Música, Overlays y Mayhem</strong>) ya funcionan al 100%.
+        </div>
+      </div>
+      <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+        <input id="onboardRiotInput" type="text" class="input-dark mono" placeholder="TuNombre#TAG (ej. Faker#KR1)" style="flex: 1; min-width: 210px;" />
+        <select id="onboardRegionSel" class="select-dark mono">
+          ${['euw', 'lan', 'las', 'na', 'br', 'eune', 'kr', 'jp', 'oce', 'tr', 'ru'].map(r =>
+            `<option value="${r}" ${r === savedReg ? 'selected' : ''}>${r.toUpperCase()}</option>`
+          ).join('')}
+        </select>
+        <button id="onboardLinkBtn" type="button" class="btn btn-primary">↻ Vincular mi perfil</button>
+      </div>
+    </div>
+  `;
+  const triggerLink = () => {
+    const val = document.getElementById('onboardRiotInput')?.value?.trim() || '';
+    const reg = document.getElementById('onboardRegionSel')?.value || 'euw';
+    if (!val) return;
+    const parsed = parseOpggSearchInput(val, reg);
+    saveHomeProfile(parsed.riotId, parsed.region);
+    loadSummonerData(true);
+  };
+  document.getElementById('onboardLinkBtn')?.addEventListener('click', triggerLink);
+  document.getElementById('onboardRiotInput')?.addEventListener('keydown', e => {
+    if (e.key === 'Enter') triggerLink();
+  });
+}
+
 // ==================== INITIALIZATION ====================
 async function init() {
+  const rInp = document.getElementById('riotIdInput');
+  const rReg = document.getElementById('regionSelect');
+  if (rInp && state.homeRiotId) rInp.value = state.homeRiotId;
+  if (rReg && state.homeRegion) rReg.value = state.homeRegion;
+
   bindGlobalEvents();
   bindYtmDesktopBridge();
   try {
@@ -289,7 +356,7 @@ const REGION_DEFAULT_TAG = {
 function parseOpggSearchInput(raw, fallbackRegion = 'euw') {
   const txt = String(raw || '').trim();
   const baseReg = String(fallbackRegion || 'euw').toLowerCase();
-  if (!txt) return { riotId: state.homeRiotId || 'MAVA#NKP', region: baseReg };
+  if (!txt) return { riotId: getActiveRiotId(), region: baseReg };
 
   // Support pasting full OP.GG URL: https://www.op.gg/summoners/euw/Faker-KR1
   const urlMatch = txt.match(/op\.gg\/summoners\/([a-z0-9]+)\/([^/?#]+)/i);
@@ -392,8 +459,8 @@ function renderDpmRecentProfilesBar(activeRiotId, activeRegion) {
   const bar = document.getElementById('dpmRecentProfilesBar');
   if (!bar) return;
   const list = [...state.recentProfiles];
-  const homeId = state.homeRiotId || 'MAVA#NKP';
-  if (!list.some((x) => x.riotId.toLowerCase() === homeId.toLowerCase())) {
+  const homeId = state.homeRiotId || '';
+  if (homeId && !list.some((x) => x.riotId.toLowerCase() === homeId.toLowerCase())) {
     list.unshift({ riotId: homeId, region: state.homeRegion || 'euw', icon: '' });
   }
   bar.innerHTML = list.map((item) => {
@@ -466,8 +533,13 @@ function renderDpmLoadingSkeleton(riotId, region, hintMeta = null) {
 
 async function loadSummonerData(forceRefresh = false, hintMeta = null, opts = {}) {
   const silent = Boolean(opts?.silent);
-  const riotId = document.getElementById('riotIdInput').value.trim() || 'MAVA#NKP';
-  const region = document.getElementById('regionSelect').value || 'euw';
+  const riotId = document.getElementById('riotIdInput')?.value.trim() || state.homeRiotId || '';
+  const region = document.getElementById('regionSelect')?.value || state.homeRegion || 'euw';
+  if (!riotId) {
+    renderWelcomeOnboardingProfile();
+    renderDpmRecentProfilesBar('', region);
+    return;
+  }
   const btn = document.getElementById('syncOpggBtn');
   const prevFirstMatchId = state.summonerBundle?.recentMatches?.[0]?.id || null;
   const prevSoloLp = state.summonerBundle?.summoner?.soloQueue?.lp ?? null;
@@ -518,10 +590,14 @@ async function loadSummonerData(forceRefresh = false, hintMeta = null, opts = {}
     }
     state.summonerBundle = data;
     document.getElementById('externalOpggLink').href = data.opggUrl;
+    const syncedId = `${data.summoner.gameName}#${data.summoner.tagLine}`;
+    if (!state.homeRiotId || forceRefresh) {
+      saveHomeProfile(syncedId, data.summoner.region || region);
+    }
     recordRecentProfile(data);
     renderSidebarProfile();
     renderDpmProfileTab();
-    syncSearchBarState(`${data.summoner.gameName}#${data.summoner.tagLine}`, data.summoner.region);
+    syncSearchBarState(syncedId, data.summoner.region);
   } catch (err) {
     if (reqId !== state.profileReqSeq || silent) return;
     const root = document.getElementById('dpmProfileRoot');
@@ -2120,7 +2196,7 @@ async function populateDpmMatchDrawer(match) {
   const drawer = document.getElementById(`dpmDrawer_${match.id}`);
   if (!drawer) return;
 
-  const riotId = document.getElementById('riotIdInput').value.trim() || 'MAVA#NKP';
+  const riotId = getActiveRiotId();
   const currentRegion = document.getElementById('regionSelect')?.value || 'euw';
   let detailObj = state.dpmMatchDetailCache[match.id];
   let participants = match.participants || detailObj?.participants;
@@ -2393,7 +2469,7 @@ async function populateDpmMatchDrawer(match) {
 
   drawer.querySelector('.drawer-copy-btn')?.addEventListener('click', async (ev) => {
     const btn = ev.currentTarget;
-    const summary = `${match.queueLabel || 'LoL'} · ${match.champion?.name} (${match.kills}/${match.deaths}/${match.assists}, Score ${match.carryScore}/100) · https://www.op.gg/summoners/${currentRegion}/${encodeURIComponent((document.getElementById('riotIdInput')?.value || 'MAVA#NKP').replace('#', '-'))}`;
+    const summary = `${match.queueLabel || 'LoL'} · ${match.champion?.name} (${match.kills}/${match.deaths}/${match.assists}, Score ${match.carryScore}/100) · https://www.op.gg/summoners/${currentRegion}/${encodeURIComponent(getActiveRiotId().replace('#', '-'))}`;
     try {
       await navigator.clipboard.writeText(summary);
       btn.textContent = '✔ Copiado';
@@ -3051,10 +3127,11 @@ function renderMatchupsTab() {
 function seedInitialCoachMessage() {
   const stream = document.getElementById('chatStream');
   if (!stream || stream.children.length) return;
-  appendChatBubble('model', `### Entrenador Analítico Diamante+ Conectado (\`MAVA#NKP\`)
-Listo para trabajar sobre tus 4 pilares competitivos (**KPIs OP.GG**, **Microjuego Yasuo/Yone/Akali**, **Macrojuego de Oleadas/Sidelane** y **Optimización Matemática LoLMath 26.23**).
+  const activeTag = getActiveRiotId();
+  appendChatBubble('model', `### Entrenador Analítico Diamante+ Listo${activeTag ? ` (\`${activeTag}\`)` : ''}
+Listo para trabajar sobre tus 4 pilares competitivos (**KPIs OP.GG**, **Microjuego**, **Macrojuego de Oleadas/Sidelane** y **Optimización Matemática LoLMath 26.23**).
 
-- Selecciona un **Protocolo** a la izquierda, pulsa cualquiera de las **Consultas Rápidas**, o audita directamente una partida desde la Pestaña 1.`);
+- Selecciona un **Protocolo** a la izquierda, pulsa cualquiera de las **Consultas Rápidas**, o audita directamente una partida desde la pestaña **Perfil**.`);
 }
 
 function appendChatBubble(role, markdownText, metaLabel = '') {
@@ -3083,7 +3160,7 @@ async function sendCoachQuery(override = null) {
   appendChatBubble('user', userSummary);
   if (!override) inputEl.value = '';
 
-  const loadingBubble = appendChatBubble('model', 'Calculando respuesta táctica y cruzando telemetría de `MAVA#NKP` + `LoLMath 26.23`...');
+  const loadingBubble = appendChatBubble('model', `Calculando respuesta táctica y cruzando telemetría de \`${getActiveRiotId() || 'tu perfil'}\` + \`LoLMath 26.23\`...`);
 
   try {
     const sb = state.summonerBundle;
@@ -3106,7 +3183,7 @@ async function sendCoachQuery(override = null) {
         enemyJungler,
         message,
         previousInteractionId: state.previousInteractionId,
-        riotId: document.getElementById('riotIdInput').value.trim() || 'MAVA#NKP',
+        riotId: getActiveRiotId(),
         region: document.getElementById('regionSelect').value || 'euw',
         summonerContext: compactSummonerContext,
         matchContext: override?.matchContext || null
@@ -5159,7 +5236,7 @@ function bindGlobalEvents() {
     switchTab('coach');
     document.getElementById('coachProtocolSelect').value = 'kpi';
     toggleMatchupFields();
-    sendCoachQuery({ protocol: 'kpi', message: txt || 'Audita mis KPIs globales en vivo de MAVA#NKP.' });
+    sendCoachQuery({ protocol: 'kpi', message: txt || 'Audita mis KPIs globales en vivo en OP.GG.' });
   });
 
   // Coach events
@@ -5349,8 +5426,8 @@ async function triggerLcuChampSelectAction({ actionType = 'pick', championId = 0
 async function pollLiveLolClient() {
   if (document.hidden && state.selectedTab !== 'live') return;
   try {
-    const riotId = document.getElementById('riotIdInput')?.value.trim() || 'MAVA#NKP';
-    const region = document.getElementById('regionSelect')?.value || 'euw';
+    const riotId = getActiveRiotId();
+    const region = document.getElementById('regionSelect')?.value || state.homeRegion || 'euw';
     const selKey = String(state.liveDraft?.selectedLoadoutKey || '').trim();
     const selInEval = !selKey || Boolean(state.liveDraft?.evaluation?.recommendations?.some(r =>
       r.key === selKey || String(r.ddKey || '').toLowerCase() === selKey
@@ -5394,6 +5471,11 @@ async function pollLiveLolClient() {
     }
 
     if (data.client.lcuConnected) {
+      if (!state.homeRiotId && data.client.summoner?.displayName && data.client.summoner.displayName.includes('#')) {
+        const lcuRegion = data.client.summoner.region || document.getElementById('regionSelect')?.value || 'euw';
+        saveHomeProfile(data.client.summoner.displayName, lcuRegion);
+        loadSummonerData(true, null, { silent: false });
+      }
       if (state.perf) state.perf.lastLivePollSig = '';
       dot.classList.add('online');
       if (data.client.phase === 'GameStart') {
@@ -5790,8 +5872,8 @@ function renderInGameBanner(ig, evaluation = null) {
 async function runLiveDraftEvaluation() {
   if (!state.staticData) return;
   const ld = state.liveDraft;
-  const riotId = document.getElementById('riotIdInput')?.value.trim() || 'MAVA#NKP';
-  const region = document.getElementById('regionSelect')?.value || 'euw';
+  const riotId = getActiveRiotId();
+  const region = document.getElementById('regionSelect')?.value || state.homeRegion || 'euw';
   const sb = state.summonerBundle;
   const compactSummonerContext = sb ? {
     summoner: sb.summoner,
@@ -6197,6 +6279,14 @@ async function syncDraftBuildSelectionToServer(champDdKey, activeBuild) {
   } catch { /* ignore */ }
 }
 
+function orderUiSpellsFlashOnF(spells = []) {
+  const arr = Array.isArray(spells) ? spells.filter(Boolean) : [];
+  if (arr.length >= 2 && Number(arr[0]?.id) === 4 && Number(arr[1]?.id) !== 4) {
+    return [arr[1], arr[0]];
+  }
+  return arr;
+}
+
 async function importAllToClient(buildObj, ddKey) {
   const lines = [];
 
@@ -6232,13 +6322,14 @@ async function importAllToClient(buildObj, ddKey) {
   }
 
   try {
+    const spList = orderUiSpellsFlashOnF(buildObj.summonerSpells);
     const res = await fetch('/api/live/apply-spells', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ spell1Id: buildObj.summonerSpells[0].id, spell2Id: buildObj.summonerSpells[1].id })
+      body: JSON.stringify({ spell1Id: spList[0].id, spell2Id: spList[1].id })
     }).then(r => r.json());
     if (res.error) throw new Error(res.error);
-    lines.push(`✓ Summoners: ${buildObj.summonerSpells[0].name} + ${buildObj.summonerSpells[1].name}`);
+    lines.push(`✓ Summoners: ${spList[0].name} (D) + ${spList[1].name} (F)`);
   } catch (err) {
     lines.push(`✕ Summoners: solo en Champ Select activo (${err.message})`);
   }
@@ -6458,9 +6549,10 @@ function renderLiveEvaluationOutput() {
   const recPerks = (activeB.runes?.selectedPerkIds || []).slice(0, 9).map(Number);
   const lcuPerks = (cs?.lcuRunePage?.selectedPerkIds || []).slice(0, 9).map(Number);
   const runesSynced = Boolean(cs && recPerks.length >= 6 && lcuPerks.length >= 6 && recPerks.every((id, idx) => id === lcuPerks[idx]));
-  const recSpells = (activeB.summonerSpells || []).map(s => Number(s.id)).sort((a, b) => a - b);
-  const lcuSpells = cs ? [Number(cs.mySpell1Id || 0), Number(cs.mySpell2Id || 0)].sort((a, b) => a - b) : [];
-  const spellsSynced = Boolean(cs && recSpells.length === 2 && lcuSpells[0] === recSpells[0] && lcuSpells[1] === recSpells[1]);
+  const uiSpells = orderUiSpellsFlashOnF(activeB.summonerSpells);
+  const recSpellsOrdered = uiSpells.map(s => Number(s.id));
+  const lcuSpells = cs ? [Number(cs.mySpell1Id || 0), Number(cs.mySpell2Id || 0)] : [];
+  const spellsSynced = Boolean(cs && recSpellsOrdered.length === 2 && lcuSpells[0] === recSpellsOrdered[0] && lcuSpells[1] === recSpellsOrdered[1]);
   const buildSynced = Boolean(cs?.lcuSyncedItemSets?.some(s =>
     (c.id > 0 && s.associatedChampions.includes(Number(c.id))) ||
     s.uid.includes(String(c.ddKey || '').toLowerCase()) ||
@@ -6593,7 +6685,7 @@ function renderLiveEvaluationOutput() {
         <div class="tp-strip-block">
           <div class="tp-col-label" style="margin:0;">HECHIZOS</div>
           <div class="tp-items-line">
-            ${activeB.summonerSpells.map((sp, i) => `<img src="${esc(sp.icon)}" title="${i === 0 ? 'D' : 'F'}: ${esc(sp.name)} — ${esc(activeB.spellReason)}" alt="${esc(sp.name)}" />`).join('')}
+            ${uiSpells.map((sp, i) => `<span class="tp-spell-slot" title="${i === 0 ? 'D' : 'F'}: ${esc(sp.name)} — ${esc(activeB.spellReason)}"><img src="${esc(sp.icon)}" alt="${esc(sp.name)}" /><span class="tp-spell-key">${i === 0 ? 'D' : 'F'}</span></span>`).join('')}
           </div>
         </div>
 
@@ -6770,10 +6862,10 @@ function renderLiveEvaluationOutput() {
       const res = await fetch('/api/live/apply-spells', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ spell1Id: activeB.summonerSpells[0].id, spell2Id: activeB.summonerSpells[1].id })
+        body: JSON.stringify({ spell1Id: uiSpells[0].id, spell2Id: uiSpells[1].id })
       }).then(r => r.json());
       if (res.error) throw new Error(res.error);
-      state.liveDraft.toast = `✓ Hechizos (${activeB.summonerSpells[0].name} + ${activeB.summonerSpells[1].name}) equipados en Champ Select.`;
+      state.liveDraft.toast = `✓ Hechizos (${uiSpells[0].name} en D + ${uiSpells[1].name} en F) equipados en Champ Select.`;
       renderLiveEvaluationOutput();
     } catch (err) {
       state.liveDraft.toast = `✕ Solo disponible dentro de Champ Select activo (${err.message}).`;

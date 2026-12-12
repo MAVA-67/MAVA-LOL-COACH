@@ -1,4 +1,4 @@
-// Native Desktop Shell (Itero-Style Companion App) for MAVA#NKP High-Elo LoL Coach
+// Native Desktop Shell (Itero-Style Companion App) for MAVA LoL Coach
 const { app, BrowserWindow, Tray, Menu, ipcMain, screen, shell, nativeImage, globalShortcut } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -6,11 +6,16 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 
+function resolveDesktopAsset(file) {
+  const p = path.join(__dirname, file);
+  return app.isPackaged && p.includes('app.asar') ? p.replace('app.asar', 'app.asar.unpacked') : p;
+}
+
 const PORT = Number(process.env.PORT || 4173);
 const APP_ID = 'com.mava.lolcoach.desktop';
-const ICON_PNG = path.join(__dirname, 'icon.png');
-const ICON_ICO = path.join(__dirname, 'icon.ico');
-const TRAY_PNG = path.join(__dirname, 'tray.png');
+const ICON_PNG = resolveDesktopAsset('icon.png');
+const ICON_ICO = resolveDesktopAsset('icon.ico');
+const TRAY_PNG = resolveDesktopAsset('tray.png');
 
 if (process.platform === 'win32') {
   app.setAppUserModelId(APP_ID);
@@ -253,7 +258,7 @@ function rebuildTrayMenu() {
   const pinned = mainWindow ? mainWindow.isAlwaysOnTop() : false;
   const menu = Menu.buildFromTemplate([
     {
-      label: 'Abrir MAVA#NKP LoL Coach',
+      label: 'Abrir MAVA LoL Coach',
       click: () => {
         if (!mainWindow) return;
         mainWindow.show();
@@ -321,7 +326,7 @@ function rebuildTrayMenu() {
 function setupTray() {
   const trayImg = nativeImage.createFromPath(TRAY_PNG);
   tray = new Tray(trayImg);
-  tray.setToolTip('MAVA#NKP · High-Elo LoL Coach (Auto-Champ Select Activo)');
+  tray.setToolTip('MAVA LoL Coach (Auto-Champ Select Activo)');
   tray.on('click', () => {
     if (!mainWindow) return;
     if (mainWindow.isVisible() && !mainWindow.isMinimized()) {
@@ -1166,7 +1171,13 @@ function startChampSelectAutoPopup() {
 async function createWindow() {
   app.setAppUserModelId(APP_ID);
 
-  // Boot embedded backend server (or reuse port 4173 seamlessly if already active)
+  if (!process.env.MAVA_DATA_DIR) {
+    process.env.MAVA_DATA_DIR = app.isPackaged
+      ? app.getPath('userData')
+      : path.resolve(__dirname, '..');
+  }
+
+  // Boot embedded backend server (or reuse local port seamlessly if already active)
   const serverModuleUrl = pathToFileURL(path.join(__dirname, '..', 'server.mjs')).href;
   const { startCoachServer, stopMacroStudio, killManagedMacroStudioSync } = await import(serverModuleUrl);
   stopMacroStudioFn = stopMacroStudio;
@@ -1185,7 +1196,7 @@ async function createWindow() {
     minWidth: 420,
     minHeight: 600,
     show: true,
-    title: 'MAVA#NKP · High-Elo LoL Coach',
+    title: 'MAVA LoL Coach',
     icon: nativeImage.createFromPath(process.platform === 'win32' ? ICON_ICO : ICON_PNG),
     backgroundColor: '#050507',
     autoHideMenuBar: true,
@@ -1208,7 +1219,7 @@ async function createWindow() {
       appId: APP_ID,
       appIconPath: ICON_ICO,
       appIconIndex: 0,
-      relaunchCommand: `"${process.execPath}" "${appRoot}"`,
+      relaunchCommand: app.isPackaged ? `"${process.execPath}"` : `"${process.execPath}" "${appRoot}"`,
       relaunchDisplayName: 'MAVA LoL Coach'
     });
   }

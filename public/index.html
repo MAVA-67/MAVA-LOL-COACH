@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MAVA#NKP · High-Elo Tactical & Mathematical LoL Coach (OP.GG + Gemini + LoLMath 26.23)</title>
+  <title>MAVA LoL Coach · High-Elo Tactical & Mathematical LoL Companion</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
@@ -17,7 +17,7 @@
       <div class="titlebar-brand">
         <span class="titlebar-crest">M#</span>
         <span class="titlebar-name">MAVA COACH</span>
-        <span id="titleSummonerChip" class="titlebar-chip mono">MAVA#NKP · EUW</span>
+        <span id="titleSummonerChip" class="titlebar-chip mono">Sin cuenta vinculada</span>
       </div>
 
       <div class="titlebar-right">
@@ -283,7 +283,7 @@
               </select>
               <div class="dpm-search-input-wrap">
                 <span class="dpm-search-ico">🔍</span>
-                <input id="dpmSearchInput" class="dpm-search-input" type="text" placeholder="Buscar invocador (ej: mava, Faker#KR1 o pega link de OP.GG)..." />
+                <input id="dpmSearchInput" class="dpm-search-input" type="text" placeholder="Buscar invocador (ej: Faker#KR1 o pega link de OP.GG)..." />
                 <button type="button" id="dpmSearchClearBtn" class="dpm-search-clear" title="Limpiar búsqueda" hidden>✕</button>
                 <div id="dpmSearchDropdown" class="dpm-autocomplete-menu" hidden></div>
               </div>
@@ -295,7 +295,7 @@
 
           <div id="dpmProfileRoot" class="dpm-profile-shell">
             <div class="dpm-hero-bar">
-              <div class="text-muted">Conectando perfil multi-modo con OP.GG & Cliente LoL (MAVA#NKP · EUW)...</div>
+              <div class="text-muted">Introduce tu Riot ID o abre tu Cliente de LoL para sincronizar tu perfil OP.GG...</div>
             </div>
           </div>
         </section>
@@ -323,7 +323,7 @@
           <div class="section-head">
             <div>
               <div class="section-title">Protocolos del Entrenador</div>
-              <div class="section-sub">Contexto OP.GG de MAVA#NKP + LoLMath 26.23 inyectados automáticamente</div>
+              <div class="section-sub">Contexto OP.GG de tu perfil activo + tablas matemáticas inyectadas automáticamente</div>
             </div>
           </div>
 
@@ -361,7 +361,7 @@
             <div style="border-top: 1px solid var(--border); padding-top: 0.7rem;">
               <div class="kpi-label" style="margin-bottom: 0.4rem;">Consultas Rápidas de Alto Elo:</div>
               <div style="display: flex; flex-direction: column; gap: 0.4rem;">
-                <button class="btn quick-prompt-btn" data-proto="kpi" data-champ="yasuo" data-msg="Audita mis KPIs reales de Yasuo (50G) y Akali (22G) en MAVA#NKP y dime cómo subir de Esmeralda 1 a Diamante 2 corrigiendo mi principal fuga.">📊 Auditar mis fugas reales de MAVA#NKP</button>
+                <button class="btn quick-prompt-btn" data-proto="kpi" data-champ="yasuo" data-msg="Audita mis KPIs reales en OP.GG y dime cómo corregir mi principal fuga según mis últimas partidas.">📊 Auditar mis fugas reales en SoloQ</button>
                 <button class="btn quick-prompt-btn" data-proto="matchup" data-champ="yasuo" data-laner="Orianna" data-jg="Jarvan IV" data-msg="Plan exacto oleadas 1-4, cuándo gastar W y condición 1v1 en Diamante+.">🌪️ Yasuo vs Orianna + Jarvan IV (Oleadas 1-4)</button>
                 <button class="btn quick-prompt-btn" data-proto="matchup" data-champ="yone" data-laner="Jax" data-jg="Sejuani" data-msg="Enfocado en sidelane/top: cómo bufferear E de Jax con Q3/R y gestionar CD de mi E.">⚔️ Yone vs Jax (Buffer CC + Ventanas E)</button>
                 <button class="btn quick-prompt-btn" data-proto="matchup" data-champ="akali" data-laner="Viktor" data-jg="Viego" data-msg="Umbrales de energía Nv.1-6, primer back y combo con Sablepistola + Void Staff.">🥷 Akali vs Viktor (Energía + 1.er Back)</button>
@@ -792,20 +792,24 @@
           </div>
           <div style="display: flex; flex-direction: column; gap: 0.7rem;">
             <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
-              <input id="riotIdInput" type="text" class="input-dark mono" value="MAVA#NKP" placeholder="Nombre#TAG" style="flex: 1; min-width: 150px;" />
+              <input id="riotIdInput" type="text" class="input-dark mono" value="" placeholder="TuNombre#TAG (ej. Faker#KR1)" style="flex: 1; min-width: 150px;" />
               <select id="regionSelect" class="select-dark mono">
                 <option value="euw" selected>EUW</option>
-                <option value="eune">EUNE</option>
-                <option value="na">NA</option>
-                <option value="kr">KR</option>
                 <option value="lan">LAN</option>
                 <option value="las">LAS</option>
+                <option value="na">NA</option>
                 <option value="br">BR</option>
+                <option value="eune">EUNE</option>
+                <option value="kr">KR</option>
+                <option value="jp">JP</option>
+                <option value="oce">OCE</option>
+                <option value="tr">TR</option>
+                <option value="ru">RU</option>
               </select>
             </div>
             <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
               <button id="syncOpggBtn" class="btn btn-primary">↻ Sincronizar OP.GG</button>
-              <a id="externalOpggLink" href="https://www.op.gg/summoners/euw/MAVA-NKP" target="_blank" rel="noopener" class="btn">Abrir en OP.GG ↗</a>
+              <a id="externalOpggLink" href="https://www.op.gg/" target="_blank" rel="noopener" class="btn">Abrir en OP.GG ↗</a>
             </div>
           </div>
         </div>
@@ -841,7 +845,7 @@
       <div class="section-head">
         <div>
           <div class="section-title">Conectar Google Gemini API</div>
-          <div class="section-sub">Se guarda localmente en tu archivo <code>.env</code> dentro de <code>coach lol</code></div>
+          <div class="section-sub">Se guarda localmente de forma segura en tu PC (nunca se sube a GitHub)</div>
         </div>
         <button id="closeGeminiModalBtn" class="btn">✕</button>
       </div>

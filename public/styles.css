@@ -6078,6 +6078,31 @@ body.compact-companion .build-slots-grid {
   border: 1px solid rgba(148, 163, 184, 0.28);
 }
 
+.tp-spell-slot {
+  position: relative;
+  display: inline-flex;
+  line-height: 0;
+}
+
+.tp-spell-key {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(251, 191, 36, 0.72);
+  color: #fde047;
+  font-family: var(--font-mono);
+  font-size: 0.54rem;
+  font-weight: 800;
+  line-height: 11px;
+  text-align: center;
+  pointer-events: none;
+}
+
 .tp-arrow-sep {
   font-size: 0.68rem;
   color: var(--text-dim);

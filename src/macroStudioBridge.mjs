@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
-const RUNNER_PATH = path.join(ROOT_DIR, 'macros-studio', 'headless_runner.py');
+const UNPACKED_ROOT = ROOT_DIR.includes('app.asar') ? ROOT_DIR.replace('app.asar', 'app.asar.unpacked') : ROOT_DIR;
+const RUNNER_PATH = path.join(UNPACKED_ROOT, 'macros-studio', 'headless_runner.py');
 const DEFAULT_PORT = Number(process.env.MACRO_STUDIO_PORT || 5050);
 
 const bridgeState = {
@@ -37,10 +38,9 @@ function pushLog(line) {
 export function resolveMacroStudioDir() {
   const candidates = [
     process.env.MAVA_MACRO_STUDIO_DIR,
+    path.join(UNPACKED_ROOT, 'macros-studio'),
     path.join(ROOT_DIR, 'macros-studio'),
-    path.resolve(ROOT_DIR, '..', 'Proyectos IA', 'lol macors'),
-    path.resolve(ROOT_DIR, '..', 'lol macors'),
-    'C:\\Users\\desia\\Desktop\\Proyectos\\Proyectos IA\\lol macors'
+    path.resolve(ROOT_DIR, '..', 'lol macors')
   ].filter(Boolean);
 
   for (const dir of candidates) {

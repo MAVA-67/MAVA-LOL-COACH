@@ -1,4 +1,4 @@
-// Electron Preload Bridge for MAVA#NKP Desktop Coach (Itero Mode)
+// Electron Preload Bridge for MAVA LoL Coach Desktop (Itero Mode)
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('mavaDesktop', {

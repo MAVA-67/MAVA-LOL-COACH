@@ -24,8 +24,9 @@ import {
   normalizeRiotIdKey
 } from './streamerProEngine.mjs';
 import { computeCarryScore0To100, normalizeRoleCode, scoreToTone } from './profileKpiEngine.mjs';
+import { getCacheDir } from './appPaths.mjs';
 
-const CACHE_DIR = path.resolve(process.cwd(), '.cache');
+const CACHE_DIR = getCacheDir();
 const BUNDLES_DIR = path.join(CACHE_DIR, 'summoner-bundles');
 const SUMMONER_ID_MAP_FILE = path.join(CACHE_DIR, 'summoner-id-map.json');
 const YT_DESC_CACHE_FILE = path.join(CACHE_DIR, 'yt-vod-meta-v2.json');

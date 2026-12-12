@@ -1,18 +1,80 @@
 {
   "name": "mava-high-elo-lol-coach",
   "productName": "MAVA LoL Coach",
-  "version": "1.1.0",
-  "description": "Aplicación de escritorio táctica, estadística y matemática de alto elo (Diamante+) estilo Itero conectada a LCU LoL Client, OP.GG (MAVA#NKP) y Google Gemini 4",
+  "version": "1.2.0",
+  "description": "Aplicación de escritorio táctica, estadística y de builds para League of Legends conectada al Cliente de LoL (LCU), LoLalytics, OP.GG y Google Gemini",
+  "author": "MAVA-67",
+  "license": "MIT",
+  "homepage": "https://github.com/MAVA-67/MAVA-LOL-COACH",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MAVA-67/MAVA-LOL-COACH.git"
+  },
   "type": "module",
   "main": "desktop/main.cjs",
   "scripts": {
     "start": "node server.mjs",
-    "desktop": "electron ."
+    "desktop": "electron .",
+    "check": "node scripts/check-syntax.mjs",
+    "build:dir": "electron-builder --win --x64 --dir",
+    "build:win": "electron-builder --win --x64"
   },
   "dependencies": {
     "@google/genai": "^3.6.1"
   },
   "devDependencies": {
-    "electron": "^45.5.0"
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.mava.lolcoach.desktop",
+    "productName": "MAVA LoL Coach",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "server.mjs",
+      "desktop/**/*",
+      "public/**/*",
+      "src/**/*",
+      "macros-studio/**/*",
+      "package.json",
+      "!public/evidence/**",
+      "!.cache/**",
+      "!.env"
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "desktop/icon.ico",
+      "desktop/icon.png",
+      "desktop/tray.png",
+      "macros-studio/**"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "desktop/icon.ico",
+      "artifactName": "MAVA-LoL-Coach-${target}-${version}.${ext}"
+    },
+    "nsis": {
+      "artifactName": "MAVA-LoL-Coach-Setup-${version}.${ext}",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "MAVA LoL Coach"
+    },
+    "portable": {
+      "artifactName": "MAVA-LoL-Coach-Portable-${version}.${ext}"
+    }
   }
 }

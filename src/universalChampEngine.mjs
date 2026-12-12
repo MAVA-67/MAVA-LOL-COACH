@@ -5,7 +5,7 @@
 //   3. Contra el Matchup (snow)  -> /lol/<champ>/vs/<enemy>/build/?tier=1trick (D+ fallback if <10 games)
 
 import { ITEMS_DB, ENEMY_ARCHETYPES } from './lolMathData.mjs';
-import { resolveSpell } from './opggClient.mjs';
+import { resolveSpell, resolveSpellsFlashOnF } from './opggClient.mjs';
 import { getLolalyticsPairSync, getLolalyticsMatchupSync } from './lolalyticsClient.mjs';
 
 const DD_VER = '16.23.1';
@@ -2236,11 +2236,102 @@ function buildUniversalSituational({ dmg, blueprintKey, highEnemyHeal, hasSuppre
   ];
 }
 
-export function makeUniversalItemSet({ champMeta, pos, modeTitle, starter, bestBacks = [], buildItems = [], situationalList = [], superBuild = null, extraEarlyIds = [], buildBlockPrefix = 'Build LoLalytics' }) {
+const AP_EXTENDED_INDICATOR_IDS = new Set([
+  ...AP_INDICATOR_IDS, 3041, 1082, 3165, 3020, 1056
+]);
+const AD_EXTENDED_INDICATOR_IDS = new Set([
+  ...AD_INDICATOR_IDS, 1083, 1055, 3006, 3008
+]);
+
+/**
+ * Ensures every Summoner's Rift Item Set includes Refillable Potion (2031), Control Wards (2055),
+ * trinkets (3340/3364/3363), Dark Seal (1082) + Mejai's (3041) for AP/Hybrid builds, and Cull (1083) for AD builds.
+ */
+export function enrichSummonersRiftItemSet(itemSet, { dmg = '', starterId = '' } = {}) {
+  if (!itemSet || !Array.isArray(itemSet.blocks) || !itemSet.blocks.length) return itemSet;
+  const uidSuffix = String(itemSet.uidSuffix || '').toLowerCase();
+  const isAramOrMayhem =
+    uidSuffix.startsWith('mayhem') ||
+    itemSet.map === 'HA' ||
+    (Array.isArray(itemSet.associatedMaps) && itemSet.associatedMaps.length === 1 && Number(itemSet.associatedMaps[0]) === 12) ||
+    /\[MAVA MAYHEM\]/i.test(String(itemSet.title || ''));
+  if (isAramOrMayhem) return itemSet;
+
+  const dedup = arr => (arr || []).filter((v, i, list) => v?.id && list.findIndex(x => String(x.id) === String(v.id)) === i);
+
+  const allIds = [];
+  for (const b of itemSet.blocks) {
+    for (const it of (b?.items || [])) {
+      if (it?.id) allIds.push(Number(it.id));
+    }
+  }
+  let apHits = 0;
+  let adHits = 0;
+  for (const id of allIds) {
+    if (AP_EXTENDED_INDICATOR_IDS.has(id)) apHits++;
+    if (AD_EXTENDED_INDICATOR_IDS.has(id)) adHits++;
+  }
+
+  const normDmg = String(dmg || '').toUpperCase();
+  const detectedDmg = inferLolalyticsDamageType(allIds, normDmg || (apHits > adHits ? 'AP' : 'AD'));
+  const isAp = detectedDmg === 'AP' || (normDmg === 'AP' && adHits === 0) || String(starterId) === '1056';
+  const isHybrid = apHits >= 2 && adHits >= 2;
+  const includeApSnowball = isAp || isHybrid;
+  const includeAdSnowball = !isAp || isHybrid;
+
+  const earlyExtras = [
+    { id: '2031', count: 1 }, // Poción Reutilizable
+    { id: '2055', count: 1 }, // Centinela de Control
+    ...(includeApSnowball ? [{ id: '1082', count: 1 }] : []), // El Sello de la Oscuridad
+    ...(includeAdSnowball ? [{ id: '1083', count: 1 }] : []), // Sacrificar (Cull)
+    { id: '3340', count: 1 } // Centinela Invisible
+  ];
+
+  const blocks = itemSet.blocks.map((b, idx) => {
+    const cleanItems = dedup(b?.items || []);
+    if (idx === 0) {
+      return { ...b, items: dedup([...cleanItems, ...earlyExtras]) };
+    }
+    return { ...b, items: cleanItems };
+  });
+
+  const extrasItems = dedup([
+    { id: '2031', count: 1 },
+    { id: '2055', count: 2 },
+    ...(includeApSnowball ? [{ id: '1082', count: 1 }, { id: '3041', count: 1 }] : []),
+    ...(includeAdSnowball ? [{ id: '1083', count: 1 }] : []),
+    { id: '3340', count: 1 },
+    { id: '3364', count: 1 },
+    { id: '3363', count: 1 }
+  ]);
+  const snowballTag = includeApSnowball && includeAdSnowball
+    ? 'Sello / Mejai / Cull'
+    : includeApSnowball
+      ? 'Sello / Mejai'
+      : 'Cull';
+  const extrasBlock = {
+    type: `Consumibles · Reutilizable, Control Wards y ${snowballTag}`,
+    items: extrasItems
+  };
+
+  const existingExtrasIdx = blocks.findIndex(b => /consumibles\s*·/i.test(String(b?.type || '')));
+  if (existingExtrasIdx !== -1) {
+    blocks[existingExtrasIdx] = extrasBlock;
+  } else {
+    const coreIdx = blocks.findIndex(b => /build\s*(core|lolalytics|personalizada)/i.test(String(b?.type || '')));
+    const insertAt = coreIdx !== -1 ? coreIdx + 1 : Math.min(1, blocks.length);
+    blocks.splice(insertAt, 0, extrasBlock);
+  }
+
+  return { ...itemSet, blocks };
+}
+
+export function makeUniversalItemSet({ champMeta, pos, modeTitle, starter, bestBacks = [], buildItems = [], situationalList = [], superBuild = null, extraEarlyIds = [], buildBlockPrefix = 'Build LoLalytics', dmg = '' }) {
   const dedup = arr => arr.filter((v, i, list) => v?.id && list.findIndex(x => String(x.id) === String(v.id)) === i);
   const startItems = dedup([
     { id: String(starter.id), count: 1 },
     { id: '2003', count: 1 },
+    { id: '2031', count: 1 },
     { id: '2055', count: 1 },
     ...extraEarlyIds.map(id => ({ id: String(id), count: 1 }))
   ]);
@@ -2249,7 +2340,7 @@ export function makeUniversalItemSet({ champMeta, pos, modeTitle, starter, bestB
     items: dedup((b.resolvedItems || []).map(it => ({ id: String(it.id), count: 1 })))
   }));
   const blocks = [
-    { type: `1. Inicio (${starter.name} ${starter.gold}G) + Poción + Pink`, items: startItems },
+    { type: `1. Inicio (${starter.name} ${starter.gold}G) + Reutilizable + Pink`, items: startItems },
     ...backBlocks,
     { type: `${backBlocks.length ? 5 : 2}. ${buildBlockPrefix} · ${modeTitle}`, items: dedup(buildItems.map(it => ({ id: String(it.id), count: 1 }))) }
   ];
@@ -2259,13 +2350,13 @@ export function makeUniversalItemSet({ champMeta, pos, modeTitle, starter, bestB
   if (superBuild && superBuild.title) {
     blocks.push({ type: `7. Super Build Min 40+ (${superBuild.title.replace(/★\s*/g, '')})`, items: dedup((superBuild.resolvedItems || []).map(it => ({ id: String(it.id), count: 1 }))) });
   }
-  return {
+  return enrichSummonersRiftItemSet({
     title: `[MAVA COACH] ${champMeta.name} (${pos}) · ${modeTitle} 26.23`,
     associatedChampions: [Number(champMeta.id || 0)].filter(Boolean),
     associatedMaps: [11],
     preferredItemSlots: [],
     blocks
-  };
+  }, { dmg, starterId: starter.id });
 }
 
 /**
@@ -2334,8 +2425,10 @@ export function buildPureLolalyticsThreeModes({
     const totalGold = `${buildItems.reduce((s, it) => s + (it.gold || 0), 0).toLocaleString('en-US')}G`;
     const stIds = profile?.start?.set?.length ? profile.start.set : otData.start?.set;
     const stObj = resolveLolalyticsStarter(stIds, pos, effectiveDmg, starterFallbackKey, itemCatalog, ddragonVersion);
-    const spellIds = profile?.spells?.ids?.length >= 2 ? profile.spells.ids : (otData.spells?.ids?.length >= 2 ? otData.spells.ids : (pos === 'JGL' ? [11, 4] : [4, 14]));
-    const summonerSpells = [resolveSpell(spellIds[0] || 4), resolveSpell(spellIds[1] || 14)];
+    const rawSpellIds = profile?.spells?.ids?.length >= 2
+      ? profile.spells.ids
+      : (otData.spells?.ids?.length >= 2 ? otData.spells.ids : (pos === 'JGL' ? [11, 4] : [14, 4]));
+    const summonerSpells = resolveSpellsFlashOnF(rawSpellIds, pos === 'JGL' ? 11 : 14);
     const runePayload = resolveLolalyticsRunePayload({
       runeData: profile?.runes,
       fallbackRuneData: otData.runes,
@@ -2355,7 +2448,8 @@ export function buildPureLolalyticsThreeModes({
       buildItems,
       situationalList: [],
       superBuild: null,
-      extraEarlyIds: []
+      extraEarlyIds: [],
+      dmg: effectiveDmg
     });
     return {
       mode,
@@ -2833,7 +2927,8 @@ export function evaluateUniversalChampion({
     buildItems,
     situationalList: situationalPivots,
     superBuild,
-    extraEarlyIds
+    extraEarlyIds,
+    dmg: effectiveDmg
   });
 
   const selectedRouteName = variantBanner || cls.sig?.tag || activeBp.tag;

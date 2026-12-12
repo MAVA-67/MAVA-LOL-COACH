@@ -1609,7 +1609,7 @@ export function buildSimulatedInGamePreviewData({ championName = 'Yasuo', enemyL
   const simPlayers = [
     { team: 'ORDER', position: 'TOP', championName: 'Ornn', level: 11, summonerName: 'OrnnTop', riotId: 'OrnnTop#EUW', scores: { kills: 2, deaths: 2, assists: 5, creepScore: 140 }, items: [{ itemID: 3068 }, { itemID: 3111 }], runes: { primaryRuneTree: { id: 8400 }, secondaryRuneTree: { id: 8300 } }, summonerSpells: { summonerSpellOne: { rawDisplayName: 'SummonerTeleport' }, summonerSpellTwo: { rawDisplayName: 'SummonerFlash' } } },
     { team: 'ORDER', position: 'JGL', championName: 'Diana', level: 10, summonerName: 'DianaJgl', riotId: 'DianaJgl#EUW', scores: { kills: 4, deaths: 3, assists: 6, creepScore: 120 }, items: [{ itemID: 3152 }, { itemID: 3020 }], runes: { primaryRuneTree: { id: 8100 }, secondaryRuneTree: { id: 8200 } }, summonerSpells: { summonerSpellOne: { rawDisplayName: 'SummonerSmite' }, summonerSpellTwo: { rawDisplayName: 'SummonerFlash' } } },
-    { team: 'ORDER', position: 'MIDDLE', championName: championName || 'Yasuo', level: 12, summonerName: 'MAVA', riotId: 'MAVA#NKP', scores: { kills: 5, deaths: 2, assists: 3, creepScore: 162 }, items: [{ itemID: 3153 }, { itemID: 3006 }], runes: { primaryRuneTree: { id: 8000 }, secondaryRuneTree: { id: 8400 } }, summonerSpells: { summonerSpellOne: { rawDisplayName: 'SummonerDot' }, summonerSpellTwo: { rawDisplayName: 'SummonerFlash' } } },
+    { team: 'ORDER', position: 'MIDDLE', championName: championName || 'Yasuo', level: 12, summonerName: 'MidCarry', riotId: 'MidCarry#EUW', scores: { kills: 5, deaths: 2, assists: 3, creepScore: 162 }, items: [{ itemID: 3153 }, { itemID: 3006 }], runes: { primaryRuneTree: { id: 8000 }, secondaryRuneTree: { id: 8400 } }, summonerSpells: { summonerSpellOne: { rawDisplayName: 'SummonerDot' }, summonerSpellTwo: { rawDisplayName: 'SummonerFlash' } } },
     { team: 'ORDER', position: 'BOTTOM', championName: 'Jinx', level: 10, summonerName: 'JinxBot', riotId: 'JinxBot#EUW', scores: { kills: 3, deaths: 4, assists: 4, creepScore: 148 }, items: [{ itemID: 3032 }, { itemID: 3006 }], runes: { primaryRuneTree: { id: 8000 }, secondaryRuneTree: { id: 8300 } }, summonerSpells: { summonerSpellOne: { rawDisplayName: 'SummonerBarrier' }, summonerSpellTwo: { rawDisplayName: 'SummonerFlash' } } },
     { team: 'ORDER', position: 'UTILITY', championName: 'Nautilus', level: 8, summonerName: 'NautSup', riotId: 'NautSup#EUW', scores: { kills: 0, deaths: 3, assists: 11, creepScore: 22 }, items: [{ itemID: 3158 }, { itemID: 3190 }], runes: { primaryRuneTree: { id: 8400 }, secondaryRuneTree: { id: 8300 } }, summonerSpells: { summonerSpellOne: { rawDisplayName: 'SummonerDot' }, summonerSpellTwo: { rawDisplayName: 'SummonerFlash' } } },
 
@@ -1621,8 +1621,8 @@ export function buildSimulatedInGamePreviewData({ championName = 'Yasuo', enemyL
   ];
 
   const simActive = {
-    riotId: 'MAVA#NKP',
-    summonerName: 'MAVA',
+    riotId: 'MidCarry#EUW',
+    summonerName: 'MidCarry',
     level: 12,
     currentGold: 1380,
     championStats: { abilityHaste: 0 },

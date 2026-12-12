@@ -536,7 +536,7 @@ export const TACTICAL_PLAYBOOK = {
       }
     ],
     midLateTimeline: [
-      { time: 'T - 60s', phase: 'Reset Sincronizado & Compra de Spike', detail: 'Vuelve a base 60s antes de Dragón/Barón. Cierra componente clave o ítem completo + compra 1–2 Control Wards (corrige la fuga de 0.12 pinks/partida de MAVA#NKP).' },
+      { time: 'T - 60s', phase: 'Reset Sincronizado & Compra de Spike', detail: 'Vuelve a base 60s antes de Dragón/Barón. Cierra componente clave o ítem completo + compra 1–2 Control Wards antes de pelear objetivos.' },
       { time: 'T - 45s', phase: 'Push de Sidelane Asignada + Visión Profunda', detail: 'Con TP disponible: ve a la línea OPUESTA al objetivo y empuja más allá del río obligando a responder. Con Ignite (sin TP): ve a la línea del MISMO LADO del objetivo y empuja hasta T2.' },
       { time: 'T - 25s', phase: ' Decisión First Move vs Presión 1v2', detail: 'Si el rival envía a 1 blando a recoger la oleada y no puede frenarte → divea o tira T2 (+700G local). Si el rival agrupa 5 en río → usa tus 15s de tempo de ventaja para rotar PRIMERO y tomar bolsillo de flanqueo sin visión (Akali W / Yone E+R / Yasuo R sobre engage aliado).' },
       { time: 'T - 05s', phase: 'Ejecución de Condición de Victoria', detail: 'Nunca entres el 1.º de frente salvo Yone con Jak\'Sho/DD: entra en segunda oleada (1.5s después de que salten los CC puntuales enemigos) directo sobre el ADC/Mago rival.' }

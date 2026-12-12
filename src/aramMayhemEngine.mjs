@@ -2,9 +2,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { getCacheDir } from './appPaths.mjs';
+
 const CDRAGON_BASE = 'https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global';
 const ARAMKIT_BASE = 'https://data.aramkit.com';
-const CACHE_DIR = path.resolve(process.cwd(), '.cache', 'aram-mayhem');
+const CACHE_DIR = getCacheDir('aram-mayhem');
 
 const TTL_STATIC_MS = 24 * 60 * 60 * 1000;
 const TTL_INDEX_MS = 30 * 60 * 1000;

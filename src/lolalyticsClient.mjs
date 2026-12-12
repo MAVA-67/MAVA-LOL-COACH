@@ -6,8 +6,10 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { orderSpellIdsFlashOnF } from './opggClient.mjs';
+import { getCacheDir } from './appPaths.mjs';
 
-const CACHE_DIR = path.resolve(process.cwd(), '.cache');
+const CACHE_DIR = getCacheDir();
 const SNAPSHOT_FILE = path.join(CACHE_DIR, 'lolalytics-builds.json');
 const MATCHUP_SNAPSHOT_FILE = path.join(CACHE_DIR, 'lolalytics-matchups.json');
 const CACHE_TTL_MS = 12 * 3600 * 1000; // 12h fresh TTL (falls back to stale cache safely)
@@ -278,9 +280,11 @@ function extractSummaryProfile(summaryBlock = {}, rawStore = {}, { preferHighest
   const startRaw = Array.isArray(summaryBlock.items?.start?.set) && summaryBlock.items.start.set.length
     ? summaryBlock.items.start.set.map(Number).filter(Boolean)
     : (fallbackProfile?.start?.set || [1055, 2003]);
-  const spellIdsRaw = Array.isArray(summaryBlock.sums?.ids) && summaryBlock.sums.ids.length >= 2
-    ? summaryBlock.sums.ids.map(Number)
-    : (fallbackProfile?.spells?.ids || [4, 14]);
+  const spellIdsRaw = orderSpellIdsFlashOnF(
+    Array.isArray(summaryBlock.sums?.ids) && summaryBlock.sums.ids.length >= 2
+      ? summaryBlock.sums.ids
+      : (fallbackProfile?.spells?.ids || [14, 4])
+  );
   const priRaw = Array.isArray(summaryBlock.runes?.set?.pri) && summaryBlock.runes.set.pri.length
     ? summaryBlock.runes.set.pri.map(Number)
     : (fallbackProfile?.runes?.pri || []);
