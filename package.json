@@ -16,8 +16,8 @@
     "start": "node server.mjs",
     "desktop": "electron .",
     "check": "node scripts/check-syntax.mjs",
-    "build:dir": "electron-builder --win --x64 --dir",
-    "build:win": "electron-builder --win --x64"
+    "build:dir": "electron-builder --win --x64 --dir --publish never",
+    "build:win": "electron-builder --win --x64 --publish never"
   },
   "dependencies": {
     "@google/genai": "^3.6.1"
