@@ -1,0 +1,374 @@
+{
+  "macros": [
+    {
+      "id": "yasuo_eq_basic",
+      "name": "🌪️ Yasuo EQ Básico (Hasagi Sync)",
+      "description": "Sincroniza automáticamente la E con la Q circular perfecta.",
+      "category": "Yasuo",
+      "enabled": false,
+      "trigger_key": "t",
+      "mode": "once",
+      "jitter_ms": 4,
+      "actions": [
+        {
+          "type": "key_press",
+          "key": "e",
+          "duration": 20
+        },
+        {
+          "type": "delay",
+          "ms": 35
+        },
+        {
+          "type": "key_press",
+          "key": "q",
+          "duration": 20
+        }
+      ]
+    },
+    {
+      "id": "yasuo_beyblade",
+      "name": "⚡ Yasuo Beyblade (EQ + Flash)",
+      "description": "E + Q en deslizamiento y Flash al instante para girar en el destino del destello.",
+      "category": "Yasuo",
+      "enabled": false,
+      "trigger_key": "c",
+      "mode": "once",
+      "jitter_ms": 3,
+      "actions": [
+        {
+          "type": "key_press",
+          "key": "e",
+          "duration": 15
+        },
+        {
+          "type": "delay",
+          "ms": 25
+        },
+        {
+          "type": "key_press",
+          "key": "q",
+          "duration": 15
+        },
+        {
+          "type": "delay",
+          "ms": 40
+        },
+        {
+          "type": "key_press",
+          "key": "f",
+          "duration": 20
+        }
+      ]
+    },
+    {
+      "id": "yasuo_airblade",
+      "name": "🗡️ Yasuo Airblade (Knockup EQ + R)",
+      "description": "Tras levantar al objetivo, desliza con E+Q a un minion/enemigo y transfiere el daño a la R.",
+      "category": "Yasuo",
+      "enabled": true,
+      "trigger_key": "1",
+      "mode": "once",
+      "jitter_ms": 4,
+      "actions": [
+        {
+          "type": "key_press",
+          "key": "e",
+          "duration": 10
+        },
+        {
+          "type": "delay",
+          "ms": 80
+        },
+        {
+          "type": "key_press",
+          "key": "q",
+          "duration": 10
+        },
+        {
+          "type": "delay",
+          "ms": 10
+        },
+        {
+          "type": "key_press",
+          "key": "r",
+          "duration": 10
+        }
+      ]
+    },
+    {
+      "id": "yasuo_keyblade",
+      "name": "🌀 Yasuo Keyblade (God Combo)",
+      "description": "El combo legendario: Beyblade (EQ+Flash) -> Auto-Ataque -> Airblade (EQ+R).",
+      "category": "Yasuo",
+      "enabled": false,
+      "trigger_key": "v",
+      "mode": "once",
+      "jitter_ms": 3,
+      "actions": [
+        {
+          "type": "key_press",
+          "key": "e",
+          "duration": 15
+        },
+        {
+          "type": "delay",
+          "ms": 25
+        },
+        {
+          "type": "key_press",
+          "key": "q",
+          "duration": 15
+        },
+        {
+          "type": "delay",
+          "ms": 35
+        },
+        {
+          "type": "key_press",
+          "key": "f",
+          "duration": 15
+        },
+        {
+          "type": "delay",
+          "ms": 130
+        },
+        {
+          "type": "mouse_click",
+          "button": "right",
+          "duration": 20
+        },
+        {
+          "type": "delay",
+          "ms": 220
+        },
+        {
+          "type": "key_press",
+          "key": "e",
+          "duration": 15
+        },
+        {
+          "type": "delay",
+          "ms": 25
+        },
+        {
+          "type": "key_press",
+          "key": "q",
+          "duration": 15
+        },
+        {
+          "type": "delay",
+          "ms": 30
+        },
+        {
+          "type": "key_press",
+          "key": "r",
+          "duration": 20
+        }
+      ]
+    },
+    {
+      "id": "fast_ward_jump",
+      "name": "👁️ Fast Ward Jump (Ward + Jump)",
+      "description": "Coloca el centinela (tecla 4) y salta instantáneamente (tecla W/E).",
+      "category": "Utilidad",
+      "enabled": false,
+      "trigger_key": "g",
+      "mode": "once",
+      "jitter_ms": 5,
+      "actions": [
+        {
+          "type": "key_press",
+          "key": "4",
+          "duration": 15
+        },
+        {
+          "type": "delay",
+          "ms": 25
+        },
+        {
+          "type": "key_press",
+          "key": "w",
+          "duration": 20
+        }
+      ]
+    },
+    {
+      "id": "orbwalk_kiting",
+      "name": "🎯 Orbwalk / Kiting (A-Click + Move)",
+      "description": "Ataque rápido con movimiento: Ataque hacia objetivo y orden inmediata de reposicionamiento.",
+      "category": "Técnica",
+      "enabled": false,
+      "trigger_key": "z",
+      "mode": "once",
+      "jitter_ms": 5,
+      "actions": [
+        {
+          "type": "key_press",
+          "key": "a",
+          "duration": 15
+        },
+        {
+          "type": "delay",
+          "ms": 20
+        },
+        {
+          "type": "mouse_click",
+          "button": "left",
+          "duration": 15
+        },
+        {
+          "type": "delay",
+          "ms": 150
+        },
+        {
+          "type": "mouse_click",
+          "button": "right",
+          "duration": 20
+        }
+      ]
+    },
+    {
+      "id": "mastery_7_spam",
+      "name": "🌟 Spam Maestría 7 & Risa",
+      "description": "Muestra la maestría 7 y activa la risa instantáneamente tras una jugada.",
+      "category": "Estilo",
+      "enabled": false,
+      "trigger_key": "c",
+      "mode": "once",
+      "jitter_ms": 4,
+      "actions": [
+        {
+          "type": "key_down",
+          "key": "ctrl"
+        },
+        {
+          "type": "key_press",
+          "key": "6",
+          "duration": 10
+        },
+        {
+          "type": "key_up",
+          "key": "ctrl"
+        },
+        {
+          "type": "key_down",
+          "key": "ctrl"
+        },
+        {
+          "type": "key_press",
+          "key": "4",
+          "duration": 20
+        },
+        {
+          "type": "key_up",
+          "key": "ctrl"
+        }
+      ]
+    },
+    {
+      "id": "macro_e7yybebg5",
+      "name": "Lee sin ward jump",
+      "description": "Secuencia personalizada",
+      "category": "Personalizada",
+      "enabled": false,
+      "trigger_key": "1",
+      "mode": "once",
+      "jitter_ms": 4,
+      "actions": [
+        {
+          "type": "mouse_click",
+          "button": "middle",
+          "duration": 20
+        },
+        {
+          "type": "key_press",
+          "key": "2",
+          "duration": 20
+        }
+      ]
+    },
+    {
+      "id": "macro_qeb4bslai",
+      "name": "Lee sin pinky",
+      "description": "Secuencia personalizada",
+      "category": "Personalizada",
+      "enabled": false,
+      "trigger_key": "f",
+      "mode": "once",
+      "jitter_ms": 4,
+      "actions": [
+        {
+          "type": "key_press",
+          "key": "2",
+          "duration": 20
+        },
+        {
+          "type": "key_press",
+          "key": "w",
+          "duration": 20
+        }
+      ]
+    },
+    {
+      "id": "macro_o0zvrb8pq",
+      "name": "Kata combo all in",
+      "description": "Secuencia personalizada",
+      "category": "Personalizada",
+      "enabled": false,
+      "trigger_key": "f",
+      "mode": "once",
+      "jitter_ms": 4,
+      "actions": [
+        {
+          "type": "key_press",
+          "key": "e",
+          "duration": 20
+        },
+        {
+          "type": "key_press",
+          "key": "w",
+          "duration": 40
+        },
+        {
+          "type": "key_press",
+          "key": "q",
+          "duration": 40
+        },
+        {
+          "type": "key_press",
+          "key": "r",
+          "duration": 40
+        }
+      ]
+    },
+    {
+      "id": "macro_2uxpa9u0l",
+      "name": "Jayce 2 R",
+      "description": "Secuencia personalizada",
+      "category": "Personalizada",
+      "enabled": false,
+      "trigger_key": "1",
+      "mode": "once",
+      "jitter_ms": 4,
+      "actions": [
+        {
+          "type": "key_press",
+          "key": "2",
+          "duration": 20
+        },
+        {
+          "type": "key_press",
+          "key": "R",
+          "duration": 20
+        }
+      ]
+    }
+  ],
+  "settings": {
+    "panic_key": "f10",
+    "default_jitter_ms": 4,
+    "sound_enabled": true,
+    "active_skin": "classic"
+  }
+}

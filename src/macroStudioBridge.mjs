@@ -38,9 +38,10 @@ function pushLog(line) {
 export function resolveMacroStudioDir() {
   const candidates = [
     process.env.MAVA_MACRO_STUDIO_DIR,
+    path.resolve(ROOT_DIR, '..', 'Proyectos IA', 'lol macors'),
+    path.resolve(ROOT_DIR, '..', 'lol macors'),
     path.join(UNPACKED_ROOT, 'macros-studio'),
-    path.join(ROOT_DIR, 'macros-studio'),
-    path.resolve(ROOT_DIR, '..', 'lol macors')
+    path.join(ROOT_DIR, 'macros-studio')
   ].filter(Boolean);
 
   for (const dir of candidates) {
@@ -52,6 +53,18 @@ export function resolveMacroStudioDir() {
     }
   }
   return null;
+}
+
+function resolveWritableMacroDataEnv(macroDir) {
+  try {
+    const probeFile = path.join(macroDir, `.write-test-${process.pid}.tmp`);
+    fs.writeFileSync(probeFile, '');
+    fs.unlinkSync(probeFile);
+    return {};
+  } catch {
+    const base = process.env.APPDATA || process.env.LOCALAPPDATA || path.join(os.homedir(), '.mava-coach');
+    return { MAVA_MACRO_DATA_DIR: path.join(base, 'MAVA LoL Coach', 'macro-studio') };
+  }
 }
 
 async function probeMacroServer(port, timeoutMs = 800) {
@@ -97,12 +110,15 @@ function findFreePort(startPort = DEFAULT_PORT) {
   });
 }
 
-function probePythonCandidate(command, prefixArgs = []) {
+function probePythonCandidate(command, prefixArgs = [], checkDeps = false) {
   return new Promise(resolve => {
+    const pyCode = checkDeps
+      ? 'import sys, aiohttp, pynput; print(sys.executable)'
+      : 'import sys; print(sys.executable)';
     execFile(
       command,
-      [...prefixArgs, '-c', 'import sys; print(sys.executable)'],
-      { timeout: 3000, windowsHide: true },
+      [...prefixArgs, '-c', pyCode],
+      { timeout: 3500, windowsHide: true },
       (err, stdout) => {
         if (err) return resolve(null);
         const exe = String(stdout || '').trim().split(/\r?\n/)[0]?.trim();
@@ -147,11 +163,13 @@ async function resolvePythonExecutable() {
     ['python3', []],
     ...collectWindowsPythonPaths().map(exe => [exe, []])
   ];
-  for (const [cmd, args] of candidates) {
-    const exe = await probePythonCandidate(cmd, args);
-    if (exe) {
-      bridgeState.pythonExe = exe;
-      return exe;
+  for (const checkDeps of [true, false]) {
+    for (const [cmd, args] of candidates) {
+      const exe = await probePythonCandidate(cmd, args, checkDeps);
+      if (exe) {
+        bridgeState.pythonExe = exe;
+        return exe;
+      }
     }
   }
   return null;
@@ -215,6 +233,12 @@ export async function getMacroStudioStatus() {
     clearManagedChild();
   }
 
+  const defaultErr = !macroDir
+    ? 'No se encontro la carpeta de TEMPEST Macro Studio.'
+    : !fs.existsSync(RUNNER_PATH)
+      ? 'Falta macros-studio/headless_runner.py.'
+      : null;
+
   return {
     installed: Boolean(macroDir && fs.existsSync(RUNNER_PATH)),
     macroDir,
@@ -225,7 +249,7 @@ export async function getMacroStudioStatus() {
     port: active ? active.port : bridgeState.port,
     url: running ? `http://127.0.0.1:${active.port}/` : null,
     engine: active?.engine || null,
-    error: running ? null : bridgeState.lastError,
+    error: running ? null : (bridgeState.lastError || defaultErr),
     missingDeps: [...bridgeState.missingDeps],
     logs: [...bridgeState.recentLogs]
   };
@@ -274,6 +298,7 @@ export async function startMacroStudio({ startPaused = false } = {}) {
 
     const child = spawn(pythonExe, runnerArgs, {
       cwd: macroDir,
+      env: { ...process.env, ...resolveWritableMacroDataEnv(macroDir) },
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe']
     });

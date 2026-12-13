@@ -169,6 +169,58 @@ function esc(str) {
     .replace(/"/g, '&quot;');
 }
 
+const UI_ICON_PATHS = {
+  play: '<polygon points="6 4 20 12 6 20 6 4"/>',
+  pause: '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>',
+  prev: '<polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/>',
+  next: '<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/>',
+  shuffle: '<path d="M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22"/><path d="m18 2 4 4-4 4"/><path d="M2 6h1.9c1.5 0 2.9.9 3.6 2.2"/><path d="M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8"/><path d="m18 14 4 4-4 4"/>',
+  repeat: '<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
+  volume: '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>',
+  volumeMute: '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/>',
+  tv: '<rect width="20" height="15" x="2" y="7" rx="2"/><polyline points="17 2 12 7 7 2"/>',
+  pip: '<rect width="20" height="14" x="2" y="5" rx="2"/><rect width="8" height="6" x="12" y="11" rx="1"/>',
+  headphones: '<path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3Z"/><path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3Z"/>',
+  infinity: '<path d="M12 12c-2-2.67-4-4-6-4a4 4 0 1 0 0 8c2 0 4-1.33 6-4Zm0 0c2 2.67 4 4 6 4a4 4 0 0 0 0-8c-2 0-4 1.33-6 4Z"/>',
+  keyboard: '<rect width="20" height="16" x="2" y="4" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"/>',
+  window: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/>',
+  folder: '<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/>',
+  music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  trophy: '<path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/>',
+  diamond: '<path d="M6 3h12l4 6-10 13L2 9Z"/><path d="M11 3 8 9l4 13 4-13-3-6"/><path d="M2 9h20"/>',
+  swords: '<path d="M14.5 17.5 3 6V3h3l11.5 11.5"/><path d="m13 19 6-6"/><path d="m16 16 4 4"/><path d="m19 21 2-2"/><path d="M14.5 6.5 18 3h3v3l-3.5 3.5"/><path d="m5 14 4 4"/><path d="m7 17-3 3"/>',
+  ban: '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
+  bolt: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+  eye: '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  star: '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>',
+  check: '<polyline points="20 6 9 17 4 12"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/>',
+  clipboard: '<rect width="8" height="4" x="8" y="2" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>',
+  brain: '<rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/>',
+  refresh: '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
+  flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
+  coin: '<circle cx="12" cy="12" r="8"/><path d="M12 8v8"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+  pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
+  hand: '<polyline points="5 9 2 12 5 15"/><polyline points="9 5 12 2 15 5"/><polyline points="15 19 12 22 9 19"/><polyline points="19 9 22 12 19 15"/><line x1="2" x2="22" y1="12" y2="12"/><line x1="12" x2="12" y1="2" y2="22"/>',
+  sidebar: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/>',
+  expand: '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/>',
+  hexagon: '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><circle cx="12" cy="12" r="3"/>',
+  chart: '<path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/>',
+  swap: '<path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/>',
+  flask: '<path d="M9 3h6"/><path d="M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/>',
+  film: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18"/><path d="M17 3v18"/><path d="M3 7.5h4"/><path d="M3 12h18"/><path d="M3 16.5h4"/><path d="M17 7.5h4"/><path d="M17 16.5h4"/>'
+};
+
+function uiIcon(name, size = 14) {
+  const path = UI_ICON_PATHS[name] || UI_ICON_PATHS.bolt;
+  return `<svg class="ui-svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+}
+
 // Lightweight Markdown -> HTML renderer (supports tables, headings, lists, code, bold, blockquotes)
 function renderMarkdown(md) {
   const lines = String(md || '').split('\n');
@@ -2678,7 +2730,7 @@ function renderMatchupExpandedDrawer(v) {
       ` : ''}
 
       <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-        ${v.riotId && String(v.riotId).includes('#') ? `<button type="button" class="btn btn-xs" data-mu-open-prof="${esc(v.riotId)}" data-mu-reg="${esc(v.opggRegion || 'kr')}">🔎 Ver perfil de ${esc(v.riotId)} en la App</button>` : ''}
+        ${v.riotId && String(v.riotId).includes('#') ? `<button type="button" class="btn btn-xs" data-mu-open-prof="${esc(v.riotId)}" data-mu-reg="${esc(v.opggRegion || 'kr')}">${uiIcon('search', 12)} Ver perfil de ${esc(v.riotId)} en la App</button>` : ''}
         <a href="${esc(v.watchUrl)}" target="_blank" rel="noopener" class="btn btn-xs">Abrir original en ${v.provider === 'twitch' ? 'Twitch' : 'YouTube'} ↗</a>
       </div>
     </div>
@@ -2749,20 +2801,20 @@ function renderMatchupsTab() {
           <span style="font-size:0.68rem; font-weight:800; color:#f1f5f9;">${esc(champInfo.name)} ▾</span>
         </div>
 
-        <button type="button" class="mu-swap-btn" id="muSwapBtn" title="Intercambiar campeón y rival">⚔</button>
+        <button type="button" class="mu-swap-btn" id="muSwapBtn" title="Intercambiar campeón y rival">${uiIcon('swap', 14)}</button>
 
         <div class="mu-pick-slot ${mu.pickerSide === 'vs' ? 'active' : ''}" id="muPickVsBtn" title="Seleccionar rival o ver todos">
           ${vsInfo ? `<img src="${esc(vsInfo.icon)}" alt="${esc(vsInfo.name)}" />` : `<div class="mu-pick-qmark">?</div>`}
           <span style="font-size:0.68rem; font-weight:800; color:${vsInfo ? '#fca5a5' : '#94a3b8'};">${esc(vsInfo ? vsInfo.name : 'Todos')} ▾</span>
         </div>
 
-        ${mu.vsChampion ? `<button type="button" class="btn btn-xs" id="muClearVsBtn" title="Ver todos los matchups">✕</button>` : ''}
+        ${mu.vsChampion ? `<button type="button" class="btn btn-xs btn-icon" id="muClearVsBtn" title="Ver todos los matchups">${uiIcon('x', 13)}</button>` : ''}
 
         ${mu.pickerSide ? `
           <div class="mu-champ-popover" id="muChampPopover">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
               <strong style="font-size:0.78rem; color:#fff;">${mu.pickerSide === 'champ' ? 'Elegir campeón principal' : 'Elegir rival (o Todos)'}</strong>
-              <button type="button" class="btn btn-xs" id="muClosePopoverBtn">✕</button>
+              <button type="button" class="btn btn-xs btn-icon" id="muClosePopoverBtn">${uiIcon('x', 13)}</button>
             </div>
             <input id="muPopSearchInput" type="text" class="input-dark" placeholder="Buscar campeón..." value="${esc(mu.pickerQuery)}" style="width:100%; font-size:0.78rem;" />
             <div class="mu-pop-grid">
@@ -2788,7 +2840,7 @@ function renderMatchupsTab() {
       <div class="mu-player-card">
         <div class="mu-player-top">
           <div style="display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap;">
-            <span class="mu-plat-ico ${activeVod.provider === 'twitch' ? 'is-twitch' : 'is-youtube'}">${activeVod.provider === 'twitch' ? '📺' : '▶'}</span>
+            <span class="mu-plat-ico ${activeVod.provider === 'twitch' ? 'is-twitch' : 'is-youtube'}">${activeVod.provider === 'twitch' ? uiIcon('tv', 12) : uiIcon('play', 12)}</span>
             <strong class="${activeVod.creator ? creatorTextCls(activeVod.creator) : ''}" style="font-size:0.9rem; cursor:${activeVod.creatorSlug ? 'pointer' : 'default'};" ${activeVod.creatorSlug ? `data-mu-open-hub="${esc(activeVod.creatorSlug)}"` : ''}>${esc(activeVod.playerName)}</strong>
             ${activeVod.tierImage ? `<img src="${esc(activeVod.tierImage)}" style="width:28px; height:28px; object-fit:contain; filter:drop-shadow(0 0 8px ${getTierColor(activeVod.tier, activeVod.tierColor)}55);" title="${esc(activeVod.tierEs)}" />` : ''}
             <span class="mono" style="font-size:0.76rem; color:${getTierColor(activeVod.tier, activeVod.tierColor)}; font-weight:900;">${esc(activeVod.tierEs)}${activeVod.lp ? ` · ${activeVod.lp} LP` : ''}</span>
@@ -2815,7 +2867,7 @@ function renderMatchupsTab() {
           <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
             <span class="mono" style="font-size:0.72rem; color:var(--text-muted);">${esc(activeVod.relTime)}</span>
             ${activeVod.playerChamp?.icon ? `<img src="${esc(activeVod.playerChamp.icon)}" style="width:22px; height:22px; border-radius:5px;" alt="" />` : ''}
-            <span style="color:#64748b; font-size:0.75rem;">⚔</span>
+            <span style="color:#64748b; display:inline-flex;">${uiIcon('swords', 13)}</span>
             ${activeVod.enemyChamp?.icon ? `<img src="${esc(activeVod.enemyChamp.icon)}" style="width:22px; height:22px; border-radius:5px;" alt="" />` : ''}
             <span class="mono" style="font-size:0.76rem; font-weight:800; color:${activeVod.isWin === true ? '#34d399' : activeVod.isWin === false ? '#f97316' : '#e2e8f0'};">${esc(activeVod.kda)}</span>
           </div>
@@ -2833,12 +2885,12 @@ function renderMatchupsTab() {
     <div class="mu-filter-bar">
       <div class="mu-role-group">
         ${['ALL', 'TOP', 'JGL', 'MID', 'ADC', 'SUP'].map(r => `
-          <button type="button" class="mu-role-btn ${mu.role === r ? 'active' : ''}" data-mu-role="${r}">${r === 'ALL' ? '✱' : r}</button>
+          <button type="button" class="mu-role-btn ${mu.role === r ? 'active' : ''}" data-mu-role="${r}">${r === 'ALL' ? 'TODO' : r}</button>
         `).join('')}
       </div>
 
-      <div class="mono" style="font-size:0.68rem; font-weight:800; color:#94a3b8; letter-spacing:0.04em;">
-        ${mu.loading ? '⏳ BUSCANDO VODS EN TWITCH + YOUTUBE...' : '¡HAZ CLIC EN UNA PARTIDA PARA VERLA! ↴'}
+      <div class="mono" style="font-size:0.68rem; font-weight:700; color:#94a3b8; letter-spacing:0.04em;">
+        ${mu.loading ? 'BUSCANDO VODS EN TWITCH Y YOUTUBE...' : 'SELECCIONA UNA PARTIDA PARA VER EL VOD'}
       </div>
 
       <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
@@ -2857,15 +2909,15 @@ function renderMatchupsTab() {
 
         <div class="seg">
           <button type="button" class="seg-btn ${mu.source === 'ALL' ? 'active' : ''}" data-mu-source="ALL">Todos (${totalCount})</button>
-          <button type="button" class="seg-btn ${mu.source === 'twitch' ? 'active' : ''}" data-mu-source="twitch" style="${mu.source === 'twitch' ? 'color:#e9d5ff;' : ''}">📺 Twitch (${twCount})</button>
-          <button type="button" class="seg-btn ${mu.source === 'youtube' ? 'active' : ''}" data-mu-source="youtube" style="${mu.source === 'youtube' ? 'color:#fca5a5;' : ''}">▶ YT (${ytCount})</button>
+          <button type="button" class="seg-btn ${mu.source === 'twitch' ? 'active' : ''}" data-mu-source="twitch" style="${mu.source === 'twitch' ? 'color:#e9d5ff;' : ''}">${uiIcon('tv', 12)} Twitch (${twCount})</button>
+          <button type="button" class="seg-btn ${mu.source === 'youtube' ? 'active' : ''}" data-mu-source="youtube" style="${mu.source === 'youtube' ? 'color:#fca5a5;' : ''}">${uiIcon('play', 11)} YT (${ytCount})</button>
         </div>
 
-        <button type="button" class="btn btn-xs" id="muRefreshBtn" title="Actualizar VODs">↻</button>
+        <button type="button" class="btn btn-xs btn-icon" id="muRefreshBtn" title="Actualizar VODs">${uiIcon('refresh', 13)}</button>
       </div>
     </div>
 
-    ${mu.error ? `<div class="panel-card" style="color:#fca5a5; border-color:rgba(239,68,68,0.45);">⚠ ${esc(mu.error)}</div>` : ''}
+    ${mu.error ? `<div class="panel-card" style="color:#fca5a5; border-color:rgba(239,68,68,0.45); display:flex; align-items:center; gap:8px;">${uiIcon('alert', 15)} <span>${esc(mu.error)}</span></div>` : ''}
 
     <div class="mu-list">
       ${mu.loading && !vods.length ? `
@@ -2909,12 +2961,12 @@ function renderMatchupsTab() {
 
               <div class="mu-col-champs">
                 ${v.playerChamp?.icon ? `<img class="mu-cicon" src="${esc(v.playerChamp.icon)}" title="${esc(v.playerChamp.name)}" />` : ''}
-                <span style="color:#64748b; font-size:0.74rem;">⚔</span>
+                <span style="color:#64748b; display:inline-flex;">${uiIcon('swords', 12)}</span>
                 ${v.enemyChamp?.icon ? `<img class="mu-cicon" src="${esc(v.enemyChamp.icon)}" title="${esc(v.enemyChamp.name)}" />` : `<span class="mono" style="font-size:0.66rem;color:#64748b;">${esc(v.role)}</span>`}
               </div>
 
               <div class="mu-col-player">
-                <span class="mu-plat-ico ${v.provider === 'twitch' ? 'is-twitch' : 'is-youtube'}" title="${v.provider === 'twitch' ? 'Twitch VOD' : 'YouTube VOD'}">${v.provider === 'twitch' ? '📺' : '▶'}</span>
+                <span class="mu-plat-ico ${v.provider === 'twitch' ? 'is-twitch' : 'is-youtube'}" title="${v.provider === 'twitch' ? 'Twitch VOD' : 'YouTube VOD'}">${v.provider === 'twitch' ? uiIcon('tv', 12) : uiIcon('play', 11)}</span>
                 <div style="min-width:0; display:flex; align-items:center; gap:6px;">
                   <span class="${v.creator ? creatorTextCls(v.creator) : ''}" style="font-size:0.82rem; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" ${v.creatorSlug ? `data-mu-open-hub="${esc(v.creatorSlug)}"` : ''}>${esc(v.playerName)}</span>
                   ${v.tierImage ? `<img src="${esc(v.tierImage)}" style="width:26px; height:26px; object-fit:contain; flex-shrink:0;" title="${esc(v.tierEs)}${v.lp ? ` (${v.lp} LP)` : ''}" />` : ''}
@@ -3204,7 +3256,7 @@ async function sendCoachQuery(override = null) {
 
 // ==================== TAB 4B: CLASIFICACIÓN (SOLOQ · GLOBAL · OTPS) ====================
 const LDR_REGIONS = [
-  { id: 'global', label: '🌍 GLOBAL (Major Regions)' },
+  { id: 'global', label: 'GLOBAL (Major Regions)' },
   { id: 'euw', label: 'EUW' },
   { id: 'kr', label: 'KR' },
   { id: 'na', label: 'NA' },
@@ -3294,7 +3346,7 @@ function renderLadderPodiumAndTableHtml() {
   const isOtp = ld.tab === 'otps';
 
   if (ld.error) {
-    return `<div class="panel-card" style="color:#fca5a5; border-color:rgba(239,68,68,0.45);">⚠ ${esc(ld.error)}</div>`;
+    return `<div class="panel-card" style="color:#fca5a5; border-color:rgba(239,68,68,0.45); display:flex; align-items:center; gap:8px;">${uiIcon('alert', 15)} <span>${esc(ld.error)}</span></div>`;
   }
   if (ld.loading && !d?.players?.length) {
     return `
@@ -3599,8 +3651,9 @@ function renderLadderTab() {
     <div class="ldr-hero-card">
       <div class="ldr-hero-top">
         <div style="max-width:740px;">
-          <h2 style="font-size:1.35rem; font-weight:900; color:#fff; margin-bottom:5px;">
-            ${isOtp ? '💎 Ránking de OTPs' : '🏆 Ránking SoloQ'}
+          <h2 style="font-size:1.35rem; font-weight:800; color:#fff; margin-bottom:5px; display:flex; align-items:center; gap:9px;">
+            <span style="color:${isOtp ? '#38bdf8' : '#fbbf24'}; display:inline-flex;">${uiIcon(isOtp ? 'diamond' : 'trophy', 21)}</span>
+            <span>${isOtp ? 'Ránking de OTPs' : 'Ránking SoloQ'}</span>
           </h2>
           ${isOtp ? `
             <ul style="padding-left:18px; font-size:0.78rem; color:#94a3b8; line-height:1.45;">
@@ -3626,7 +3679,7 @@ function renderLadderTab() {
       <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
         ${['ALL', 'TOP', 'JGL', 'MID', 'ADC', 'SUP'].map(r => `
           <button type="button" class="ldr-role-btn ${ld.role === r ? 'active' : ''}" data-ldr-role="${r}">
-            <span>${r === 'ALL' ? '✱' : r}</span>
+            <span>${r === 'ALL' ? 'TODO' : r}</span>
             ${!isOtp && r !== 'ALL' && roleShares[r] != null ? `<span class="mono" style="font-size:0.58rem; opacity:0.72;">${roleShares[r]}%</span>` : ''}
           </button>
         `).join('')}
@@ -3637,18 +3690,18 @@ function renderLadderTab() {
           <div class="ldr-champ-picker-anchor" style="display:flex; gap:6px; align-items:center; width:100%;">
             <button type="button" id="ldrChampPickBtn" class="btn" style="flex:1; justify-content:space-between; padding:6px 10px;">
               <span style="display:flex; align-items:center; gap:7px;">
-                ${selectedChampEntry ? `<img src="${esc(selectedChampEntry.icon)}" style="width:20px; height:20px; border-radius:4px;" alt="" />` : '<span>🔍</span>'}
+                ${selectedChampEntry ? `<img src="${esc(selectedChampEntry.icon)}" style="width:20px; height:20px; border-radius:4px;" alt="" />` : `<span style="color:var(--text-muted); display:inline-flex;">${uiIcon('search', 14)}</span>`}
                 <span>${esc(selectedChampEntry ? selectedChampEntry.name : 'Todos los campeones (OTPs)')}</span>
               </span>
               <span style="color:#64748b;">▾</span>
             </button>
-            ${ld.champion ? `<button type="button" id="ldrChampClearBtn" class="btn btn-xs">✕</button>` : ''}
+            ${ld.champion ? `<button type="button" id="ldrChampClearBtn" class="btn btn-xs btn-icon">${uiIcon('x', 12)}</button>` : ''}
             ${ld.pickerOpen ? `
               <div class="mu-champ-popover" style="left:0; right:auto;">
                 <input id="ldrPopSearchInput" type="text" class="input-dark" placeholder="Busca un campeón..." value="${esc(ld.pickerQuery)}" style="width:100%; font-size:0.78rem;" />
                 <div class="mu-pop-grid" id="ldrPopGrid">
                   <div class="mu-pop-item" data-ldr-pick-champ="">
-                    <div style="width:34px; height:34px; border-radius:6px; background:#111827; display:flex; align-items:center; justify-content:center; font-weight:900; color:#94a3b8; border:1px solid rgba(255,255,255,0.14);">✱</div>
+                    <div style="width:34px; height:34px; border-radius:6px; background:#111827; display:flex; align-items:center; justify-content:center; font-weight:800; font-size:0.65rem; color:#94a3b8; border:1px solid rgba(255,255,255,0.14);">ALL</div>
                     <span>Todos</span>
                   </div>
                   ${allChamps.filter(c => !ld.pickerQuery || c.name.toLowerCase().includes(ld.pickerQuery.toLowerCase()) || c.ddKey.toLowerCase().includes(ld.pickerQuery.toLowerCase())).slice(0, 72).map(ch => `
@@ -3678,11 +3731,11 @@ function renderLadderTab() {
         ` : `
           <div class="seg">
             <button type="button" class="seg-btn ${!ld.proOnly ? 'active' : ''}" data-ldr-pro="0">Todos</button>
-            <button type="button" class="seg-btn ${ld.proOnly ? 'active' : ''}" data-ldr-pro="1">🏆 Pro / Stream</button>
+            <button type="button" class="seg-btn ${ld.proOnly ? 'active' : ''}" data-ldr-pro="1">${uiIcon('trophy', 12)} Pro / Stream</button>
           </div>
         `}
 
-        <button type="button" class="btn btn-xs" id="ldrRefreshBtn" title="Actualizar clasificación en vivo">↻</button>
+        <button type="button" class="btn btn-xs btn-icon" id="ldrRefreshBtn" title="Actualizar clasificación en vivo">${uiIcon('refresh', 13)}</button>
       </div>
     </div>
 
@@ -3756,7 +3809,7 @@ function renderLadderTab() {
     if (!grid) return;
     const q = ld.pickerQuery.toLowerCase().trim();
     const list = allChamps.filter(c => !q || c.name.toLowerCase().includes(q) || c.ddKey.toLowerCase().includes(q));
-    grid.innerHTML = `<div class="mu-pop-item" data-ldr-pick-champ=""><div style="width:34px; height:34px; border-radius:6px; background:#111827; display:flex; align-items:center; justify-content:center; font-weight:900; color:#94a3b8; border:1px solid rgba(255,255,255,0.14);">✱</div><span>Todos</span></div>${list.slice(0, 72).map(ch => `<div class="mu-pop-item" data-ldr-pick-champ="${esc(ch.ddKey)}"><img src="${esc(ch.icon)}" alt="${esc(ch.name)}" loading="lazy" /><span>${esc(ch.name)}</span></div>`).join('')}`;
+    grid.innerHTML = `<div class="mu-pop-item" data-ldr-pick-champ=""><div style="width:34px; height:34px; border-radius:6px; background:#111827; display:flex; align-items:center; justify-content:center; font-weight:800; font-size:0.65rem; color:#94a3b8; border:1px solid rgba(255,255,255,0.14);">ALL</div><span>Todos</span></div>${list.slice(0, 72).map(ch => `<div class="mu-pop-item" data-ldr-pick-champ="${esc(ch.ddKey)}"><img src="${esc(ch.icon)}" alt="${esc(ch.name)}" loading="lazy" /><span>${esc(ch.name)}</span></div>`).join('')}`;
     grid.querySelectorAll('[data-ldr-pick-champ]').forEach(it => {
       it.addEventListener('click', () => {
         ld.champion = it.dataset.ldrPickChamp || '';
@@ -3787,10 +3840,10 @@ function fmtRecDur(sec = 0) {
 
 // ==================== TAB 4D: IN-APP YOUTUBE / YOUTUBE MUSIC PLAYER (ZERO EXTERNAL BROWSER) ====================
 const BUILTIN_MUSIC_LISTS = [
-  { id: 'lol_ranked', name: 'Best Music For Playing LoL Ranked', listId: 'PL3aaaXyZouRle9_spIY_EUU7RCrUjDpa6', icon: '🏆', builtin: true },
-  { id: 'preset_phonk', name: 'Phonk & Tryhard SoloQ Mix', query: 'Best Gaming Phonk Drift Workout Mix', icon: '⚡', builtin: true },
-  { id: 'preset_lol_ost', name: 'League of Legends Worlds & Anthems', query: 'League of Legends Worlds Anthems Playlist', icon: '⚔', builtin: true },
-  { id: 'preset_lofi', name: 'Lofi Hip Hop Beats Chill', query: 'lofi hip hop radio beats chill study', icon: '🎧', builtin: true }
+  { id: 'lol_ranked', name: 'Best Music For Playing LoL Ranked', listId: 'PL3aaaXyZouRle9_spIY_EUU7RCrUjDpa6', icon: 'trophy', builtin: true },
+  { id: 'preset_phonk', name: 'Phonk & Tryhard SoloQ Mix', query: 'Best Gaming Phonk Drift Workout Mix', icon: 'bolt', builtin: true },
+  { id: 'preset_lol_ost', name: 'League of Legends Worlds & Anthems', query: 'League of Legends Worlds Anthems Playlist', icon: 'swords', builtin: true },
+  { id: 'preset_lofi', name: 'Lofi Hip Hop Beats Chill', query: 'lofi hip hop radio beats chill study', icon: 'headphones', builtin: true }
 ];
 
 function loadSavedMusicPlaylists() {
@@ -4267,9 +4320,9 @@ function updateMusicLiveDom() {
           </div>
         </div>
         <div class="ytm-dock-controls">
-          <button type="button" class="btn btn-xs" id="ytmDockPrevBtn" title="Anterior (Ctrl+Alt+←)">⏮</button>
-          <button type="button" class="btn btn-xs" id="ytmDockPlayBtn" title="Play/Pausa (Ctrl+Alt+Espacio)">▶</button>
-          <button type="button" class="btn btn-xs" id="ytmDockNextBtn" title="Siguiente (Ctrl+Alt+→)">⏭</button>
+          <button type="button" class="btn btn-xs btn-icon" id="ytmDockPrevBtn" title="Anterior (Ctrl+Alt+←)">${uiIcon('prev', 13)}</button>
+          <button type="button" class="btn btn-xs btn-icon" id="ytmDockPlayBtn" title="Play/Pausa (Ctrl+Alt+Espacio)">${uiIcon('play', 13)}</button>
+          <button type="button" class="btn btn-xs btn-icon" id="ytmDockNextBtn" title="Siguiente (Ctrl+Alt+→)">${uiIcon('next', 13)}</button>
         </div>
         <div class="ytm-dock-prog">
           <span id="ytmDockCurLbl" class="mono" style="font-size:0.66rem; color:#94a3b8;">0:00</span>
@@ -4279,7 +4332,7 @@ function updateMusicLiveDom() {
           <span id="ytmDockDurLbl" class="mono" style="font-size:0.66rem; color:#94a3b8;">0:00</span>
         </div>
         <div class="ytm-dock-vol">
-          <button type="button" class="btn btn-xs" id="ytmDockMuteBtn">🔊</button>
+          <button type="button" class="btn btn-xs btn-icon" id="ytmDockMuteBtn">${uiIcon('volume', 13)}</button>
           <input id="ytmDockVolRange" type="range" min="0" max="100" value="${m.volume}" />
         </div>
       `;
@@ -4316,7 +4369,7 @@ function updateMusicLiveDom() {
       const ar = document.getElementById('ytmDockArtist');
       if (ar) ar.textContent = tr.artist;
       const pb = document.getElementById('ytmDockPlayBtn');
-      if (pb) pb.textContent = m.playing ? '⏸' : '▶';
+      if (pb) pb.innerHTML = uiIcon(m.playing ? 'pause' : 'play', 13);
       const cl = document.getElementById('ytmDockCurLbl');
       if (cl) cl.textContent = fmtRecDur(m.currentTime);
       const dl = document.getElementById('ytmDockDurLbl');
@@ -4324,7 +4377,7 @@ function updateMusicLiveDom() {
       const bf = document.getElementById('ytmDockBarFill');
       if (bf) bf.style.width = `${pct.toFixed(1)}%`;
       const mb = document.getElementById('ytmDockMuteBtn');
-      if (mb) mb.textContent = m.muted ? '🔇' : '🔊';
+      if (mb) mb.innerHTML = uiIcon(m.muted ? 'volumeMute' : 'volume', 13);
       const vr = document.getElementById('ytmDockVolRange');
       if (vr && document.activeElement !== vr) vr.value = String(m.volume);
     }
@@ -4367,12 +4420,12 @@ function updateMusicLiveDom() {
       hfb.hidden = false;
     }
   }
-  if (hpb) hpb.textContent = m.playing ? '⏸ Pausa' : '▶ Play';
+  if (hpb) hpb.innerHTML = `${uiIcon(m.playing ? 'pause' : 'play', 13)}<span>${m.playing ? 'Pausa' : 'Play'}</span>`;
   if (hcl) hcl.textContent = fmtRecDur(m.currentTime);
   if (hdl) hdl.textContent = fmtRecDur(m.duration);
   if (hbf) hbf.style.width = `${pct.toFixed(1)}%`;
   if (hnt) { hnt.textContent = m.statusNote || ''; hnt.hidden = !m.statusNote; }
-  if (hmb) hmb.textContent = m.muted ? '🔇' : '🔊';
+  if (hmb) hmb.innerHTML = uiIcon(m.muted ? 'volumeMute' : 'volume', 14);
   if (hvr && document.activeElement !== hvr) hvr.value = String(m.volume);
 }
 
@@ -4508,14 +4561,17 @@ function renderMusicTrackRowHtml(it, idx, isQueue) {
     <div class="ytm-track-row ${isPlaying ? 'playing' : ''}" data-ytm-play-id="${esc(it.id)}" data-ytm-src="${isQueue ? 'queue' : 'search'}" data-ytm-idx="${idx}">
       <img src="${esc(it.thumb || fbThumb)}" referrerpolicy="no-referrer" onerror="this.onerror=function(){this.style.opacity='0.2'};if('${esc(fbThumb)}' && this.src!=='${esc(fbThumb)}')this.src='${esc(fbThumb)}';" alt="" loading="lazy" />
       <div style="min-width:0;">
-        <div style="font-size:0.8rem; font-weight:800; color:${isPlaying ? '#34d399' : '#f1f5f9'}; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${isPlaying ? '▶ ' : isPlaylist ? '📂 ' : ''}${esc(it.title)}</div>
+        <div style="font-size:0.8rem; font-weight:700; color:${isPlaying ? '#34d399' : '#f1f5f9'}; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; display:flex; align-items:center; gap:5px;">
+          ${isPlaying ? `<span style="color:#34d399; display:inline-flex; flex-shrink:0;">${uiIcon('play', 12)}</span>` : isPlaylist ? `<span style="color:#c084fc; display:inline-flex; flex-shrink:0;">${uiIcon('folder', 12)}</span>` : ''}
+          <span style="min-width:0; overflow:hidden; text-overflow:ellipsis;">${esc(it.title)}</span>
+        </div>
         <div style="font-size:0.68rem; color:#94a3b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; display:flex; align-items:center; gap:6px;">
           <span class="ytm-src-badge ${badgeCls}">${badgeTxt}</span>
           <span style="min-width:0; overflow:hidden; text-overflow:ellipsis;">${esc(it.artist)}${it.durationText && !isPlaylist ? ` · ${esc(it.durationText)}` : ''}</span>
         </div>
       </div>
       <div style="display:flex; gap:5px;">
-        ${isPlaylist ? `<button type="button" class="btn btn-xs" data-ytm-open-pl="${esc(it.listId)}" title="Abrir playlist en la cola">▶ Abrir</button>` : !isQueue ? `<button type="button" class="btn btn-xs" data-ytm-add-q="${esc(it.id)}" title="Añadir a la cola">+ Cola</button>` : `<button type="button" class="btn btn-xs" data-ytm-rm-q="${idx}" title="Quitar">✕</button>`}
+        ${isPlaylist ? `<button type="button" class="btn btn-xs" data-ytm-open-pl="${esc(it.listId)}" title="Abrir playlist en la cola">${uiIcon('play', 11)} Abrir</button>` : !isQueue ? `<button type="button" class="btn btn-xs" data-ytm-add-q="${esc(it.id)}" title="Añadir a la cola">+ Cola</button>` : `<button type="button" class="btn btn-xs btn-icon" data-ytm-rm-q="${idx}" title="Quitar">${uiIcon('x', 12)}</button>`}
       </div>
     </div>
   `;
@@ -4531,7 +4587,7 @@ function renderMusicListsDom() {
   if (!box) return;
   if (m.searching) {
     const srcLabel = m.sourceFilter === 'yt' ? 'YouTube' : m.sourceFilter === 'ytm' ? 'YouTube Music' : 'YouTube y YT Music';
-    box.innerHTML = `<div class="mono" style="padding:26px; text-align:center; color:#94a3b8;">⏳ Buscando música en ${srcLabel} (sin podcasts)...</div>`;
+    box.innerHTML = `<div class="mono" style="padding:26px; text-align:center; color:#94a3b8;">Buscando música en ${srcLabel} (sin podcasts)...</div>`;
     return;
   }
   const list = m.rightView === 'queue' ? m.queue : m.searchResults;
@@ -4632,14 +4688,14 @@ function renderMusicTab() {
         <div class="ytm-hero-left">
           <div id="ytmPlayerStageSlot" class="ytm-player-stage-slot" ${vMode !== 'video' ? 'hidden' : ''}>
             <div style="text-align:center; padding:14px; font-size:0.74rem; color:#94a3b8; line-height:1.45;">
-              <div style="font-size:1.5rem; margin-bottom:4px;">🎬</div>
-              <strong>Reproductor YouTube</strong>
+              <div style="margin-bottom:6px; color:var(--cyan); display:inline-flex;">${uiIcon('film', 24)}</div>
+              <div><strong>Reproductor YouTube</strong></div>
               <div>Elige una canción o pega un enlace para reproducir aquí</div>
             </div>
           </div>
           <div id="ytmHeroArtWrap" class="ytm-hero-art" ${vMode === 'video' ? 'hidden' : ''}>
             <img id="ytmHeroArt" src="${esc(tr?.thumb || '')}" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover;border-radius:9px;" ${tr?.thumb ? '' : 'hidden'} alt="" />
-            <span id="ytmHeroFallback" ${tr?.thumb ? 'hidden' : ''}>🎵</span>
+            <span id="ytmHeroFallback" ${tr?.thumb ? 'hidden' : ''} style="color:var(--text-dim); display:inline-flex;">${uiIcon('music', 24)}</span>
           </div>
           <div style="min-width:0; flex:1;">
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -4660,13 +4716,13 @@ function renderMusicTab() {
         </div>
 
         <div class="ytm-hero-controls" style="flex-wrap:wrap;">
-          <button type="button" class="btn btn-xs ${m.shuffle ? 'active-chip' : ''}" id="ytmHeroShufBtn" title="Aleatorio">🔀</button>
-          <button type="button" class="btn" id="ytmHeroPrevBtn" title="Anterior (Ctrl+Alt+←)">⏮</button>
-          <button type="button" class="btn btn-primary" id="ytmHeroPlayBtn" style="min-width:96px;" title="Play/Pausa (Ctrl+Alt+Espacio)">${m.playing ? '⏸ Pausa' : '▶ Play'}</button>
-          <button type="button" class="btn" id="ytmHeroNextBtn" title="Siguiente (Ctrl+Alt+→)">⏭</button>
-          <button type="button" class="btn btn-xs ${m.repeat !== 'off' ? 'active-chip' : ''}" id="ytmHeroRepBtn" title="Repetir">${m.repeat === 'track' ? '🔂 1' : m.repeat === 'list' ? '🔁 Lista' : '🔁'}</button>
+          <button type="button" class="btn btn-xs btn-icon ${m.shuffle ? 'active-chip' : ''}" id="ytmHeroShufBtn" title="Aleatorio">${uiIcon('shuffle', 14)}</button>
+          <button type="button" class="btn btn-icon" id="ytmHeroPrevBtn" title="Anterior (Ctrl+Alt+←)">${uiIcon('prev', 14)}</button>
+          <button type="button" class="btn btn-primary" id="ytmHeroPlayBtn" style="min-width:96px;" title="Play/Pausa (Ctrl+Alt+Espacio)">${uiIcon(m.playing ? 'pause' : 'play', 13)}<span>${m.playing ? 'Pausa' : 'Play'}</span></button>
+          <button type="button" class="btn btn-icon" id="ytmHeroNextBtn" title="Siguiente (Ctrl+Alt+→)">${uiIcon('next', 14)}</button>
+          <button type="button" class="btn btn-xs ${m.repeat !== 'off' ? 'active-chip' : ''}" id="ytmHeroRepBtn" title="Repetir">${uiIcon('repeat', 13)}${m.repeat === 'track' ? '<span>1</span>' : m.repeat === 'list' ? '<span>Lista</span>' : ''}</button>
           <div class="ytm-dock-vol">
-            <button type="button" class="btn btn-xs" id="ytmHeroMuteBtn">${m.muted ? '🔇' : '🔊'}</button>
+            <button type="button" class="btn btn-xs btn-icon" id="ytmHeroMuteBtn">${uiIcon(m.muted ? 'volumeMute' : 'volume', 14)}</button>
             <input id="ytmHeroVolRange" type="range" min="0" max="100" value="${m.volume}" />
           </div>
         </div>
@@ -4674,22 +4730,22 @@ function renderMusicTab() {
 
       <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap; font-size:0.72rem; color:#cbd5e1; padding-top:8px; border-top:1px solid rgba(255,255,255,0.06);">
         <div class="seg" title="Modo de visualización del reproductor">
-          <button type="button" class="seg-btn ${vMode === 'video' ? 'active' : ''}" data-ytm-vmode="video">📺 Reproductor YouTube</button>
-          <button type="button" class="seg-btn ${vMode === 'pip' ? 'active' : ''}" data-ytm-vmode="pip">🪟 Mini-Vídeo</button>
-          <button type="button" class="seg-btn ${vMode === 'audio' ? 'active' : ''}" data-ytm-vmode="audio">🎧 Solo Audio (0% lag)</button>
+          <button type="button" class="seg-btn ${vMode === 'video' ? 'active' : ''}" data-ytm-vmode="video">${uiIcon('tv', 12)} Reproductor YouTube</button>
+          <button type="button" class="seg-btn ${vMode === 'pip' ? 'active' : ''}" data-ytm-vmode="pip">${uiIcon('pip', 12)} Mini-Vídeo</button>
+          <button type="button" class="seg-btn ${vMode === 'audio' ? 'active' : ''}" data-ytm-vmode="audio">${uiIcon('headphones', 12)} Solo Audio (0% lag)</button>
         </div>
-        <label style="display:flex; align-items:center; gap:5px; cursor:pointer;">
+        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
           <input type="checkbox" id="ytmAutoRadioCheck" ${m.autoRadio ? 'checked' : ''} />
-          ♾️ Radio Infinita (añade temas relacionados)
+          ${uiIcon('infinity', 13)} <span>Radio Infinita (añade temas relacionados)</span>
         </label>
         ${isDesk ? `
           <label style="display:flex; align-items:center; gap:5px; cursor:pointer;">
             <input type="checkbox" id="ytmHotkeysCheck" ${cfg.globalHotkeys !== false ? 'checked' : ''} />
-            ⌨ Atajos (<code>Ctrl+Alt+←/Espacio/→</code>)
+            ${uiIcon('keyboard', 13)} <span>Atajos (<code>Ctrl+Alt+←/Espacio/→</code>)</span>
           </label>
           <label style="display:flex; align-items:center; gap:5px; cursor:pointer;">
             <input type="checkbox" id="ytmOverlayCheck" ${cfg.overlayMini !== false ? 'checked' : ''} />
-            🪟 Overlay <code>TAB</code>
+            ${uiIcon('window', 13)} <span>Overlay <code>TAB</code></span>
           </label>
         ` : ''}
       </div>
@@ -4699,7 +4755,7 @@ function renderMusicTab() {
       <div class="ytm-playlists-card">
         <div class="ytm-search-row">
           <input id="ytmSearchInput" type="text" class="input-dark" placeholder="Buscar canción, artista o pegar URL de YouTube / YT Music..." value="${esc(m.query)}" style="flex:1; min-width:210px;" />
-          <button type="button" class="btn btn-primary btn-xs" id="ytmSearchBtn">🔍 Buscar</button>
+          <button type="button" class="btn btn-primary btn-xs" id="ytmSearchBtn">${uiIcon('search', 12)}<span>Buscar</span></button>
           <div class="seg" title="Filtrar origen de canciones (podcasts ocultos siempre)">
             <button type="button" class="seg-btn ${(m.sourceFilter || 'all') === 'all' ? 'active' : ''}" data-ytm-src-filter="all">Todos</button>
             <button type="button" class="seg-btn ${m.sourceFilter === 'ytm' ? 'active' : ''}" data-ytm-src-filter="ytm">YT Music</button>
@@ -4707,7 +4763,7 @@ function renderMusicTab() {
           </div>
           <div class="seg">
             <button type="button" class="seg-btn ${m.rightView === 'search' ? 'active' : ''}" data-ytm-rview="search">Resultados</button>
-            <button type="button" class="seg-btn ${m.rightView === 'queue' ? 'active' : ''}" data-ytm-rview="queue">Cola (<span id="ytmQueueCountLbl">${m.queue.length}</span>)</button>
+            <button type="button" class="seg-btn ${m.rightView === 'queue' ? 'active' : ''}" data-ytm-rview="queue"><span>Cola (<span id="ytmQueueCountLbl">${m.queue.length}</span>)</span></button>
           </div>
         </div>
 
@@ -4721,7 +4777,7 @@ function renderMusicTab() {
       </div>
 
       <div class="ytm-playlists-card">
-        <strong style="font-size:0.9rem;">📂 Tus Playlists de YouTube y YT Music</strong>
+        <strong style="font-size:0.9rem; display:flex; align-items:center; gap:7px;"><span style="color:var(--cyan); display:inline-flex;">${uiIcon('folder', 15)}</span> <span>Tus Playlists de YouTube y YT Music</span></strong>
         <div style="font-size:0.71rem; color:#94a3b8;">
           Pega cualquier enlace de playlist de YouTube / YTM (en visibilidad <strong>Pública</strong> u <strong>Oculta</strong>) y guárdala aquí para escucharla dentro de la app sin iniciar sesión en Google.
         </div>
@@ -4729,7 +4785,7 @@ function renderMusicTab() {
           <input id="ytmAddPlUrl" type="text" class="input-dark" placeholder="https://music.youtube.com/playlist?list=..." />
           <div style="display:flex; gap:6px;">
             <input id="ytmAddPlName" type="text" class="input-dark" placeholder="Nombre opcional..." style="flex:1;" />
-            <button type="button" class="btn btn-xs" id="ytmImportPlBtn">⬇ Importar</button>
+            <button type="button" class="btn btn-xs" id="ytmImportPlBtn">${uiIcon('download', 12)}<span>Importar</span></button>
           </div>
           <div id="ytmPlErrMsg" class="mono" style="font-size:0.7rem; color:#fca5a5;" hidden></div>
         </div>
@@ -4737,14 +4793,14 @@ function renderMusicTab() {
         <div style="display:flex; flex-direction:column; gap:6px; max-height:360px; overflow-y:auto;">
           ${playlists.map(pl => `
             <div class="ytm-pl-tile" data-ytm-load-pl="${esc(pl.id)}">
-              <div style="display:flex; align-items:center; gap:8px; min-width:0;">
-                <span style="font-size:1.05rem;">${esc(pl.icon || '🎵')}</span>
+              <div style="display:flex; align-items:center; gap:9px; min-width:0;">
+                <span style="width:28px; height:28px; border-radius:7px; background:rgba(59,130,246,0.12); border:1px solid rgba(59,130,246,0.24); color:#60a5fa; display:inline-flex; align-items:center; justify-content:center; flex-shrink:0;">${uiIcon(pl.icon && UI_ICON_PATHS[pl.icon] ? pl.icon : 'music', 14)}</span>
                 <div style="min-width:0;">
-                  <div style="font-size:0.78rem; font-weight:800; color:#f1f5f9; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(pl.name)}</div>
+                  <div style="font-size:0.78rem; font-weight:700; color:#f1f5f9; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(pl.name)}</div>
                   <div class="mono" style="font-size:0.64rem; color:#64748b;">${pl.tracks?.length ? `${pl.tracks.length} canciones guardadas` : (pl.listId ? 'Playlist YouTube' : 'Mix dinámico')}</div>
                 </div>
               </div>
-              ${!pl.builtin ? `<button type="button" class="btn btn-xs" data-ytm-del-pl="${esc(pl.id)}" title="Quitar" style="color:#fca5a5;">✕</button>` : `<span style="color:#38bdf8; font-size:0.8rem;">▶</span>`}
+              ${!pl.builtin ? `<button type="button" class="btn btn-xs btn-icon" data-ytm-del-pl="${esc(pl.id)}" title="Quitar" style="color:#fca5a5;">${uiIcon('x', 12)}</button>` : `<span style="color:#38bdf8; display:inline-flex;">${uiIcon('play', 12)}</span>`}
             </div>
           `).join('')}
         </div>
@@ -4768,7 +4824,7 @@ function renderMusicTab() {
     const b = document.getElementById('ytmHeroRepBtn');
     if (b) {
       b.classList.toggle('active-chip', m.repeat !== 'off');
-      b.textContent = m.repeat === 'track' ? '🔂 1' : m.repeat === 'list' ? '🔁 Lista' : '🔁';
+      b.innerHTML = `${uiIcon('repeat', 13)}${m.repeat === 'track' ? '<span>1</span>' : m.repeat === 'list' ? '<span>Lista</span>' : ''}`;
     }
   });
   document.getElementById('ytmHeroSeekBar')?.addEventListener('click', e => {
@@ -4860,7 +4916,7 @@ function renderMusicTab() {
           name: nameVal || data.title || 'Mi Playlist YTM',
           listId: data.listId,
           tracks: data.items,
-          icon: '🎵',
+          icon: 'music',
           builtin: false
         };
         persistCustomMusicPlaylist(entry);
@@ -5329,13 +5385,13 @@ function syncLiveModeVisibility() {
 
   if (idlePill) {
     if (!lcuConnected) {
-      idlePill.textContent = '⚪ ABRE LEAGUE OF LEGENDS O USA EL SIMULADOR';
+      idlePill.textContent = 'ABRE LEAGUE OF LEGENDS O USA EL SIMULADOR';
       idlePill.className = 'badge mono';
     } else if (phase === 'Matchmaking' || phase === 'ReadyCheck') {
-      idlePill.textContent = '🟢 BUSCANDO PARTIDA · LISTO PARA CHAMP SELECT';
+      idlePill.textContent = 'BUSCANDO PARTIDA · LISTO PARA CHAMP SELECT';
       idlePill.className = 'badge badge-emerald mono';
     } else {
-      idlePill.textContent = `🟢 CLIENTE LOL CONECTADO (${phase})`;
+      idlePill.textContent = `CLIENTE LOL CONECTADO (${phase})`;
       idlePill.className = 'badge badge-cyan mono';
     }
   }
@@ -5343,16 +5399,16 @@ function syncLiveModeVisibility() {
   if (actionPill) {
     if (isChampSelect && ld.myPick?.myActionPhase) {
       const map = {
-        BAN_TURN: { txt: '🚫 TU TURNO DE BANEAR', cls: 'badge badge-crimson mono' },
-        PICK_TURN: { txt: '⚡ TU TURNO DE PICKEAR / LOCKEAR', cls: 'badge badge-emerald mono' },
-        HOVER_PHASE: { txt: '👁 FASE DE PRESELECCIÓN (HOVER)', cls: 'badge badge-cyan mono' },
-        LOCKED: { txt: '✓ PICK FIJADO EN CLIENTE', cls: 'badge badge-emerald mono' },
-        WAITING: { txt: '⏳ ESPERANDO TURNO EN DRAFT', cls: 'badge badge-gold mono' },
+        BAN_TURN: { txt: 'TU TURNO DE BANEAR', icon: 'ban', cls: 'badge badge-crimson mono' },
+        PICK_TURN: { txt: 'TU TURNO DE PICKEAR / LOCKEAR', icon: 'bolt', cls: 'badge badge-emerald mono' },
+        HOVER_PHASE: { txt: 'FASE DE PRESELECCIÓN (HOVER)', icon: 'eye', cls: 'badge badge-cyan mono' },
+        LOCKED: { txt: 'PICK FIJADO EN CLIENTE', icon: 'check', cls: 'badge badge-emerald mono' },
+        WAITING: { txt: 'ESPERANDO TURNO EN DRAFT', icon: 'clock', cls: 'badge badge-gold mono' },
       };
       const cfg = map[ld.myPick.myActionPhase] || map.WAITING;
       actionPill.hidden = false;
       actionPill.className = cfg.cls;
-      actionPill.textContent = cfg.txt;
+      actionPill.innerHTML = `${uiIcon(cfg.icon, 12)}<span>${cfg.txt}</span>`;
     } else {
       actionPill.hidden = true;
     }
@@ -5380,7 +5436,7 @@ async function triggerLcuChampSelectAction({ actionType = 'pick', championId = 0
       const idx = ld.bans.findIndex(b => !b);
       const targetIdx = idx === -1 ? 0 : idx;
       ld.bans[targetIdx] = { id: Number(championId || 0), name: name || ddKey, ddKey: ddKey || name, icon: icon || '' };
-      showLiveLcuToast(`🧪 Simulador: ${name || ddKey} añadido a Bans (entra a Champ Select para banear en el Cliente LoL).`, false);
+      showLiveLcuToast(`Simulador: ${name || ddKey} añadido a Bans (entra a Champ Select para banear en el Cliente LoL).`, false);
     } else {
       ld.myPick = {
         ...ld.myPick,
@@ -5394,7 +5450,7 @@ async function triggerLcuChampSelectAction({ actionType = 'pick', championId = 0
       const pickedKey = String(ddKey || name).toLowerCase();
       if (pickedKey) ld.selectedLoadoutKey = pickedKey;
       ld.showProvisionalBuilds = true;
-      showLiveLcuToast(`🧪 Simulador: ${name || ddKey} ${lockIn ? 'fijado' : 'marcado'} en tu slot.`, false);
+      showLiveLcuToast(`Simulador: ${name || ddKey} ${lockIn ? 'fijado' : 'marcado'} en tu slot.`, false);
     }
     await runLiveDraftEvaluation();
     return;
@@ -5408,18 +5464,18 @@ async function triggerLcuChampSelectAction({ actionType = 'pick', championId = 0
     });
     const j = await httpRes.json().catch(() => ({ error: `Error HTTP ${httpRes.status}` }));
     if (!httpRes.ok || j.error) throw new Error(j.error || `Error HTTP ${httpRes.status}`);
-    showLiveLcuToast(`✓ ${j.message || `${name || ddKey} enviado al Cliente de LoL.`}`, false);
+    showLiveLcuToast(j.message || `${name || ddKey} enviado al Cliente de LoL.`, false);
     await pollLiveLolClient();
   } catch (err) {
     if (actionType === 'pick' && !lockIn) {
       const pickedKey = String(ddKey || name).toLowerCase();
       if (pickedKey) ld.selectedLoadoutKey = pickedKey;
       ld.hideProvisionalBuilds = false;
-      showLiveLcuToast(`👁 Vista Itero de ${name || ddKey} cargada (${err.message}).`, false);
+      showLiveLcuToast(`Vista Itero de ${name || ddKey} cargada (${err.message}).`, false);
       await runLiveDraftEvaluation();
       return;
     }
-    showLiveLcuToast(`✕ ${err.message}`, true);
+    showLiveLcuToast(err.message, true);
   }
 }
 
@@ -5443,10 +5499,10 @@ async function pollLiveLolClient() {
     if (!data?.client) {
       const idlePill = document.getElementById('liveIdleClientPill');
       if (idlePill && data?.error) {
-        idlePill.textContent = `⚠ Error en vivo: ${data.error}`;
+        idlePill.textContent = `Error en vivo: ${data.error}`;
         idlePill.className = 'badge badge-crimson mono';
       }
-      if (data?.error) showLiveLcuToast(`⚠ Error en vivo: ${data.error}`, true);
+      if (data?.error) showLiveLcuToast(`Error en vivo: ${data.error}`, true);
       return;
     }
 
@@ -5631,7 +5687,7 @@ async function pollLiveLolClient() {
         handleLiveMayhemClientUpdate(data.client);
         if (badge) {
           badge.classList.remove('live-active');
-          badge.textContent = state.liveDraft.simulatorActive ? '🧪 SIMULADOR' : 'EN ESPERA';
+          badge.textContent = state.liveDraft.simulatorActive ? 'SIMULADOR' : 'EN ESPERA';
         }
         if (inGameEl) inGameEl.hidden = true;
         syncLiveModeVisibility();
@@ -5645,7 +5701,7 @@ async function pollLiveLolClient() {
       lbl.textContent = 'LoL: Cerrado';
       if (badge) {
         badge.classList.remove('live-active');
-        badge.textContent = state.liveDraft.simulatorActive ? '🧪 SIMULADOR' : 'EN ESPERA';
+        badge.textContent = state.liveDraft.simulatorActive ? 'SIMULADOR' : 'EN ESPERA';
       }
       if (inGameEl) inGameEl.hidden = true;
       syncLiveModeVisibility();
@@ -5698,9 +5754,9 @@ function renderAdaptiveAndCooldownPanelHtml(adaptiveBuild, cooldownBoard) {
   return `
     <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 8px; margin-top: 8px;">
       ${ab ? `
-        <div class="draft-section-box" style="border-color: rgba(255,30,66,0.35);">
+        <div class="draft-section-box" style="border-color: rgba(244,63,94,0.3);">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:5px; flex-wrap:wrap;">
-            <span class="badge badge-crimson mono">⚡ BUILD ADAPTATIVA EN VIVO</span>
+            <span class="badge badge-crimson mono">${uiIcon('bolt', 12)} BUILD ADAPTATIVA EN VIVO</span>
             <span class="mono" style="font-size:0.68rem; color:var(--gold); font-weight:800;">${esc(ab.routeLabel)}</span>
           </div>
           ${Array.isArray(ab.availableModes) && ab.availableModes.length ? `
@@ -5715,7 +5771,7 @@ function renderAdaptiveAndCooldownPanelHtml(adaptiveBuild, cooldownBoard) {
           ` : ''}
           ${ab.threats?.length ? `
             <div style="display:flex; flex-wrap:wrap; gap:4px; margin-bottom:6px;">
-              ${ab.threats.map(t => `<span class="badge mono" style="border-color:${t.badgeColor}; color:${t.badgeColor}; font-size:0.62rem;">⚠ ${esc(t.championName)} ${esc(t.kda)} · ${esc(t.tag)}</span>`).join('')}
+              ${ab.threats.map(t => `<span class="badge mono" style="border-color:${t.badgeColor}; color:${t.badgeColor}; font-size:0.62rem;">${uiIcon('alert', 11)} ${esc(t.championName)} ${esc(t.kda)} · ${esc(t.tag)}</span>`).join('')}
             </div>
           ` : ''}
           ${ab.nextBuy ? `
@@ -6153,7 +6209,7 @@ function renderLiveDraftBoard() {
     const sel = ld.activeTarget.group === 'bans' && ld.activeTarget.index === idx;
     return `
       <button type="button" class="tp-ban-cell ${bn ? 'is-filled' : ''} ${sel ? 'selected' : ''}" data-dgroup="bans" data-didx="${idx}" title="${bn ? `Ban: ${esc(bn.name)}` : `Añadir ban ${isEnemy ? 'rival' : 'aliado'}`}">
-        ${bn?.icon ? `<img src="${esc(bn.icon)}" alt="${esc(bn.name)}" />` : `✕`}
+        ${bn?.icon ? `<img src="${esc(bn.icon)}" alt="${esc(bn.name)}" />` : uiIcon('x', 12)}
       </button>
     `;
   }).join('');
@@ -6180,7 +6236,7 @@ function renderLiveDraftBoard() {
       return `
         <button type="button" class="tp-team-slot is-me ${selMe ? 'selected' : ''}" data-dgroup="myPick" data-didx="0" title="Tu campeón actual en Champ Select (clic para cambiar o simular)">
           <span class="tp-slot-role-tag mono">${esc(ROLE_TAG_SHORT[role] || role)}</span>
-          ${displayIcon ? `<img src="${esc(displayIcon)}" alt="${esc(displayName)}" />` : `<span class="tp-slot-ph">★</span>`}
+          ${displayIcon ? `<img src="${esc(displayIcon)}" alt="${esc(displayName)}" />` : `<span class="tp-slot-ph">${uiIcon('star', 14)}</span>`}
           <div class="tp-slot-txt">
             <div class="tp-slot-cname">${esc(displayName)}</div>
             <div class="tp-slot-csub">${esc(statusTxt)}</div>
@@ -6206,7 +6262,7 @@ function renderLiveDraftBoard() {
   // Auto-Role toggle button state
   const autoRoleBtn = document.getElementById('toggleAutoRoleBtn');
   if (autoRoleBtn) {
-    autoRoleBtn.textContent = ld.autoPredictRoles ? '🤖 Auto-Rol: ON' : '🤖 Auto-Rol: OFF';
+    autoRoleBtn.textContent = ld.autoPredictRoles ? 'Auto-Rol: ON' : 'Auto-Rol: OFF';
     autoRoleBtn.style.borderColor = ld.autoPredictRoles ? 'var(--emerald)' : 'var(--border)';
     autoRoleBtn.style.color = ld.autoPredictRoles ? 'var(--emerald)' : 'var(--text-muted)';
   }
@@ -6251,7 +6307,7 @@ function renderLiveDraftBoard() {
           ld.selectedLoadoutKey = slotKey;
           ld.hideProvisionalBuilds = false;
           ld.showProvisionalBuilds = true;
-          ld.toast = `👁 Viendo builds y runas de ${slotObj.name || slotObj.ddKey}.`;
+          ld.toast = `Viendo builds y runas de ${slotObj.name || slotObj.ddKey}.`;
           pollLiveLolClient();
           return;
         }
@@ -6366,18 +6422,18 @@ function renderLiveEvaluationOutput() {
             <div class="ban-rec-name">${esc(item.name)}</div>
             <div class="ban-rec-tag mono">${esc(isMeta ? item.tag : item.severity)}</div>
           </div>
-          <span class="mono" style="font-size:0.62rem; color:${isMeta ? '#fcd34d' : 'var(--neon-red)'}; font-weight:900;">🚫</span>
+          <span class="mono" style="color:${isMeta ? '#fcd34d' : 'var(--neon-red)'}; display:inline-flex;">${uiIcon('ban', 13)}</span>
         </button>
       `;
       banRecBox.innerHTML = `
         <div>
-          <div class="ban-rec-group-title">⚔️ Counters de ${esc(br.forChampName || 'tu Pick')}</div>
+          <div class="ban-rec-group-title">${uiIcon('swords', 12)} Counters de ${esc(br.forChampName || 'tu Pick')}</div>
           <div class="ban-rec-grid">
             ${(br.forMyPick || []).slice(0, 4).map(it => renderChip(it, false)).join('') || '<span class="text-muted" style="font-size:0.68rem;">Sin counters abiertos</span>'}
           </div>
         </div>
         <div>
-          <div class="ban-rec-group-title">🔥 Bans Meta / Proteger Partida</div>
+          <div class="ban-rec-group-title">${uiIcon('flame', 12)} Bans Meta / Proteger Partida</div>
           <div class="ban-rec-grid">
             ${(br.generalMeta || []).slice(0, 4).map(it => renderChip(it, true)).join('') || '<span class="text-muted" style="font-size:0.68rem;">Sin amenazas abiertas</span>'}
           </div>
@@ -6434,7 +6490,7 @@ function renderLiveEvaluationOutput() {
   document.getElementById('liveScoreCards').innerHTML = visiblePicks.map(r => {
     const isSelected = r.key === chosenRec.key;
     const wr = r.matchupVerdict?.winRatePct ?? (50 + (r.score - 7.3) * 2).toFixed(1);
-    const wrColor = !r.available ? '#64748b' : Number(wr) >= 51.0 ? '#84cc16' : Number(wr) >= 49.0 ? '#fbbf24' : '#fb7185';
+    const wrColor = !r.available ? '#64748b' : Number(wr) >= 51.0 ? '#34d399' : Number(wr) >= 49.0 ? '#fbbf24' : '#fb7185';
     return `
       <div class="tp-pick-row ${isSelected ? 'selected-loadout' : ''} ${!r.available ? 'unavailable' : ''}" data-selchamp="${esc(r.ddKey || r.key)}">
         <div class="tp-pick-left">
@@ -6442,7 +6498,7 @@ function renderLiveEvaluationOutput() {
           <div style="min-width: 0;">
             <div class="tp-pick-name-row">
               <span class="tp-pick-name">${esc(r.name)}</span>
-              ${r.isUserMain ? `<span class="tp-tag-main mono">★ ${r.userPoolTier === 'POCKET' ? 'POCKET' : 'MAIN'}</span>` : `<span class="tp-tag-meta mono">⚡ CARRY META</span>`}
+              ${r.isUserMain ? `<span class="tp-tag-main mono">${uiIcon('star', 10)} ${r.userPoolTier === 'POCKET' ? 'POCKET' : 'MAIN'}</span>` : `<span class="tp-tag-meta mono">${uiIcon('bolt', 10)} CARRY META</span>`}
               ${r.isMyCurrentPick ? `<span class="badge badge-cyan mono" style="font-size:0.56rem; padding:1px 5px;">${r.myPickStatus === 'LOCKED' ? 'FIJADO' : 'HOVER'}</span>` : ''}
               ${!r.available ? `<span class="badge badge-crimson mono" style="font-size:0.56rem; padding:1px 5px;">${esc(r.unavailableReason)}</span>` : ''}
             </div>
@@ -6452,8 +6508,8 @@ function renderLiveEvaluationOutput() {
         <div class="tp-pick-right">
           ${r.available ? `
             <div class="tp-pick-quick-btns">
-              <button type="button" class="btn btn-xs" data-lcu-pick="hover" data-cid="${r.id}" data-cname="${esc(r.name)}" data-cdd="${esc(r.ddKey)}" data-cicon="${esc(r.portrait)}" title="Hover en LoL">👁</button>
-              <button type="button" class="btn btn-emerald btn-xs" data-lcu-pick="lock" data-cid="${r.id}" data-cname="${esc(r.name)}" data-cdd="${esc(r.ddKey)}" data-cicon="${esc(r.portrait)}" title="Pick + Lock en LoL">🔒</button>
+              <button type="button" class="btn btn-xs btn-icon" data-lcu-pick="hover" data-cid="${r.id}" data-cname="${esc(r.name)}" data-cdd="${esc(r.ddKey)}" data-cicon="${esc(r.portrait)}" title="Hover en LoL">${uiIcon('eye', 12)}</button>
+              <button type="button" class="btn btn-emerald btn-xs btn-icon" data-lcu-pick="lock" data-cid="${r.id}" data-cname="${esc(r.name)}" data-cdd="${esc(r.ddKey)}" data-cicon="${esc(r.portrait)}" title="Pick + Lock en LoL">${uiIcon('lock', 12)}</button>
             </div>
           ` : ''}
           <span class="tp-pick-wr mono" style="color: ${wrColor};">${wr}%</span>
@@ -6522,8 +6578,8 @@ function renderLiveEvaluationOutput() {
     document.getElementById('liveLoadoutContainer').innerHTML = `
       <div class="draft-wait-card">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
-          <span class="badge badge-gold mono">⏳ DRAFT EN CURSO (${enemyCount}/5 RIVALES)</span>
-          <button id="toggleProvisionalBuildsBtn" class="btn btn-gold">👁 Ver matchup y build ahora (${enemyCount}/5)</button>
+          <span class="badge badge-gold mono">${uiIcon('clock', 12)} DRAFT EN CURSO (${enemyCount}/5 RIVALES)</span>
+          <button id="toggleProvisionalBuildsBtn" class="btn btn-gold">${uiIcon('eye', 13)} Ver matchup y build ahora (${enemyCount}/5)</button>
         </div>
         <div class="pct-bar" style="margin-top:6px;"><div class="pct-fill" style="width:${pctDone}%; background:var(--gold);"></div></div>
       </div>
@@ -6628,8 +6684,8 @@ function renderLiveEvaluationOutput() {
       <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
         <div class="tp-col-label" style="margin:0;">TU CONFIGURACIÓN (YOUR SETUP)</div>
         <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-          ${c.lolalyticsMeta ? `<span class="badge badge-emerald mono" style="font-size:0.62rem;">📊 LoLalytics 1Trick (${Number(c.lolalyticsMeta.oneTrickGames || 0).toLocaleString('es-MX')}p · ${c.lolalyticsMeta.oneTrickWr}% WR)${snowB.hasMatchupData ? ` · Matchup ${snowB.matchupTierUsed === 'diamond_plus' ? 'D+' : '1Trick'}` : ''}</span>` : ''}
-          ${activeB.bootReason ? `<span class="badge badge-cyan mono" style="font-size:0.64rem;">🥾 ${esc(activeB.bootReason)}</span>` : ''}
+          ${c.lolalyticsMeta ? `<span class="badge badge-emerald mono" style="font-size:0.62rem;">${uiIcon('chart', 11)} LoLalytics 1Trick (${Number(c.lolalyticsMeta.oneTrickGames || 0).toLocaleString('es-MX')}p · ${c.lolalyticsMeta.oneTrickWr}% WR)${snowB.hasMatchupData ? ` · Matchup ${snowB.matchupTierUsed === 'diamond_plus' ? 'D+' : '1Trick'}` : ''}</span>` : ''}
+          ${activeB.bootReason ? `<span class="badge badge-cyan mono" style="font-size:0.64rem;">${uiIcon('shield', 11)} ${esc(activeB.bootReason)}</span>` : ''}
         </div>
       </div>
 
@@ -6755,12 +6811,12 @@ function renderLiveEvaluationOutput() {
       <!-- BOTTOM CTA BAR + LIVE LCU SYNC STATUS -->
       <div class="tp-cta-bar">
         <div class="tp-cta-btns">
-          <button id="importAllClientBtn" type="button" class="btn btn-tp-send">⚡ Enviar todo al LoL</button>
+          <button id="importAllClientBtn" type="button" class="btn btn-tp-send">${uiIcon('bolt', 14)}<span>Enviar todo al LoL</span></button>
           <button id="importRunesClientBtn" type="button" class="btn btn-xs">Solo Runas</button>
           <button id="applySpellsClientBtn" type="button" class="btn btn-xs">Solo Hechizos</button>
           <button id="importBuildClientBtn" type="button" class="btn btn-xs">Solo Build</button>
-          <button id="copyItemSetJsonBtn" type="button" class="btn btn-xs">📋 JSON</button>
-          <button id="askGeminiLiveDraftBtn" type="button" class="btn btn-xs">🧠 Plan IA</button>
+          <button id="copyItemSetJsonBtn" type="button" class="btn btn-xs">${uiIcon('clipboard', 12)}<span>JSON</span></button>
+          <button id="askGeminiLiveDraftBtn" type="button" class="btn btn-xs">${uiIcon('brain', 12)}<span>Plan IA</span></button>
         </div>
         <div class="tp-lcu-sync-pills">
           <span>En LoL:</span>
@@ -6876,7 +6932,7 @@ function renderLiveEvaluationOutput() {
   document.getElementById('copyItemSetJsonBtn')?.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(JSON.stringify(activeB.itemSetJson, null, 2));
-      state.liveDraft.toast = '📋 JSON copiado: Colección → Objetos → Importar conjunto → Pegar.';
+      state.liveDraft.toast = 'JSON copiado: Colección → Objetos → Importar conjunto → Pegar.';
     } catch {
       state.liveDraft.toast = 'JSON guardado en Config/Champions de tu instalación de LoL.';
     }
@@ -6911,7 +6967,7 @@ function bindLiveDraftEvents() {
     const badge = document.getElementById('liveModeBadge');
     if (badge) {
       badge.classList.remove('live-active');
-      badge.textContent = '🧪 SIMULADOR';
+      badge.textContent = 'SIMULADOR';
     }
     syncLiveModeVisibility();
     runLiveDraftEvaluation();
@@ -7301,9 +7357,9 @@ function bindLiveDraftEvents() {
       if (!st) return;
       document.body.classList.toggle('compact-companion', Boolean(st.compactMode));
       compactBtn?.classList.toggle('active-chip', Boolean(st.compactMode));
-      if (compactBtn) compactBtn.textContent = st.compactMode ? '⇱ Completa' : '⇲ Lateral';
+      if (compactBtn) compactBtn.innerHTML = st.compactMode ? `${uiIcon('expand', 13)}<span>Completa</span>` : `${uiIcon('sidebar', 13)}<span>Lateral</span>`;
       pinBtn?.classList.toggle('active-chip', Boolean(st.alwaysOnTop));
-      if (pinBtn) pinBtn.textContent = st.alwaysOnTop ? '📌✓' : '📌';
+      if (pinBtn) pinBtn.innerHTML = uiIcon('pin', 13);
     };
 
     window.mavaDesktop.getState().then(applyWinState).catch(() => {});
@@ -7392,9 +7448,9 @@ function renderChampPoolModal() {
               </div>
               <div style="display:flex; gap:5px; align-items:center;">
                 <button type="button" class="tp-pool-role-chip ${!isPocket ? 'on' : ''}" data-pool-tier-toggle="${idx}" title="Alternar entre MAIN (+prioridad) y POCKET">
-                  ${isPocket ? 'POCKET' : '★ MAIN'}
+                  ${isPocket ? 'POCKET' : 'MAIN'}
                 </button>
-                <button type="button" class="btn btn-xs" data-pool-remove="${idx}" title="Quitar de tu pool">✕</button>
+                <button type="button" class="btn btn-xs btn-icon" data-pool-remove="${idx}" title="Quitar de tu pool">${uiIcon('x', 12)}</button>
               </div>
             </div>
             <div class="tp-pool-role-chips">
@@ -7457,7 +7513,7 @@ function renderChampPoolModal() {
       return `
         <div class="champ-pick-item ${added ? 'tp-pool-added' : ''}" data-pool-add="${esc(c.ddKey)}" title="${added ? 'Ya en tu Pool (clic para quitar)' : 'Clic para añadir a tu Champion Pool'}">
           <img src="${esc(c.icon)}" loading="lazy" alt="${esc(c.name)}" />
-          <span>${added ? '★ ' : ''}${esc(c.name)}</span>
+          <span>${esc(c.name)}</span>
         </div>
       `;
     }).join('');
@@ -7498,14 +7554,14 @@ async function saveChampPoolModal() {
     state.championPool = saved;
     if (state.staticData) state.staticData.championPool = saved;
     closeChampPoolModal();
-    state.liveDraft.toast = `⭐ Champion Pool guardado (${saved.mains?.length || 0} Mains${saved.suggestOutsidePool ? ' + Carry Meta fuera de pool' : ''}).`;
+    state.liveDraft.toast = `Champion Pool guardado (${saved.mains?.length || 0} Mains${saved.suggestOutsidePool ? ' + Carry Meta fuera de pool' : ''}).`;
     if (state.liveDraft.simulatorActive || (state.liveDraft.lcuClient?.lcuConnected && ['ChampSelect', 'GameStart', 'InProgress', 'Reconnect'].includes(state.liveDraft.lcuClient?.phase || ''))) {
       await runLiveDraftEvaluation();
     } else {
       renderLiveDraftBoard();
     }
   } catch (err) {
-    state.liveDraft.toast = `✕ Error guardando Champion Pool: ${err.message}`;
+    state.liveDraft.toast = `Error guardando Champion Pool: ${err.message}`;
     closeChampPoolModal();
   }
 }
@@ -7751,20 +7807,20 @@ async function fetchAndRenderLiveLobbyScout(autoShow = false) {
     panel.innerHTML = `
       <div class="section-head" style="margin-bottom: 8px;">
         <div>
-          <div class="section-title">🔎 Scouting OP.GG del Lobby (${sc.loadedCount}/${sc.totalCount})${sc.isSimulated ? ' · MODO DEMO (Sin partida activa)' : ''}</div>
+          <div class="section-title" style="display:flex; align-items:center; gap:7px;">${uiIcon('search', 15)}<span>Scouting OP.GG del Lobby (${sc.loadedCount}/${sc.totalCount})${sc.isSimulated ? ' · MODO DEMO (Sin partida activa)' : ''}</span></div>
           <div class="section-sub">Orden exacto de Pantalla de Carga (Azul Arriba · Rojo Abajo) · Haz clic en un nombre para ver su perfil</div>
         </div>
         <div style="display:flex; gap:6px; align-items:center;">
-          ${sc.isSimulated ? `<button id="toggleSimScoutSideBtn" class="btn btn-xs">⇄ Probar lado: ${isRedSide ? 'ROJO' : 'AZUL'}</button>` : ''}
-          <button id="closeLobbyScoutPanelBtn" class="btn btn-xs">✕ Cerrar</button>
+          ${sc.isSimulated ? `<button id="toggleSimScoutSideBtn" class="btn btn-xs">${uiIcon('swap', 12)} Probar lado: ${isRedSide ? 'ROJO' : 'AZUL'}</button>` : ''}
+          <button id="closeLobbyScoutPanelBtn" class="btn btn-xs">${uiIcon('x', 12)} Cerrar</button>
         </div>
       </div>
       <div class="mono" style="font-size: 0.68rem; color: #38bdf8; font-weight: 800; margin-bottom: 4px;">
-        🔵 EQUIPO AZUL (FILA SUPERIOR EN PANTALLA DE CARGA · ${isRedSide ? 'RIVALES' : 'TU EQUIPO'})
+        EQUIPO AZUL (FILA SUPERIOR EN PANTALLA DE CARGA · ${isRedSide ? 'RIVALES' : 'TU EQUIPO'})
       </div>
       <div class="scout-team-grid" style="margin-bottom: 8px;">${renderScoutTeamCards(topPlayers)}</div>
       <div class="mono" style="font-size: 0.68rem; color: var(--crimson); font-weight: 800; margin-bottom: 4px;">
-        🔴 EQUIPO ROJO (FILA INFERIOR EN PANTALLA DE CARGA · ${isRedSide ? 'TU EQUIPO' : 'RIVALES'})
+        EQUIPO ROJO (FILA INFERIOR EN PANTALLA DE CARGA · ${isRedSide ? 'TU EQUIPO' : 'RIVALES'})
       </div>
       <div class="scout-team-grid">${renderScoutTeamCards(bottomPlayers)}</div>
     `;
@@ -7807,13 +7863,13 @@ function renderInlineOverlayStage(st, tabHeld) {
         <span class="mono" style="font-size: 0.7rem; color: var(--text-muted);">${tabHeld ? 'TAB pulsado: 10 Tarjetas OP.GG visibles' : 'Sin TAB: Solo píldora de estado'}</span>
       </div>
       ${tabHeld ? `
-        <div class="mono" style="font-size: 0.66rem; color: #38bdf8; font-weight: 800;">🔵 EQUIPO AZUL (FILA SUPERIOR · ${isRedSide ? 'RIVALES' : 'TU EQUIPO'})</div>
+        <div class="mono" style="font-size: 0.66rem; color: #38bdf8; font-weight: 800;">EQUIPO AZUL (FILA SUPERIOR · ${isRedSide ? 'RIVALES' : 'TU EQUIPO'})</div>
         <div class="scout-team-grid">${renderScoutTeamCards(topPlayers)}</div>
-        <div class="mono" style="font-size: 0.66rem; color: var(--crimson); font-weight: 800;">🔴 EQUIPO ROJO (FILA INFERIOR · ${isRedSide ? 'TU EQUIPO' : 'RIVALES'})</div>
+        <div class="mono" style="font-size: 0.66rem; color: var(--crimson); font-weight: 800;">EQUIPO ROJO (FILA INFERIOR · ${isRedSide ? 'TU EQUIPO' : 'RIVALES'})</div>
         <div class="scout-team-grid">${renderScoutTeamCards(bottomPlayers)}</div>
       ` : `
-        <div style="align-self: center; padding: 6px 14px; border-radius: 99px; background: rgba(6,11,22,0.92); border: 1.5px solid #38bdf8; font-size: 0.76rem; font-weight: 800;">
-          🔍 SCOUTING 10/10 OP.GG · Mantén TAB o pulsa O para ver las 10 tarjetas
+        <div style="align-self: center; padding: 6px 14px; border-radius: 99px; background: rgba(6,11,22,0.92); border: 1.5px solid #38bdf8; font-size: 0.76rem; font-weight: 800; display:inline-flex; align-items:center; gap:7px;">
+          ${uiIcon('search', 14)}<span>SCOUTING 10/10 OP.GG · Mantén TAB o pulsa O para ver las 10 tarjetas</span>
         </div>
       `}
     `;
@@ -7859,11 +7915,11 @@ function renderInlineOverlayStage(st, tabHeld) {
     ${cfg.showTabGold && (tabHeld || st.previewTabHeld) && g ? `
       <div style="align-self: center; display: flex; flex-direction: column; align-items: center; gap: 4px;">
         <div style="display: inline-flex; align-items: center; gap: 10px; padding: 3px 12px; border-radius: 5px; background: rgba(10, 20, 32, 0.95); border: 1px solid rgba(196, 162, 92, 0.55); font-size: 0.78rem; font-weight: 800;" class="mono">
-          <span style="color: ${g.teamDirection === 'me' ? '#34d399' : '#f87171'};">🪙 ${g.myTeamGold ?? g.myGold}</span>
+          <span style="color: ${g.teamDirection === 'me' ? '#34d399' : '#f87171'};">${g.myTeamGold ?? g.myGold}</span>
           <span style="padding: 1px 6px; border-radius: 4px; background: rgba(10,25,42,0.95); border: 1px solid rgba(56,189,248,0.45); color: ${g.teamDirection === 'me' ? '#34d399' : '#7dd3fc'};">
             ${g.teamDirection === 'me' ? '◀◀' : '▶▶'} ${g.teamAbsDiff ?? g.absDiff}
           </span>
-          <span style="color: ${g.teamDirection !== 'me' ? '#f87171' : '#fbbf24'};">🪙 ${g.enemyTeamGold ?? g.enemyGold}</span>
+          <span style="color: ${g.teamDirection !== 'me' ? '#f87171' : '#fbbf24'};">${g.enemyTeamGold ?? g.enemyGold}</span>
         </div>
         <div style="display: flex; flex-direction: column; gap: 3px; align-items: center;">
           ${(g.rows || []).map(r => `
@@ -7900,8 +7956,8 @@ function renderInlineOverlayStage(st, tabHeld) {
 
     ${cfg.showMayhemAugments !== false && st.mayhem?.offeredCards?.length ? `
       <div>
-        <div class="mono" style="font-size: 0.68rem; color: #f472b6; font-weight: 800; margin-bottom: 4px;">
-          🎲 ARAM MAYHEM · ${esc(st.mayhem.champion?.name || st.championName)} (Tier debajo de cada aumento)
+        <div class="mono" style="font-size: 0.68rem; color: #f472b6; font-weight: 800; margin-bottom: 4px; display:flex; align-items:center; gap:6px;">
+          ${uiIcon('hexagon', 13)}<span>ARAM MAYHEM · ${esc(st.mayhem.champion?.name || st.championName)} (Tier debajo de cada aumento)</span>
         </div>
         <div class="ov-inline-mayhem-row">
           ${st.mayhem.offeredCards.map(c => {
@@ -8031,7 +8087,7 @@ async function initOverlaysTab() {
   const applyEditUi = active => {
     overlayUiState.editMode = Boolean(active);
     if (!editBtn) return;
-    editBtn.textContent = overlayUiState.editMode ? '🔒 Bloquear Posición' : '✋ Mover Overlays';
+    editBtn.innerHTML = overlayUiState.editMode ? `${uiIcon('lock', 13)}<span>Bloquear Posición</span>` : `${uiIcon('hand', 13)}<span>Mover Overlays</span>`;
     editBtn.classList.toggle('btn-emerald', overlayUiState.editMode);
     editBtn.classList.toggle('btn-gold', !overlayUiState.editMode);
   };
@@ -8099,9 +8155,7 @@ async function initOverlaysTab() {
   const screenBtn = document.getElementById('ovScreenPreviewBtn');
   screenBtn?.addEventListener('click', () => {
     overlayUiState.screenPreview = !overlayUiState.screenPreview;
-    screenBtn.textContent = overlayUiState.screenPreview
-      ? '👁 Proyectar: ON'
-      : '👁 Proyectar: OFF';
+    screenBtn.innerHTML = `${uiIcon('eye', 13)}<span>${overlayUiState.screenPreview ? 'Proyectar: ON' : 'Proyectar: OFF'}</span>`;
     screenBtn.classList.toggle('btn-emerald', overlayUiState.screenPreview);
     refreshOverlaysPreview();
   });
@@ -8311,7 +8365,7 @@ function renderMayhemTab() {
           </div>
         ` : ''}
 
-        <button class="btn btn-xs mayhem-import-single-btn" data-build-rank="${b.rank}" style="margin-top: auto; align-self: flex-start;">📥 Importar Build #${b.rank} al LoL</button>
+        <button class="btn btn-xs mayhem-import-single-btn" data-build-rank="${b.rank}" style="margin-top: auto; align-self: flex-start;">${uiIcon('download', 12)}<span>Importar Build #${b.rank} al LoL</span></button>
       </div>
     `).join('');
 
@@ -8362,7 +8416,7 @@ function renderMayhemTab() {
   if (combosEl) {
     const combos = g.combos || [];
     combosEl.innerHTML = combos.length ? `
-      <div style="font-size: 0.76rem; font-weight: 700; color: var(--gold); margin-bottom: 6px;">🔥 Mejores Combos de 2 Aumentos en ${esc(ch.name)}:</div>
+      <div style="font-size: 0.76rem; font-weight: 700; color: var(--gold); margin-bottom: 6px; display:flex; align-items:center; gap:6px;">${uiIcon('flame', 14)}<span>Mejores Combos de 2 Aumentos en ${esc(ch.name)}:</span></div>
       <div style="display: flex; flex-wrap: wrap; gap: 6px;">
         ${combos.slice(0, 6).map(c => `
           <div style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 8px; background: var(--bg-base); border: 1px solid var(--border-bright); font-size: 0.72rem;">
@@ -8435,12 +8489,12 @@ async function initMayhemTab() {
     if (simMayhem) simMayhem.checked = true;
     const screenBtn = document.getElementById('ovScreenPreviewBtn');
     if (screenBtn) {
-      screenBtn.textContent = overlayUiState.screenPreview ? '👁 Proyectar: ON' : '👁 Proyectar: OFF';
+      screenBtn.innerHTML = `${uiIcon('eye', 13)}<span>${overlayUiState.screenPreview ? 'Proyectar: ON' : 'Proyectar: OFF'}</span>`;
       screenBtn.classList.toggle('btn-emerald', overlayUiState.screenPreview);
     }
     const projBtn = document.getElementById('mayhemProjectOverlayBtn');
     if (projBtn) {
-      projBtn.textContent = overlayUiState.screenPreview ? '👁 Ocultar Overlay Simulado' : '👁 Simular Overlay en Pantalla';
+      projBtn.innerHTML = `${uiIcon('eye', 13)}<span>${overlayUiState.screenPreview ? 'Ocultar Overlay Simulado' : 'Simular Overlay en Pantalla'}</span>`;
       projBtn.classList.toggle('btn-emerald', overlayUiState.screenPreview);
     }
     await refreshOverlaysPreview();
@@ -8486,16 +8540,16 @@ function renderMacroStudioState(st, explicitError = '') {
 
   if (statusBadge) {
     if (macroStudioUiState.busy) {
-      statusBadge.textContent = '⏳ CONECTANDO...';
+      statusBadge.textContent = 'CONECTANDO...';
       statusBadge.className = 'phase-pill';
     } else if (!running) {
-      statusBadge.textContent = '⚪ APAGADO';
+      statusBadge.textContent = 'APAGADO';
       statusBadge.className = 'phase-pill';
     } else if (enabled) {
-      statusBadge.textContent = '🟢 MOTOR ACTIVO';
+      statusBadge.textContent = 'MOTOR ACTIVO';
       statusBadge.className = 'phase-pill phase-pill-live';
     } else {
-      statusBadge.textContent = '🟡 MOTOR EN PAUSA';
+      statusBadge.textContent = 'MOTOR EN PAUSA';
       statusBadge.className = 'phase-pill';
     }
   }
@@ -8518,12 +8572,12 @@ function renderMacroStudioState(st, explicitError = '') {
 
   if (toggleBtn) {
     toggleBtn.disabled = !running || macroStudioUiState.busy;
-    toggleBtn.textContent = enabled ? `⏸ Pausar (${panicKey})` : `▶ Activar (${panicKey})`;
+    toggleBtn.innerHTML = `${uiIcon(enabled ? 'pause' : 'play', 12)}<span>${enabled ? `Pausar (${panicKey})` : `Activar (${panicKey})`}</span>`;
   }
   if (panicBtn) panicBtn.disabled = !running || macroStudioUiState.busy;
   if (startBtn) {
     startBtn.disabled = macroStudioUiState.busy;
-    startBtn.textContent = running ? '🔄 Reiniciar' : '▶ Iniciar';
+    startBtn.innerHTML = `${uiIcon(running ? 'refresh' : 'play', 12)}<span>${running ? 'Reiniciar' : 'Iniciar'}</span>`;
   }
   if (stopBtn) stopBtn.disabled = !running || macroStudioUiState.busy;
   if (adminBtn) adminBtn.disabled = macroStudioUiState.busy;

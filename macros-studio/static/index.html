@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TEMPEST // Yasuo Macro & Combo Studio</title>
+  <meta name="description" content="Herramienta avanzada de macros, combos de alta precisión y automatización con interfaz temática de Yasuo.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700;900&family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/index.css">
+</head>
+<body class="theme-classic">
+
+  <!-- ============================================== -->
+  <!-- PANTALLA 1: PUERTA DE ENTRADA (YASUO GATEWAY) -->
+  <!-- ============================================== -->
+  <section id="screen-gateway" class="gateway-screen">
+    <div class="gateway-bg" id="gateway-bg"></div>
+    <div class="gateway-overlay"></div>
+    <canvas id="particles-canvas" class="particles-canvas"></canvas>
+
+    <!-- Barra superior de Skins -->
+    <header class="gateway-header">
+      <div class="brand-chip">
+        <span class="rune-icon">✧</span>
+        <span class="brand-text">IONIAN BLADEWORKS</span>
+      </div>
+      <div class="skin-selector-bar">
+        <span class="skin-label">ASPECTO VISUAL:</span>
+        <div class="skin-pills">
+          <button class="skin-pill active" data-skin="classic" id="skin-classic-btn">Clásico</button>
+          <button class="skin-pill" data-skin="nightbringer" id="skin-nightbringer-btn">Anochecer</button>
+          <button class="skin-pill" data-skin="spirit_blossom" id="skin-spirit-btn">Flor Espiritual</button>
+          <button class="skin-pill" data-skin="inkshadow" id="skin-ink-btn">Tinta Sombría</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Contenido Central Hero -->
+    <main class="gateway-hero">
+      <div class="hero-crest">
+        <div class="crest-ring"></div>
+        <img src="/static/assets/yasuo_square.png" alt="Yasuo Icon" class="hero-avatar" id="hero-avatar-img">
+        <div class="mastery-badge" title="Maestría 7 de Yasuo">7</div>
+      </div>
+
+      <div class="hero-titles">
+        <span class="hero-kicker">SUITE DE COMBOS Y MACROS DE ALTA PRECISIÓN</span>
+        <h1 class="hero-title">TEMPEST <span class="accent-text">// YASUO</span></h1>
+        <p class="hero-quote">"El honor está en el corazón, no en el nombre. La espada sigue el camino del viento."</p>
+      </div>
+
+      <div class="hero-tags">
+        <div class="tag-badge"><span class="icon">⚡</span> ScanCodes Hardware DirectX</div>
+        <div class="tag-badge"><span class="icon">🎯</span> Precisión al Milisegundo</div>
+        <div class="tag-badge"><span class="icon">🔴</span> Grabadora de Teclas en Vivo</div>
+        <div class="tag-badge"><span class="icon">🛡️</span> Jitter de Humanización</div>
+      </div>
+
+      <div class="hero-cta">
+        <button id="btn-enter-hub" class="btn-primary-hero">
+          <span class="btn-glint"></span>
+          <span class="btn-icon">⚔️</span>
+          <span class="btn-text">ENTRAR AL TEMPLO DE MACROS</span>
+          <span class="btn-arrow">→</span>
+        </button>
+      </div>
+    </main>
+
+    <footer class="gateway-footer">
+      <div class="footer-meta">
+        <span>Presiona cualquier tecla para continuar o haz clic en Entrar</span>
+      </div>
+    </footer>
+  </section>
+
+  <!-- ============================================== -->
+  <!-- PANTALLA 2: ESTUDIO PRINCIPAL (HUB DE MACROS)  -->
+  <!-- ============================================== -->
+  <section id="screen-hub" class="hub-screen hidden">
+    <!-- Barra Superior / Header Global -->
+    <header class="hub-header">
+      <div class="hub-brand" id="hub-brand-logo">
+        <div class="brand-avatar-box">
+          <img src="/static/assets/yasuo_square.png" alt="Yasuo" class="header-avatar">
+          <span class="engine-indicator-dot" id="engine-status-dot"></span>
+        </div>
+        <div class="brand-info">
+          <div class="brand-title">TEMPEST <span class="tag-version">v2.4</span></div>
+          <div class="brand-sub">YASUO COMBO ENGINE</div>
+        </div>
+      </div>
+
+      <!-- Barra de Estado del Motor Global -->
+      <div class="engine-control-panel">
+        <div class="engine-status-card" id="engine-status-box">
+          <span class="status-icon" id="engine-status-icon">🟢</span>
+          <div class="status-texts">
+            <span class="status-title" id="engine-status-title">MOTOR ACTIVO</span>
+            <span class="status-sub">Escuchando hotkeys globales</span>
+          </div>
+          <button id="btn-master-toggle" class="btn-toggle-engine" title="Alternar motor (Atajo F10)">
+            <span class="toggle-state" id="master-toggle-text">DETENER</span>
+            <span class="toggle-key">F10</span>
+          </button>
+        </div>
+
+        <button id="btn-panic-stop" class="btn-panic" title="Parada de Emergencia Inmediata">
+          <span class="panic-icon">🛑</span>
+          <span class="panic-text">PÁNICO</span>
+        </button>
+      </div>
+
+      <!-- Pestañas de Navegación -->
+      <nav class="hub-nav">
+        <button class="nav-tab active" data-tab="tab-macros" id="tab-btn-macros">
+          <span class="tab-icon">🎛️</span>
+          <span class="tab-title">Mis Macros</span>
+          <span class="tab-badge" id="badge-macros-count">0</span>
+        </button>
+        <button class="nav-tab" data-tab="tab-editor" id="tab-btn-editor">
+          <span class="tab-icon">⚡</span>
+          <span class="tab-title">Creador / Grabadora</span>
+        </button>
+        <button class="nav-tab" data-tab="tab-presets" id="tab-btn-presets">
+          <span class="tab-icon">📜</span>
+          <span class="tab-title">Presets de Yasuo</span>
+        </button>
+        <button class="nav-tab" data-tab="tab-sandbox" id="tab-btn-sandbox">
+          <span class="tab-icon">🧪</span>
+          <span class="tab-title">Banco de Pruebas</span>
+        </button>
+        <button class="nav-tab" data-tab="tab-settings" id="tab-btn-settings">
+          <span class="tab-icon">⚙️</span>
+          <span class="tab-title">Ajustes</span>
+        </button>
+      </nav>
+    </header>
+
+    <!-- Contenedor Principal de Pestañas -->
+    <main class="hub-main-content">
+
+      <!-- ============================================== -->
+      <!-- PESTAÑA 1: MIS MACROS (GESTOR DE PERFILES)      -->
+      <!-- ============================================== -->
+      <div id="tab-macros" class="tab-panel active">
+        <div class="panel-topbar">
+          <div class="topbar-left">
+            <h2 class="panel-heading">Mis Macros Activas</h2>
+            <p class="panel-sub">Gestiona tus atajos, activa/desactiva combos o crea nuevas secuencias.</p>
+          </div>
+          <div class="topbar-actions">
+            <button id="btn-new-macro-quick" class="btn-action-gold">
+              <span>+</span> Nueva Macro
+            </button>
+            <button id="btn-export-macros" class="btn-action-secondary" title="Descargar macros en archivo JSON">
+              <span>📤</span> Exportar JSON
+            </button>
+            <label class="btn-action-secondary file-upload-label" title="Cargar macros desde archivo JSON">
+              <span>📥</span> Importar JSON
+              <input type="file" id="input-import-json" accept=".json" style="display: none;">
+            </label>
+            <button id="btn-reset-presets" class="btn-action-danger" title="Restaurar a los presets originales de Yasuo">
+              <span>🔄</span> Restaurar Presets
+            </button>
+          </div>
+        </div>
+
+        <!-- Estadísticas Rápidas -->
+        <div class="quick-stats-row">
+          <div class="stat-card">
+            <span class="stat-label">Macros Habilitadas</span>
+            <span class="stat-value" id="stat-enabled-count">0</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Tecla de Pánico / Master</span>
+            <span class="stat-value accent" id="stat-panic-key">F10</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Controlador de Entrada</span>
+            <span class="stat-value success">DirectX ScanCodes</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Jitter Humano</span>
+            <span class="stat-value info" id="stat-jitter-val">±4ms</span>
+          </div>
+        </div>
+
+        <!-- Rejilla de Macros -->
+        <div class="macros-grid" id="macros-container">
+          <!-- Tarjetas renderizadas dinámicamente con JS -->
+        </div>
+      </div>
+
+      <!-- ============================================== -->
+      <!-- PESTAÑA 2: CREADOR & GRABADORA EN VIVO         -->
+      <!-- ============================================== -->
+      <div id="tab-editor" class="tab-panel">
+        <div class="editor-layout">
+          <!-- Columna Izquierda: Configuración de la Macro -->
+          <div class="editor-sidebar">
+            <div class="sidebar-box">
+              <h3 class="box-title">Configuración de Macro</h3>
+              
+              <div class="form-group">
+                <label for="edit-macro-name" class="form-label">Nombre de la Macro</label>
+                <input type="text" id="edit-macro-name" class="form-input" placeholder="Ej: Yasuo Beyblade Veloz" value="Nueva Macro">
+              </div>
+
+              <div class="form-group">
+                <label for="edit-macro-desc" class="form-label">Descripción</label>
+                <input type="text" id="edit-macro-desc" class="form-input" placeholder="Descripción de la jugada..." value="Secuencia personalizada">
+              </div>
+
+              <div class="form-row">
+                <div class="form-group flex-1">
+                  <label class="form-label">Tecla Disparadora (Trigger)</label>
+                  <button type="button" id="btn-bind-trigger" class="btn-key-capture">
+                    <span class="key-badge" id="current-trigger-key">T</span>
+                    <span class="key-hint">Haz clic para cambiar</span>
+                  </button>
+                </div>
+                <div class="form-group flex-1">
+                  <label for="edit-macro-mode" class="form-label">Modo de Ejecución</label>
+                  <select id="edit-macro-mode" class="form-select">
+                    <option value="once">Pulsación Única (1x)</option>
+                    <option value="hold">Repetir al Mantener</option>
+                    <option value="toggle">Alternar (Toggle On/Off)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <div class="slider-header">
+                  <label for="edit-macro-jitter" class="form-label">Jitter de Humanización</label>
+                  <span class="slider-badge" id="jitter-display">4 ms</span>
+                </div>
+                <input type="range" id="edit-macro-jitter" min="0" max="30" value="4" class="form-slider">
+                <span class="form-hint">Añade pequeñas variaciones aleatorias de tiempo para emular pulsaciones humanas naturales.</span>
+              </div>
+
+              <!-- Grabadora en Vivo -->
+              <div class="live-recorder-panel" id="recorder-panel">
+                <div class="recorder-header">
+                  <span class="rec-title">🔴 Grabadora en Vivo</span>
+                  <span class="rec-status" id="rec-status-tag">Inactiva</span>
+                </div>
+                <p class="rec-desc">Presiona "Grabar", teclea tu combo o clics en vivo, y el sistema capturará automáticamente las teclas y los milisegundos de espera exactos.</p>
+                <button type="button" id="btn-toggle-record" class="btn-record">
+                  <span class="rec-dot"></span>
+                  <span id="btn-record-text">Iniciar Grabación</span>
+                </button>
+              </div>
+
+              <!-- Botones de Guardar / Probar -->
+              <div class="sidebar-actions">
+                <button id="btn-save-macro" class="btn-action-gold full-width">
+                  💾 Guardar Macro
+                </button>
+                <button id="btn-test-current" class="btn-action-secondary full-width">
+                  ▶️ Probar Secuencia Ahora
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Columna Derecha: Timeline Visual de Acciones -->
+          <div class="editor-main">
+            <div class="timeline-box">
+              <div class="timeline-header">
+                <div>
+                  <h3 class="box-title">Timeline Visual de la Secuencia</h3>
+                  <p class="timeline-sub">Orden cronológico de ejecución paso a paso.</p>
+                </div>
+                <div class="timeline-stats">
+                  <span class="badge-time" id="total-combo-time">Duración total: ~0 ms</span>
+                  <span class="badge-steps" id="total-steps-count">0 pasos</span>
+                </div>
+              </div>
+
+              <!-- Atajos Rápidos de Habilidades de Yasuo -->
+              <div class="quick-spells-bar">
+                <span class="quick-label">Añadir Rápido Yasuo:</span>
+                <button class="spell-chip" data-spell="q">
+                  <img src="/static/assets/spell_q.png" alt="Q"> + Q (Tempestad)
+                </button>
+                <button class="spell-chip" data-spell="w">
+                  <img src="/static/assets/spell_w.png" alt="W"> + W (Muro de Viento)
+                </button>
+                <button class="spell-chip" data-spell="e">
+                  <img src="/static/assets/spell_e.png" alt="E"> + E (Hoja Cortante)
+                </button>
+                <button class="spell-chip" data-spell="r">
+                  <img src="/static/assets/spell_r.png" alt="R"> + R (Último Aliento)
+                </button>
+                <button class="spell-chip special" data-spell="f">
+                  <span class="chip-icon">⚡</span> + Flash (F)
+                </button>
+                <button class="spell-chip special" data-spell="4">
+                  <span class="chip-icon">👁️</span> + Ward (4)
+                </button>
+              </div>
+
+              <!-- Botones para agregar pasos manuales -->
+              <div class="action-add-bar">
+                <button id="btn-add-keypress" class="btn-add-action">
+                  <span>⌨️</span> + Tecla Completa (Pulsar)
+                </button>
+                <button id="btn-add-delay" class="btn-add-action">
+                  <span>⏳</span> + Retardo / Delay (ms)
+                </button>
+                <button id="btn-add-mouse" class="btn-add-action">
+                  <span>🖱️</span> + Clic de Ratón
+                </button>
+                <button id="btn-add-keydown" class="btn-add-action-secondary">
+                  <span>⬇️</span> + Tecla Bajar
+                </button>
+                <button id="btn-add-keyup" class="btn-add-action-secondary">
+                  <span>⬆️</span> + Tecla Subir
+                </button>
+              </div>
+
+              <!-- Lista de Pasos del Timeline -->
+              <div class="timeline-actions-list" id="timeline-list">
+                <!-- Se llena con JS -->
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ============================================== -->
+      <!-- PESTAÑA 3: BIBLIOTECA DE PRESETS DE YASUO      -->
+      <!-- ============================================== -->
+      <div id="tab-presets" class="tab-panel">
+        <div class="panel-topbar">
+          <div>
+            <h2 class="panel-heading">Presets y Combos Legendarios de Yasuo</h2>
+            <p class="panel-sub">Mecánicas oficiales de League of Legends preconfiguradas con timings milimétricos.</p>
+          </div>
+        </div>
+
+        <div class="presets-grid" id="presets-container">
+          <!-- Tarjetas de presets generadas con JS -->
+        </div>
+      </div>
+
+      <!-- ============================================== -->
+      <!-- PESTAÑA 4: BANCO DE PRUEBAS / SANDBOX          -->
+      <!-- ============================================== -->
+      <div id="tab-sandbox" class="tab-panel">
+        <div class="sandbox-layout">
+          <div class="sandbox-panel">
+            <h3 class="box-title">Área de Prueba Interactiva</h3>
+            <p class="sandbox-desc">Haz clic en el área inferior y presiona tus atajos de macro (ej: <kbd>T</kbd>, <kbd>C</kbd>, <kbd>X</kbd>) para probar la respuesta en tiempo real.</p>
+            
+            <div class="sandbox-input-box">
+              <label for="sandbox-test-input" class="form-label">Caja de Entrada de Prueba (Escribe o prueba macros aquí):</label>
+              <textarea id="sandbox-test-input" class="sandbox-textarea" placeholder="Haz clic aquí y presiona la tecla de tu macro para ver cómo se digita el combo..."></textarea>
+              <div class="sandbox-input-footer">
+                <button id="btn-clear-sandbox-input" class="btn-action-secondary">Limpiar Texto</button>
+                <span class="sandbox-hint">💡 Recuerda que el motor debe estar en modo ACTIVO (F10).</span>
+              </div>
+            </div>
+
+            <!-- Visualizador de Teclado Rápido -->
+            <div class="virtual-key-radar">
+              <div class="radar-title">Últimas Teclas Detectadas:</div>
+              <div class="radar-keys" id="radar-keys-list">
+                <span class="radar-empty">Ninguna tecla reciente</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="sandbox-panel">
+            <div class="terminal-header">
+              <h3 class="box-title">Consola de Eventos en Tiempo Real</h3>
+              <button id="btn-clear-logs" class="btn-action-secondary small">Limpiar Consola</button>
+            </div>
+            <div class="terminal-body" id="sandbox-terminal">
+              <div class="terminal-line info">[SISTEMA] Motor de macros inicializado correctamente.</div>
+              <div class="terminal-line success">[SISTEMA] Controlador ScanCode DirectX activo para emulación en juegos.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ============================================== -->
+      <!-- PESTAÑA 5: AJUSTES Y CONFIGURACIÓN             -->
+      <!-- ============================================== -->
+      <div id="tab-settings" class="tab-panel">
+        <div class="settings-container">
+          <h2 class="panel-heading">Configuración del Sistema</h2>
+
+          <div class="settings-card">
+            <h3 class="settings-group-title">Aspecto Visual & Skin Temático</h3>
+            <p class="settings-group-desc">Elige el estilo visual inspirado en las skins oficiales de Yasuo.</p>
+            <div class="skin-cards-row">
+              <div class="skin-card active" data-skin="classic">
+                <img src="/static/assets/yasuo_classic.jpg" alt="Clásico" class="skin-card-thumb">
+                <span class="skin-card-name">Yasuo Clásico</span>
+                <span class="skin-card-tag">Jonia Tradicional</span>
+              </div>
+              <div class="skin-card" data-skin="nightbringer">
+                <img src="/static/assets/yasuo_nightbringer.jpg" alt="Portador del Anochecer" class="skin-card-thumb">
+                <span class="skin-card-name">Portador del Anochecer</span>
+                <span class="skin-card-tag">Fuego y Caos</span>
+              </div>
+              <div class="skin-card" data-skin="spirit_blossom">
+                <img src="/static/assets/yasuo_spirit_blossom.jpg" alt="Flor Espiritual" class="skin-card-thumb">
+                <span class="skin-card-name">Flor Espiritual</span>
+                <span class="skin-card-tag">Místico y Viento Suave</span>
+              </div>
+              <div class="skin-card" data-skin="inkshadow">
+                <img src="/static/assets/yasuo_inkshadow.jpg" alt="Tinta Sombría" class="skin-card-thumb">
+                <span class="skin-card-name">Tinta Sombría</span>
+                <span class="skin-card-tag">Neón y Sombras</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <h3 class="settings-group-title">Atajo Global de Activación / Desactivación (F10)</h3>
+            <p class="settings-group-desc">Tecla global para encender o pausar el motor de macros en cualquier momento, incluso dentro de la partida.</p>
+            <div class="settings-field-inline">
+              <span class="settings-label">Tecla de Activación/Pausa:</span>
+              <button id="btn-change-panic-key" class="btn-key-capture small">
+                <span id="panic-key-display" class="key-badge">F10</span>
+                <span class="key-hint">Cambiar</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <h3 class="settings-group-title">Sonidos de Interfaz</h3>
+            <p class="settings-group-desc">Efectos de sonido sintetizados de espada, clics y activación de combos.</p>
+            <div class="settings-field-inline">
+              <span class="settings-label">Efectos de Sonido Habilitados:</span>
+              <label class="switch">
+                <input type="checkbox" id="check-sound-enabled" checked>
+                <span class="slider round"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <h3 class="settings-group-title">Información Técnica del Motor</h3>
+            <div class="tech-specs-table">
+              <div class="spec-row">
+                <span class="spec-key">Arquitectura de Entrada:</span>
+                <span class="spec-val">Windows SendInput con ScanCodes DirectX Set 1</span>
+              </div>
+              <div class="spec-row">
+                <span class="spec-key">Resolución de Temporizador:</span>
+                <span class="spec-val">Reloj de alta resolución multimedia de Windows (<1ms)</span>
+              </div>
+              <div class="spec-row">
+                <span class="spec-key">Compatibilidad:</span>
+                <span class="spec-val">Aplicaciones de escritorio, pantallas completas y ventanas sin bordes</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </main>
+  </section>
+
+  <!-- Modal para Capturar Tecla Disparadora -->
+  <div id="modal-key-capture" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-icon">⌨️</div>
+      <h3 class="modal-title">PRESIONA CUALQUIER TECLA</h3>
+      <p class="modal-sub">Pulsa en tu teclado la tecla que deseas asignar como disparador (o presiona Escape para cancelar).</p>
+      <div class="capture-pulse-box">
+        <span class="pulse-key-indicator" id="modal-detected-key">ESCUCHANDO...</span>
+      </div>
+      <div class="modal-actions">
+        <button id="btn-cancel-key-capture" class="btn-action-secondary">Cancelar</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -16,7 +16,6 @@ def resolve_default_macro_dir() -> str:
         here if os.path.isfile(os.path.join(here, "server.py")) else "",
         os.path.join(os.path.dirname(coach_root), "Proyectos IA", "lol macors"),
         os.path.join(os.path.dirname(coach_root), "lol macors"),
-        r"C:\Users\desia\Desktop\Proyectos\Proyectos IA\lol macors",
     ]
     for candidate in candidates:
         if candidate and os.path.isfile(os.path.join(candidate, "server.py")):
