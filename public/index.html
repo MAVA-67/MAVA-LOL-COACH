@@ -23,6 +23,10 @@
       </div>
 
       <div class="titlebar-right">
+        <button id="appVersionPill" class="titlebar-pill" title="Versión instalada y actualizaciones en GitHub Releases (MAVA-67/MAVA-LOL-COACH)">
+          <span id="appVersionDot" class="status-dot"></span>
+          <span id="appVersionLabel" class="mono">v1.4.0</span>
+        </button>
         <button id="lcuStatusPill" class="titlebar-pill" title="Estado de conexión con el Cliente de League of Legends (LCU)">
           <span id="lcuStatusDot" class="status-dot"></span>
           <span id="lcuStatusLabel">LoL: Cerrado</span>
@@ -91,6 +95,8 @@
 
       <!-- ÚNICO CONTENEDOR CON SCROLL -->
       <main class="app-main">
+        <div id="appUpdateBanner" class="mava-update-banner" hidden></div>
+
         <!-- TAB LIVE: CHAMP SELECT EN TIEMPO REAL (%) + IMPORTADOR AL CLIENTE -->
         <section id="tab-live" class="tab-panel active">
           <div id="liveInGameBanner" hidden></div>
@@ -151,6 +157,11 @@
                   <span>Scouting 10</span>
                 </button>
                 <button id="toggleAutoRoleBtn" type="button" class="btn btn-xs btn-emerald">Auto-Rol: ON</button>
+                <label class="switch" title="Importar build y runas automáticamente al pickear campeón en Champ Select">
+                  <input type="checkbox" id="autoImportLoadoutCheck" checked />
+                  <span class="switch-track"></span>
+                  <span class="switch-lbl">Auto-Import</span>
+                </label>
                 <label class="switch" title="Sincronizar automáticamente con Champ Select abierto">
                   <input type="checkbox" id="autoSyncLcuCheck" checked />
                   <span class="switch-track"></span>
@@ -969,6 +980,90 @@
                 <span>Configurar Google Gemini API Key</span>
               </button>
             </div>
+          </div>
+        </div>
+
+        <!-- CARD 3: AUTO-IMPORT BUILDS & RUNAS EN CHAMP SELECT -->
+        <div class="panel-card">
+          <div class="section-head">
+            <div>
+              <div class="section-title">Auto-Importar Builds y Runas al Pickear</div>
+              <div class="section-sub">Aplica tu página de runas y conjunto de objetos automáticamente al elegir campeón</div>
+            </div>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 0.72rem;">
+            <label class="switch">
+              <input type="checkbox" id="settingsAutoImportEnabled" checked />
+              <span class="switch-track"></span>
+              <span class="switch-lbl" style="font-size: 0.8rem; font-weight: 700;">Activar importación automática en Champ Select</span>
+            </label>
+            <div class="settings-toggle-grid">
+              <label class="switch">
+                <input type="checkbox" id="settingsAutoImportBuild" checked />
+                <span class="switch-track"></span>
+                <span class="switch-lbl">Importar Build (Item Set LoL)</span>
+              </label>
+              <label class="switch">
+                <input type="checkbox" id="settingsAutoImportRunes" checked />
+                <span class="switch-track"></span>
+                <span class="switch-lbl">Importar Página de Runas</span>
+              </label>
+              <label class="switch">
+                <input type="checkbox" id="settingsAutoImportSpells" />
+                <span class="switch-track"></span>
+                <span class="switch-lbl">Equipar Hechizos (Flash siempre en F)</span>
+              </label>
+            </div>
+            <div class="settings-select-row">
+              <div>
+                <div class="kpi-label" style="margin-bottom: 4px;">Momento de importación</div>
+                <select id="settingsAutoImportTrigger" class="select-dark" style="width: 100%;">
+                  <option value="lock" selected>Al fijar campeón (Lock-In · Recomendado)</option>
+                  <option value="hover">Al seleccionar (Hover o Lock-In)</option>
+                </select>
+              </div>
+              <div>
+                <div class="kpi-label" style="margin-bottom: 4px;">Build preferida a importar</div>
+                <select id="settingsAutoImportBuildMode" class="select-dark" style="width: 100%;">
+                  <option value="auto" selected>Automática (Contra Matchup si hay rival)</option>
+                  <option value="comp">2. Más Común (LoLalytics)</option>
+                  <option value="lane">1. Mayor Winrate (LoLalytics)</option>
+                  <option value="snowball">3. Contra Matchup (LoLalytics)</option>
+                </select>
+              </div>
+            </div>
+            <div id="settingsAutoImportStatus" class="settings-status-note">En espera de Champ Select...</div>
+          </div>
+        </div>
+
+        <!-- CARD 4: REPOSITORIO GITHUB & AUTO-ACTUALIZACIÓN -->
+        <div class="panel-card">
+          <div class="section-head">
+            <div>
+              <div class="section-title">GitHub Releases &amp; Auto-Actualización</div>
+              <div class="section-sub">Conectado a <a id="settingsUpdateRepoLink" href="https://github.com/MAVA-67/MAVA-LOL-COACH/releases" target="_blank" rel="noopener" style="color: var(--cyan); font-weight: 700;">MAVA-67/MAVA-LOL-COACH</a></div>
+            </div>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 0.72rem;">
+            <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+              <span class="badge badge-cyan mono" id="settingsCurrentVersion">v1.4.0</span>
+              <span class="badge mono" id="settingsUpdateRuntime">Detectando entorno...</span>
+            </div>
+            <div>
+              <div class="kpi-label" style="margin-bottom: 4px;">Modo al detectar nueva versión en GitHub Releases</div>
+              <select id="settingsUpdateMode" class="select-dark" style="width: 100%;">
+                <option value="auto" selected>Automático: descargar e instalar fuera de partida (con advertencia)</option>
+                <option value="notify">Solo mostrar advertencia de nueva versión</option>
+                <option value="manual">Manual (solo al buscar manualmente)</option>
+              </select>
+            </div>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+              <button id="settingsCheckUpdateBtn" type="button" class="btn btn-primary btn-xs">↻ Buscar actualizaciones</button>
+              <button id="settingsApplyUpdateBtn" type="button" class="btn btn-emerald btn-xs" hidden>⬇ Actualizar ahora</button>
+              <button id="settingsGitPullBtn" type="button" class="btn btn-gold btn-xs" hidden>🔄 Actualizar repo (git pull) + Reiniciar</button>
+              <a id="settingsOpenReleasesLink" href="https://github.com/MAVA-67/MAVA-LOL-COACH/releases" target="_blank" rel="noopener" class="btn btn-xs">Releases GitHub ↗</a>
+            </div>
+            <div id="settingsUpdateStatusBox" class="settings-status-note">Comprobando estado del repositorio...</div>
           </div>
         </div>
       </div>

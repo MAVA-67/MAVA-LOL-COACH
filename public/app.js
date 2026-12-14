@@ -150,6 +150,19 @@ const state = {
     lcuClient: null,
     toast: null
   },
+  autoImport: {
+    config: {
+      enabled: true,
+      importBuild: true,
+      importRunes: true,
+      importSpells: false,
+      triggerOn: 'lock',
+      preferredBuildMode: 'auto'
+    },
+    lastSeenEventId: 0,
+    lastEvent: null
+  },
+  appUpdater: null,
   championPool: {
     suggestOutsidePool: true,
     mains: [
@@ -364,6 +377,7 @@ async function init() {
 
   bindGlobalEvents();
   bindYtmDesktopBridge();
+  initAutoImportAndUpdater();
   try {
     const staticRes = await fetch('/api/static-data').then(r => r.json());
     state.staticData = staticRes;
@@ -5507,6 +5521,9 @@ async function pollLiveLolClient() {
     }
 
     state.liveDraft.lcuClient = data.client;
+    if (data.autoImport) {
+      applyAutoImportPublicState(data.autoImport, { notifyInToast: true });
+    }
     const prevPhase = state.liveDraft.prevLolPhase || '';
     const nextPhase = data.client.phase || 'Offline';
     state.liveDraft.prevLolPhase = nextPhase;
@@ -6326,6 +6343,7 @@ async function syncDraftBuildSelectionToServer(champDdKey, activeBuild) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        championId: Number(state.liveDraft?.myPick?.championId || 0),
         champDdKey: champDdKey || '',
         buildMode: activeBuild.mode || state.liveDraft.buildMode || 'comp',
         buildLabel: activeBuild.label || activeBuild.selectedRouteName || '',
@@ -6351,6 +6369,7 @@ async function importAllToClient(buildObj, ddKey) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        championId: Number(state.liveDraft?.myPick?.championId || 0),
         itemSet: buildObj.itemSetJson,
         champDdKey: ddKey,
         buildMode: buildObj.mode || state.liveDraft.buildMode || 'comp',
@@ -6369,7 +6388,10 @@ async function importAllToClient(buildObj, ddKey) {
     const res = await fetch('/api/live/import-runes', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ runes: buildObj.runes })
+      body: JSON.stringify({
+        championId: Number(state.liveDraft?.myPick?.championId || 0),
+        runes: buildObj.runes
+      })
     }).then(r => r.json());
     if (res.error) throw new Error(res.error);
     lines.push(`✓ Runas: ${res.pageName}`);
@@ -6880,6 +6902,7 @@ function renderLiveEvaluationOutput() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          championId: Number(c.id || state.liveDraft?.myPick?.championId || 0),
           itemSet: activeB.itemSetJson,
           champDdKey: c.ddKey,
           buildMode: activeB.mode || state.liveDraft.buildMode || 'comp',
@@ -6902,7 +6925,10 @@ function renderLiveEvaluationOutput() {
       const res = await fetch('/api/live/import-runes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ runes: activeB.runes })
+        body: JSON.stringify({
+          championId: Number(c.id || state.liveDraft?.myPick?.championId || 0),
+          runes: activeB.runes
+        })
       }).then(r => r.json());
       if (res.error) throw new Error(res.error);
       state.liveDraft.toast = `✓ Runas «${res.pageName}» activadas en tu Cliente LoL.`;
@@ -8707,6 +8733,374 @@ async function ensureMacroStudioTabReady() {
   const st = await refreshMacroStudioStatus();
   if (st?.installed && !st.running && !macroStudioUiState.userStopped && !macroStudioUiState.busy) {
     await callMacroStudioAction('/api/macro-studio/start');
+  }
+}
+
+// ==================== AUTO-IMPORT ON PICK + GITHUB RELEASES UPDATER ====================
+function renderAutoImportControls() {
+  const cfg = state.autoImport?.config || {};
+  const liveChk = document.getElementById('autoImportLoadoutCheck');
+  if (liveChk) liveChk.checked = cfg.enabled !== false;
+
+  const sEnabled = document.getElementById('settingsAutoImportEnabled');
+  const sBuild = document.getElementById('settingsAutoImportBuild');
+  const sRunes = document.getElementById('settingsAutoImportRunes');
+  const sSpells = document.getElementById('settingsAutoImportSpells');
+  const sTrig = document.getElementById('settingsAutoImportTrigger');
+  const sMode = document.getElementById('settingsAutoImportBuildMode');
+  const sNote = document.getElementById('settingsAutoImportStatus');
+
+  if (sEnabled) sEnabled.checked = cfg.enabled !== false;
+  if (sBuild) {
+    sBuild.checked = cfg.importBuild !== false;
+    sBuild.disabled = cfg.enabled === false;
+  }
+  if (sRunes) {
+    sRunes.checked = cfg.importRunes !== false;
+    sRunes.disabled = cfg.enabled === false;
+  }
+  if (sSpells) {
+    sSpells.checked = Boolean(cfg.importSpells);
+    sSpells.disabled = cfg.enabled === false;
+  }
+  if (sTrig) {
+    sTrig.value = cfg.triggerOn || 'lock';
+    sTrig.disabled = cfg.enabled === false;
+  }
+  if (sMode) {
+    sMode.value = cfg.preferredBuildMode || 'auto';
+    sMode.disabled = cfg.enabled === false;
+  }
+  if (sNote) {
+    const ev = state.autoImport?.lastEvent;
+    if (cfg.enabled === false) {
+      sNote.textContent = 'Desactivado · Actívalo aquí o con el interruptor Auto-Import en En Vivo.';
+    } else if (ev?.summary) {
+      sNote.innerHTML = `<span style="color:#6ee7b7; font-weight:700;">✓ ${esc(ev.summary)}</span>${ev.error ? `<br><span style="color:#fca5a5;">${esc(ev.error)}</span>` : ''}`;
+    } else if (ev?.error) {
+      sNote.innerHTML = `<span style="color:#fca5a5;">✕ ${esc(ev.error)}</span>`;
+    } else {
+      sNote.textContent = `Activo (${cfg.triggerOn === 'hover' ? 'al preseleccionar o fijar' : 'al fijar campeón'}) · Se importará automáticamente al pickear en LoL.`;
+    }
+  }
+}
+
+function applyAutoImportPublicState(pubState, { notifyInToast = false } = {}) {
+  if (!pubState || typeof pubState !== 'object') return;
+  if (pubState.config) state.autoImport.config = { ...pubState.config };
+  const ev = pubState.lastEvent || null;
+  state.autoImport.lastEvent = ev;
+  renderAutoImportControls();
+
+  if (notifyInToast && ev?.id && ev.id !== state.autoImport.lastSeenEventId) {
+    state.autoImport.lastSeenEventId = ev.id;
+    const msg = ev.summary
+      ? `⚡ ${ev.summary}${ev.error ? ` (${ev.error})` : ''}`
+      : (ev.error ? `✕ Auto-Import: ${ev.error}` : '');
+    if (msg) {
+      state.liveDraft.toast = msg;
+      if (state.liveDraft.evaluation && state.selectedTab === 'live') {
+        renderLiveEvaluationOutput();
+      }
+    }
+  }
+}
+
+async function saveAutoImportPatch(patch) {
+  try {
+    const res = await fetch('/api/live/auto-import/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch || {})
+    }).then(r => r.json());
+    applyAutoImportPublicState(res, { notifyInToast: false });
+  } catch { /* ignore */ }
+}
+
+function fmtBytesMb(bytes) {
+  const b = Number(bytes || 0);
+  if (b <= 0) return '0 MB';
+  return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+async function triggerUpdaterAction(action, payload = null) {
+  const d = window.mavaDesktop;
+  try {
+    if (action === 'check') {
+      const st = d?.checkForUpdates
+        ? await d.checkForUpdates(true)
+        : await fetch('/api/app/update/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ force: true }) }).then(r => r.json());
+      if (st) renderAppUpdaterState(st);
+      return st;
+    }
+    if (action === 'config') {
+      const st = d?.setUpdateConfig
+        ? await d.setUpdateConfig(payload || {})
+        : await fetch('/api/app/update/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload || {}) }).then(r => r.json());
+      if (st) renderAppUpdaterState(st);
+      return st;
+    }
+    if (action === 'download') {
+      const st = d?.downloadUpdate
+        ? await d.downloadUpdate()
+        : await fetch('/api/app/update/download', { method: 'POST' }).then(r => r.json());
+      if (st) renderAppUpdaterState(st);
+      return st;
+    }
+    if (action === 'install') {
+      if (d?.installUpdateNow) {
+        await d.installUpdateNow();
+      } else {
+        const relUrl = state.appUpdater?.selectedAsset?.downloadUrl || state.appUpdater?.latestRelease?.htmlUrl || 'https://github.com/MAVA-67/MAVA-LOL-COACH/releases';
+        window.open(relUrl, '_blank', 'noopener');
+      }
+      return null;
+    }
+    if (action === 'cancelInstall') {
+      const st = d?.cancelAutoInstall ? await d.cancelAutoInstall() : null;
+      if (st) renderAppUpdaterState(st);
+      return st;
+    }
+    if (action === 'gitPull') {
+      if (d?.gitPullAndRestart) {
+        const res = await d.gitPullAndRestart();
+        if (res && !res.ok && state.appUpdater) {
+          renderAppUpdaterState({ ...state.appUpdater, lastError: res.error || 'Error en git pull' });
+        }
+      }
+      return null;
+    }
+  } catch (err) {
+    if (state.appUpdater) {
+      renderAppUpdaterState({ ...state.appUpdater, status: 'error', lastError: err.message });
+    }
+  }
+  return null;
+}
+
+function renderAppUpdaterState(st) {
+  if (!st || typeof st !== 'object') return;
+  state.appUpdater = st;
+  const curVer = st.currentVersion || '1.4.0';
+  const latestVer = st.latestVersion || '';
+  const hasUpdate = Boolean(st.hasUpdate && latestVer);
+  const relUrl = st.latestRelease?.htmlUrl || `https://github.com/${st.config?.repo || 'MAVA-67/MAVA-LOL-COACH'}/releases`;
+  const isPackaged = Boolean(st.runtime?.isPackaged);
+  const isPortable = Boolean(st.runtime?.isPortable);
+  const canGit = Boolean(st.runtime?.canGitUpdate);
+
+  // 1. Titlebar Version Pill
+  const pill = document.getElementById('appVersionPill');
+  const dot = document.getElementById('appVersionDot');
+  const lbl = document.getElementById('appVersionLabel');
+  if (pill && dot && lbl) {
+    pill.classList.remove('is-update', 'is-downloading', 'is-ready');
+    dot.classList.remove('online');
+    if (st.status === 'downloading') {
+      pill.classList.add('is-downloading');
+      dot.classList.add('online');
+      lbl.textContent = `⬇ ${st.downloadProgressPct || 0}% · v${latestVer}`;
+      pill.title = `Descargando actualización v${latestVer} (${fmtBytesMb(st.downloadedBytes)} / ${fmtBytesMb(st.totalBytes)})`;
+    } else if (st.status === 'downloaded' && hasUpdate) {
+      pill.classList.add('is-ready');
+      dot.classList.add('online');
+      lbl.textContent = st.autoInstallSecondsLeft > 0
+        ? `↻ Instalar en ${st.autoInstallSecondsLeft}s`
+        : `✓ v${latestVer} lista`;
+      pill.title = `Versión v${latestVer} lista para instalar`;
+    } else if (hasUpdate) {
+      pill.classList.add('is-update');
+      lbl.textContent = `⬆ Nueva v${latestVer}`;
+      pill.title = `Nueva versión v${latestVer} disponible (actual v${curVer}) · Clic para ver`;
+    } else {
+      dot.classList.add('online');
+      lbl.textContent = `v${curVer}`;
+      pill.title = `Versión actual v${curVer} · GitHub MAVA-67/MAVA-LOL-COACH`;
+    }
+  }
+
+  // 2. Top Alert Banner (visible when new version detected & not dismissed, OR downloading / downloaded)
+  const banner = document.getElementById('appUpdateBanner');
+  if (banner) {
+    const showBanner = Boolean(
+      (hasUpdate && !st.isDismissed) ||
+      st.status === 'downloading' ||
+      st.status === 'downloaded' ||
+      st.status === 'installing'
+    );
+    if (!showBanner) {
+      banner.hidden = true;
+      banner.innerHTML = '';
+    } else {
+      banner.hidden = false;
+      banner.classList.toggle('is-ready', st.status === 'downloaded' || st.status === 'installing');
+      const modeHint = st.status === 'downloading'
+        ? `Descargando ${esc(st.selectedAsset?.name || 'instalador')} (${fmtBytesMb(st.downloadedBytes)} / ${fmtBytesMb(st.totalBytes)})...`
+        : st.status === 'downloaded'
+          ? (st.autoInstallSecondsLeft > 0
+              ? `Actualización descargada y lista. Instalando automáticamente en ${st.autoInstallSecondsLeft}s...`
+              : isPackaged
+                ? 'Actualización descargada. Pulsa "Instalar y reiniciar" para aplicar.'
+                : 'Instalador descargado en la carpeta updates/ de la app.')
+          : st.status === 'installing'
+            ? 'Cerrando app e instalando actualización...'
+            : isPackaged
+              ? `Hay un release nuevo disponible (actual: v${curVer} → nuevo: v${latestVer}).`
+              : `Hay un release nuevo en GitHub (actual: v${curVer} → v${latestVer})${st.gitAheadBehind?.behind ? ` · ${st.gitAheadBehind.behind} commit(s) detrás` : ''}.`;
+
+      let actionButtonsHtml = '';
+      if (st.status === 'downloaded' && isPackaged) {
+        actionButtonsHtml += `<button type="button" class="btn btn-emerald btn-xs" id="updInstallNowBtn">↻ Instalar y reiniciar</button>`;
+        if (st.autoInstallSecondsLeft > 0) {
+          actionButtonsHtml += `<button type="button" class="btn btn-xs" id="updCancelCountdownBtn">Posponer</button>`;
+        }
+      } else if (st.status !== 'downloading' && st.status !== 'installing') {
+        if (canGit) {
+          actionButtonsHtml += `<button type="button" class="btn btn-gold btn-xs" id="updGitPullBtn">🔄 Actualizar repo + Reiniciar</button>`;
+        }
+        if (st.selectedAsset?.downloadUrl) {
+          actionButtonsHtml += `<button type="button" class="btn btn-emerald btn-xs" id="updDownloadBtn">⬇ ${isPackaged ? 'Descargar e Instalar' : 'Descargar .exe'}</button>`;
+        }
+      }
+      actionButtonsHtml += `<a href="${esc(relUrl)}" target="_blank" rel="noopener" class="btn btn-xs">Ver Release ↗</a>`;
+      if (st.status !== 'downloading' && st.status !== 'installing') {
+        actionButtonsHtml += `<button type="button" class="btn btn-xs" id="updDismissBtn" title="Ocultar aviso para esta versión">Ignorar</button>`;
+      }
+
+      banner.innerHTML = `
+        <div class="mava-update-left">
+          <div class="mava-update-title">
+            <span class="badge ${st.status === 'downloaded' ? 'badge-emerald' : 'badge-gold'} mono">${st.status === 'downloaded' ? 'LISTA' : st.status === 'downloading' ? 'DESCARGANDO' : 'NUEVA VERSIÓN'}</span>
+            <span>MAVA LoL Coach v${esc(latestVer)}</span>
+          </div>
+          <div class="mava-update-sub">${esc(modeHint)}</div>
+          ${st.status === 'downloading' ? `
+            <div class="mava-update-progress"><div class="mava-update-progress-fill" style="width:${Math.max(4, st.downloadProgressPct || 0)}%;"></div></div>
+          ` : ''}
+        </div>
+        <div class="mava-update-actions">${actionButtonsHtml}</div>
+      `;
+
+      document.getElementById('updDownloadBtn')?.addEventListener('click', () => triggerUpdaterAction('download'));
+      document.getElementById('updInstallNowBtn')?.addEventListener('click', () => triggerUpdaterAction('install'));
+      document.getElementById('updCancelCountdownBtn')?.addEventListener('click', () => triggerUpdaterAction('cancelInstall'));
+      document.getElementById('updGitPullBtn')?.addEventListener('click', () => triggerUpdaterAction('gitPull'));
+      document.getElementById('updDismissBtn')?.addEventListener('click', () => {
+        triggerUpdaterAction('config', { dismissedVersion: latestVer });
+      });
+    }
+  }
+
+  // 3. Settings Card
+  const curBadge = document.getElementById('settingsCurrentVersion');
+  const rtBadge = document.getElementById('settingsUpdateRuntime');
+  const modeSel = document.getElementById('settingsUpdateMode');
+  const applyBtn = document.getElementById('settingsApplyUpdateBtn');
+  const gitBtn = document.getElementById('settingsGitPullBtn');
+  const box = document.getElementById('settingsUpdateStatusBox');
+  const openLink = document.getElementById('settingsOpenReleasesLink');
+
+  if (curBadge) curBadge.textContent = `Actual: v${curVer}`;
+  if (rtBadge) {
+    rtBadge.textContent = isPortable
+      ? 'Modo: Portable .exe'
+      : isPackaged
+        ? 'Modo: Instalador Windows'
+        : canGit
+          ? 'Modo: GitHub Repo (Código Fuente)'
+          : 'Modo: Servidor Local';
+  }
+  if (modeSel && st.config?.mode) modeSel.value = st.config.mode;
+  if (openLink) openLink.href = relUrl;
+  if (gitBtn) gitBtn.hidden = !(canGit && (hasUpdate || st.gitAheadBehind?.behind > 0));
+  if (applyBtn) {
+    applyBtn.hidden = !(hasUpdate && st.selectedAsset?.downloadUrl) && st.status !== 'downloaded';
+    applyBtn.textContent = st.status === 'downloaded'
+      ? (isPackaged ? '↻ Instalar y reiniciar' : '📂 Descarga lista')
+      : st.status === 'downloading'
+        ? `⬇ Descargando ${st.downloadProgressPct || 0}%...`
+        : (isPackaged ? `⬇ Descargar e Instalar v${latestVer}` : `⬇ Descargar ${st.selectedAsset?.name || '.exe'}`);
+    applyBtn.disabled = st.status === 'downloading' || st.status === 'installing';
+  }
+
+  if (box) {
+    if (st.status === 'checking') {
+      box.textContent = 'Consultando GitHub Releases en MAVA-67/MAVA-LOL-COACH...';
+    } else if (st.status === 'error' && st.lastError) {
+      box.innerHTML = `<span style="color:#fca5a5;">✕ Error comprobando updates: ${esc(st.lastError)}</span>`;
+    } else if (hasUpdate) {
+      const pubDate = st.latestRelease?.publishedAt ? new Date(st.latestRelease.publishedAt).toLocaleDateString('es-ES') : '';
+      box.innerHTML = `<strong style="color:#fde68a;">Nueva versión v${esc(latestVer)} disponible</strong>${pubDate ? ` (${esc(pubDate)})` : ''}`
+        + (st.status === 'downloading' ? `<br>Descargando: ${st.downloadProgressPct || 0}% (${fmtBytesMb(st.downloadedBytes)} / ${fmtBytesMb(st.totalBytes)})` : '')
+        + (st.status === 'downloaded' ? `<br><span style="color:#6ee7b7;">✓ Archivo listo: ${esc(st.downloadedFilePath)}</span>` : '');
+    } else if (st.latestVersion) {
+      box.innerHTML = `<span style="color:#6ee7b7;">✓ Tienes la última versión publicada (v${esc(st.currentVersion)} · Release más reciente: v${esc(st.latestVersion)})</span>`;
+    } else {
+      box.textContent = `Versión instalada v${curVer}. Pulsa "Buscar actualizaciones" para comprobar GitHub Releases.`;
+    }
+  }
+}
+
+async function initAutoImportAndUpdater() {
+  try {
+    const autoSt = await fetch('/api/live/auto-import/config').then(r => r.json());
+    applyAutoImportPublicState(autoSt, { notifyInToast: false });
+  } catch { /* ignore */ }
+
+  document.getElementById('autoImportLoadoutCheck')?.addEventListener('change', e => {
+    saveAutoImportPatch({ enabled: Boolean(e.target.checked) });
+  });
+  document.getElementById('settingsAutoImportEnabled')?.addEventListener('change', e => {
+    saveAutoImportPatch({ enabled: Boolean(e.target.checked) });
+  });
+  document.getElementById('settingsAutoImportBuild')?.addEventListener('change', e => {
+    saveAutoImportPatch({ importBuild: Boolean(e.target.checked) });
+  });
+  document.getElementById('settingsAutoImportRunes')?.addEventListener('change', e => {
+    saveAutoImportPatch({ importRunes: Boolean(e.target.checked) });
+  });
+  document.getElementById('settingsAutoImportSpells')?.addEventListener('change', e => {
+    saveAutoImportPatch({ importSpells: Boolean(e.target.checked) });
+  });
+  document.getElementById('settingsAutoImportTrigger')?.addEventListener('change', e => {
+    saveAutoImportPatch({ triggerOn: e.target.value });
+  });
+  document.getElementById('settingsAutoImportBuildMode')?.addEventListener('change', e => {
+    saveAutoImportPatch({ preferredBuildMode: e.target.value });
+  });
+
+  document.getElementById('appVersionPill')?.addEventListener('click', () => {
+    if (state.appUpdater?.hasUpdate && state.appUpdater?.isDismissed) {
+      triggerUpdaterAction('config', { dismissedVersion: '' });
+    } else {
+      switchTab('settings');
+      triggerUpdaterAction('check');
+    }
+  });
+  document.getElementById('settingsUpdateMode')?.addEventListener('change', e => {
+    triggerUpdaterAction('config', { mode: e.target.value });
+  });
+  document.getElementById('settingsCheckUpdateBtn')?.addEventListener('click', () => triggerUpdaterAction('check'));
+  document.getElementById('settingsApplyUpdateBtn')?.addEventListener('click', () => {
+    if (state.appUpdater?.status === 'downloaded') triggerUpdaterAction('install');
+    else triggerUpdaterAction('download');
+  });
+  document.getElementById('settingsGitPullBtn')?.addEventListener('click', () => triggerUpdaterAction('gitPull'));
+
+  if (window.mavaDesktop?.onUpdateState) {
+    window.mavaDesktop.onUpdateState(st => renderAppUpdaterState(st));
+    try {
+      const curSt = await window.mavaDesktop.getUpdateState();
+      if (curSt) renderAppUpdaterState(curSt);
+    } catch { /* ignore */ }
+  } else {
+    try {
+      const curSt = await fetch('/api/app/update/status').then(r => r.json());
+      renderAppUpdaterState(curSt);
+      if (curSt?.config?.mode !== 'manual') {
+        setTimeout(() => triggerUpdaterAction('check'), 2000);
+      }
+    } catch { /* ignore */ }
   }
 }
 

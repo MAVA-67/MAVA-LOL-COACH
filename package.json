@@ -1,7 +1,7 @@
 {
   "name": "mava-high-elo-lol-coach",
   "productName": "MAVA LoL Coach",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Aplicación de escritorio táctica, estadística y de builds para League of Legends conectada al Cliente de LoL (LCU), LoLalytics, OP.GG y Google Gemini",
   "author": "MAVA-67",
   "license": "MIT",
@@ -29,6 +29,13 @@
   "build": {
     "appId": "com.mava.lolcoach.desktop",
     "productName": "MAVA LoL Coach",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "MAVA-67",
+        "repo": "MAVA-LOL-COACH"
+      }
+    ],
     "directories": {
       "output": "dist"
     },

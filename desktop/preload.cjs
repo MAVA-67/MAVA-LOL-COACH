@@ -23,5 +23,16 @@ contextBridge.exposeInMainWorld('mavaDesktop', {
   syncMusicState: st => ipcRenderer.send('music:state-sync', st),
   onMusicHotkey: callback => {
     ipcRenderer.on('music:hotkey', (_event, action) => callback(action));
+  },
+  getUpdateState: () => ipcRenderer.invoke('app:get-update-state'),
+  checkForUpdates: force => ipcRenderer.invoke('app:check-updates', Boolean(force)),
+  setUpdateConfig: patch => ipcRenderer.invoke('app:set-update-config', patch || {}),
+  downloadUpdate: () => ipcRenderer.invoke('app:download-update'),
+  installUpdateNow: () => ipcRenderer.invoke('app:install-update'),
+  cancelAutoInstall: () => ipcRenderer.invoke('app:cancel-auto-install'),
+  gitPullAndRestart: () => ipcRenderer.invoke('app:git-pull-restart'),
+  openExternal: url => ipcRenderer.invoke('app:open-external', url),
+  onUpdateState: callback => {
+    ipcRenderer.on('app:update-state', (_event, data) => callback(data));
   }
 });

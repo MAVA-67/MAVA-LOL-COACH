@@ -1,9 +1,9 @@
 // Native Desktop Shell (Itero-Style Companion App) for MAVA LoL Coach
-const { app, BrowserWindow, Tray, Menu, ipcMain, screen, shell, nativeImage, globalShortcut } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, screen, shell, nativeImage, globalShortcut, Notification } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 
 function resolveDesktopAsset(file) {
@@ -40,6 +40,12 @@ let killManagedMacroStudioSyncFn = null;
 let lastOverlayPayload = null;
 let overlayEditMode = false;
 let lolWindowBounds = null;
+let updaterApi = null;
+let autoInstallCountdownTimer = null;
+let autoInstallSecondsLeft = 0;
+let autoInstallDismissedForVersion = '';
+let updateCheckInterval = null;
+let lastNotifiedReleaseVer = '';
 
 const DEFAULT_YTM_CONFIG = {
   globalHotkeys: true,
@@ -1147,8 +1153,10 @@ function startOverlayPollLoop() {
   }, 1000);
 }
 
-// Background watcher: automatically pops up the Desktop App when League of Legends enters ChampSelect!
+// Background watcher: automatically pops up the Desktop App when League of Legends enters ChampSelect,
+// and ensures Auto-Import keeps running seamlessly even if minimized or on another tab!
 function startChampSelectAutoPopup() {
+  let bgTickInFlight = false;
   setInterval(async () => {
     try {
       const res = await fetch(`http://127.0.0.1:${PORT}/api/live/state?phaseOnly=1`);
@@ -1164,12 +1172,169 @@ function startChampSelectAutoPopup() {
         }
       }
       lastLolPhase = phase;
+
+      if (phase === 'ChampSelect' && !bgTickInFlight) {
+        bgTickInFlight = true;
+        fetch(`http://127.0.0.1:${PORT}/api/live/state?autoImportTick=1`)
+          .catch(() => {})
+          .finally(() => { bgTickInFlight = false; });
+      }
     } catch { /* ignore */ }
   }, 2500);
 }
 
+function getAugmentedUpdateState() {
+  if (!updaterApi) return null;
+  const base = updaterApi.getUpdaterSnapshot();
+  return {
+    ...base,
+    autoInstallSecondsLeft,
+    lolPhase: lastLolPhase
+  };
+}
+
+function broadcastUpdateState() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const st = getAugmentedUpdateState();
+  if (st) {
+    mainWindow.webContents.send('app:update-state', st);
+  }
+}
+
+function cancelAutoInstallCountdown() {
+  if (autoInstallCountdownTimer) {
+    clearInterval(autoInstallCountdownTimer);
+    autoInstallCountdownTimer = null;
+  }
+  autoInstallSecondsLeft = 0;
+  if (!isQuitting) broadcastUpdateState();
+}
+
+function isLolBusyForRestart() {
+  return ['ChampSelect', 'GameStart', 'InProgress', 'Reconnect'].includes(lastLolPhase);
+}
+
+function applyDownloadedUpdateAndQuit() {
+  if (!updaterApi) return { ok: false, error: 'Updater no inicializado' };
+  const snap = updaterApi.getUpdaterSnapshot();
+  const installerPath = snap.downloadedFilePath;
+  if (!installerPath || !fs.existsSync(installerPath)) {
+    return { ok: false, error: 'No hay archivo de actualización descargado.' };
+  }
+
+  cancelAutoInstallCountdown();
+  updaterApi.setUpdaterStatusInstalling(true);
+
+  const isPortable = Boolean(app.isPackaged && process.env.PORTABLE_EXECUTABLE_FILE);
+  const targetPortable = process.env.PORTABLE_EXECUTABLE_FILE || '';
+  const targetExec = process.execPath;
+  const pid = process.pid;
+  const psPath = path.join(os.tmpdir(), `mava-apply-update-${Date.now()}.ps1`);
+
+  const psEscape = s => String(s || '').replace(/'/g, "''");
+  const scriptLines = isPortable && targetPortable
+    ? [
+        `$ErrorActionPreference = 'SilentlyContinue'`,
+        `for ($i = 0; $i -lt 40; $i++) { if (-not (Get-Process -Id ${pid} -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 350 }`,
+        `$src = '${psEscape(installerPath)}'`,
+        `$dst = '${psEscape(targetPortable)}'`,
+        `for ($i = 0; $i -lt 15; $i++) { try { Copy-Item -Path $src -Destination $dst -Force -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 500 } }`,
+        `Remove-Item -Path $src -Force -ErrorAction SilentlyContinue`,
+        `Start-Process -FilePath $dst`,
+        `Remove-Item -Path '${psEscape(psPath)}' -Force -ErrorAction SilentlyContinue`
+      ]
+    : [
+        `$ErrorActionPreference = 'SilentlyContinue'`,
+        `for ($i = 0; $i -lt 40; $i++) { if (-not (Get-Process -Id ${pid} -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 350 }`,
+        `$inst = '${psEscape(installerPath)}'`,
+        `$exe = '${psEscape(targetExec)}'`,
+        `Start-Process -FilePath $inst -ArgumentList '/S' -Wait`,
+        `if (-not (Test-Path $exe)) { $exe = Join-Path $env:LOCALAPPDATA 'Programs\\MAVA LoL Coach\\MAVA LoL Coach.exe' }`,
+        `if (Test-Path $exe) { Start-Process -FilePath $exe }`,
+        `Remove-Item -Path '${psEscape(psPath)}' -Force -ErrorAction SilentlyContinue`
+      ];
+
+  fs.writeFileSync(psPath, scriptLines.join('\r\n'), 'utf8');
+  const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', psPath], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true
+  });
+  child.unref();
+
+  isQuitting = true;
+  setTimeout(() => app.quit(), 250);
+  return { ok: true };
+}
+
+function scheduleAutoInstallCountdown(snap) {
+  if (!app.isPackaged) return;
+  if (!snap || snap.config?.mode !== 'auto' || snap.status !== 'downloaded' || !snap.downloadedFilePath) return;
+  if (autoInstallDismissedForVersion === snap.downloadedVersion) return;
+  if (isLolBusyForRestart()) return;
+  if (autoInstallCountdownTimer) return;
+
+  autoInstallSecondsLeft = 10;
+  broadcastUpdateState();
+  autoInstallCountdownTimer = setInterval(() => {
+    if (isLolBusyForRestart()) {
+      cancelAutoInstallCountdown();
+      return;
+    }
+    autoInstallSecondsLeft -= 1;
+    broadcastUpdateState();
+    if (autoInstallSecondsLeft <= 0) {
+      cancelAutoInstallCountdown();
+      applyDownloadedUpdateAndQuit();
+    }
+  }, 1000);
+}
+
+async function runDesktopUpdateCycle({ force = false, source = 'auto' } = {}) {
+  if (!updaterApi) return null;
+  const curCfg = updaterApi.getUpdaterConfig();
+  if (!force && curCfg.mode === 'manual') return getAugmentedUpdateState();
+
+  const snap = await updaterApi.checkForGitHubRelease({ force, source });
+  if (snap.hasUpdate && snap.latestVersion && lastNotifiedReleaseVer !== snap.latestVersion) {
+    lastNotifiedReleaseVer = snap.latestVersion;
+    try {
+      if (Notification.isSupported()) {
+        const n = new Notification({
+          title: `MAVA LoL Coach v${snap.latestVersion} disponible`,
+          body: snap.config?.mode === 'auto' && app.isPackaged
+            ? 'Descargando actualización automáticamente desde GitHub Releases...'
+            : 'Hay una nueva versión disponible en MAVA-67/MAVA-LOL-COACH.'
+        });
+        n.on('click', () => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            if (!mainWindow.isVisible()) mainWindow.show();
+            mainWindow.focus();
+          }
+        });
+        n.show();
+      }
+    } catch { /* ignore notification permission errors */ }
+  }
+
+  if (snap.hasUpdate && app.isPackaged && snap.config?.mode === 'auto' && snap.status !== 'downloaded' && snap.status !== 'downloading') {
+    try {
+      const dlSnap = await updaterApi.downloadLatestReleaseAsset();
+      scheduleAutoInstallCountdown(dlSnap);
+    } catch { /* error already captured in updater state */ }
+  } else if (snap.hasUpdate && app.isPackaged && snap.config?.mode === 'auto' && snap.status === 'downloaded') {
+    scheduleAutoInstallCountdown(snap);
+  }
+  return getAugmentedUpdateState();
+}
+
 async function createWindow() {
   app.setAppUserModelId(APP_ID);
+
+  process.env.MAVA_IS_PACKAGED = app.isPackaged ? '1' : '0';
+  process.env.MAVA_IS_PORTABLE = (app.isPackaged && process.env.PORTABLE_EXECUTABLE_FILE) ? '1' : '0';
+  process.env.MAVA_PORTABLE_EXE = process.env.PORTABLE_EXECUTABLE_FILE || '';
+  process.env.MAVA_EXEC_PATH = process.execPath;
 
   if (!process.env.MAVA_DATA_DIR) {
     process.env.MAVA_DATA_DIR = app.isPackaged
@@ -1177,9 +1342,23 @@ async function createWindow() {
       : path.resolve(__dirname, '..');
   }
 
-  // Boot embedded backend server (or reuse local port seamlessly if already active)
+  // Boot embedded backend server & shared release updater module
   const serverModuleUrl = pathToFileURL(path.join(__dirname, '..', 'server.mjs')).href;
-  const { startCoachServer, stopMacroStudio, killManagedMacroStudioSync } = await import(serverModuleUrl);
+  const updaterModuleUrl = pathToFileURL(path.join(__dirname, '..', 'src', 'releaseUpdaterEngine.mjs')).href;
+  const [{ startCoachServer, stopMacroStudio, killManagedMacroStudioSync }, modUpdater] = await Promise.all([
+    import(serverModuleUrl),
+    import(updaterModuleUrl)
+  ]);
+  updaterApi = modUpdater;
+  updaterApi.setUpdaterRuntimeMeta({
+    isPackaged: app.isPackaged,
+    isPortable: Boolean(app.isPackaged && process.env.PORTABLE_EXECUTABLE_FILE),
+    portableExe: process.env.PORTABLE_EXECUTABLE_FILE || '',
+    execPath: process.execPath,
+    canGitUpdate: !app.isPackaged && fs.existsSync(path.join(__dirname, '..', '.git'))
+  });
+  updaterApi.subscribeUpdaterState(() => broadcastUpdateState());
+
   stopMacroStudioFn = stopMacroStudio;
   killManagedMacroStudioSyncFn = killManagedMacroStudioSync;
   await startCoachServer(PORT);
@@ -1277,7 +1456,67 @@ async function createWindow() {
   startChampSelectAutoPopup();
   startOverlayPollLoop();
   syncYtmGlobalShortcuts();
+
+  setTimeout(() => runDesktopUpdateCycle({ force: false, source: 'startup' }).catch(() => {}), 3000);
+  updateCheckInterval = setInterval(() => {
+    runDesktopUpdateCycle({ force: false, source: 'interval' }).catch(() => {});
+  }, 30 * 60 * 1000);
 }
+
+ipcMain.handle('app:get-update-state', () => getAugmentedUpdateState());
+ipcMain.handle('app:check-updates', (_ev, force) => runDesktopUpdateCycle({ force: Boolean(force), source: 'manual' }));
+ipcMain.handle('app:set-update-config', (_ev, patch) => {
+  if (!updaterApi) return null;
+  const prev = updaterApi.getUpdaterConfig();
+  const next = updaterApi.saveUpdaterConfig(patch || {});
+  if (next.mode === 'auto' && prev.mode !== 'auto') {
+    runDesktopUpdateCycle({ force: false, source: 'config' }).catch(() => {});
+  }
+  return getAugmentedUpdateState();
+});
+ipcMain.handle('app:download-update', async () => {
+  if (!updaterApi) return null;
+  const dlSnap = await updaterApi.downloadLatestReleaseAsset();
+  scheduleAutoInstallCountdown(dlSnap);
+  return getAugmentedUpdateState();
+});
+ipcMain.handle('app:install-update', () => applyDownloadedUpdateAndQuit());
+ipcMain.handle('app:cancel-auto-install', () => {
+  const snap = updaterApi?.getUpdaterSnapshot();
+  if (snap?.downloadedVersion) autoInstallDismissedForVersion = snap.downloadedVersion;
+  cancelAutoInstallCountdown();
+  return getAugmentedUpdateState();
+});
+ipcMain.handle('app:open-external', (_ev, url) => {
+  if (/^https?:\/\//i.test(String(url || ''))) shell.openExternal(String(url));
+});
+ipcMain.handle('app:git-pull-restart', async () => {
+  if (app.isPackaged) return { ok: false, error: 'Solo disponible en modo código fuente (Git).' };
+  const repoRoot = path.resolve(__dirname, '..');
+  const runCmd = (cmd, args) => new Promise((resolve, reject) => {
+    execFile(cmd, args, { cwd: repoRoot, windowsHide: true, timeout: 120_000 }, (err, stdout, stderr) => {
+      if (err) return reject(new Error(stderr || stdout || err.message));
+      resolve(stdout || '');
+    });
+  });
+  try {
+    const before = await runCmd('git', ['rev-parse', 'HEAD']).catch(() => '');
+    await runCmd('git', ['pull', '--rebase', '--autostash', 'origin', 'main']);
+    const after = await runCmd('git', ['rev-parse', 'HEAD']).catch(() => '');
+    if (before && after && before.trim() !== after.trim()) {
+      const diffOut = await runCmd('git', ['diff', '--name-only', before.trim(), after.trim()]).catch(() => '');
+      if (/package(-lock)?\.json/i.test(diffOut)) {
+        await runCmd(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['ci']);
+      }
+    }
+    app.relaunch();
+    isQuitting = true;
+    setTimeout(() => app.quit(), 250);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
 
 ipcMain.handle('win:toggle-pin', () => {
   if (!mainWindow) return getWinState();
@@ -1328,6 +1567,8 @@ app.on('before-quit', () => {
 
 app.on('will-quit', () => {
   try { globalShortcut.unregisterAll(); } catch {}
+  if (updateCheckInterval) clearInterval(updateCheckInterval);
+  cancelAutoInstallCountdown();
   stopTabKeyWatcher();
   stopMayhemOcrWatcher();
   if (killManagedMacroStudioSyncFn) killManagedMacroStudioSyncFn();

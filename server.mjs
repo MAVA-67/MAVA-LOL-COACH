@@ -44,6 +44,21 @@ import {
   findPlayableYtAlternative,
   resolveYtVideoByUrlOrId
 } from './src/ytMusicEngine.mjs';
+import {
+  getUpdaterSnapshot,
+  saveUpdaterConfig,
+  checkForGitHubRelease,
+  downloadLatestReleaseAsset
+} from './src/releaseUpdaterEngine.mjs';
+import {
+  getAutoImportConfig,
+  saveAutoImportConfig,
+  maybeAutoImportFromChampSelect,
+  markManualChampSelectOverride,
+  getAutoImportPublicState
+} from './src/autoLoadoutEngine.mjs';
+
+let lastChampSelectStateAt = 0;
 
 const overlayStateTracker = {
   lastGameTimeSec: 0,
@@ -522,18 +537,31 @@ const server = http.createServer(async (req, res) => {
         const phase = await getLcuPhaseFast();
         return sendJson(res, 200, { client: { lcuConnected: phase !== 'Offline', phase }, evaluation: null });
       }
+      const isBgAutoTick = url.searchParams.get('autoImportTick') === '1';
+      if (isBgAutoTick && (Date.now() - lastChampSelectStateAt) < 1800) {
+        return sendJson(res, 200, {
+          client: { lcuConnected: true, phase: 'ChampSelect' },
+          evaluation: null,
+          autoImport: getAutoImportPublicState(),
+          skippedDuplicate: true
+        });
+      }
       const [catalog, roleRates] = await Promise.all([
         getDDragonCatalog(),
         getChampionRoleRates()
       ]);
       const snapshot = await getLiveClientSnapshot(catalog, roleRates);
+      if (isBgAutoTick && snapshot.phase !== 'ChampSelect') {
+        await maybeAutoImportFromChampSelect({ snapshot, evaluation: null, setSelectedDraftBuild });
+        return sendJson(res, 200, { client: snapshot, evaluation: null, autoImport: getAutoImportPublicState() });
+      }
       if (url.searchParams.get('inGameLite') === '1' && snapshot.phase !== 'ChampSelect') {
         if (snapshot.inGame) {
           delete snapshot.inGame.rawActivePlayer;
           delete snapshot.inGame.rawAllPlayers;
           delete snapshot.inGame.rawEvents;
         }
-        return sendJson(res, 200, { client: snapshot, evaluation: null });
+        return sendJson(res, 200, { client: snapshot, evaluation: null, autoImport: getAutoImportPublicState() });
       }
       let summonerBundle = null;
       try {
@@ -598,6 +626,7 @@ const server = http.createServer(async (req, res) => {
           inGame: snapshot.inGame
         });
         cacheDraftEvaluationBuilds(evaluation);
+        lastChampSelectStateAt = Date.now();
       } else if (snapshot.inGame) {
         const poolCfg = getChampionPoolConfig();
         const igPos = snapshot.inGame.position || 'MID';
@@ -685,7 +714,17 @@ const server = http.createServer(async (req, res) => {
         delete snapshot.inGame.rawEvents;
       }
 
-      return sendJson(res, 200, { client: snapshot, evaluation });
+      const autoImportRes = await maybeAutoImportFromChampSelect({
+        snapshot,
+        evaluation,
+        setSelectedDraftBuild
+      });
+
+      return sendJson(res, 200, {
+        client: snapshot,
+        evaluation,
+        autoImport: autoImportRes?.state || getAutoImportPublicState()
+      });
     }
 
     // API: Real-Time Overlays State (Loading Screen Gating + Mode-Smart Live Game + Preview Simulator)
@@ -1334,6 +1373,7 @@ const server = http.createServer(async (req, res) => {
     // API: Select Active Draft Build Mode (1. Comp | 2. Lane | 3. Snowball 1v9) for Live Adaptive Engine
     if (req.method === 'POST' && pathname === '/api/live/select-build') {
       const body = await readJsonBody(req);
+      markManualChampSelectOverride(body?.championId || 0);
       setSelectedDraftBuild({
         championName: body?.champDdKey || body?.championName || '',
         buildMode: body?.buildMode || 'comp',
@@ -1355,6 +1395,7 @@ const server = http.createServer(async (req, res) => {
       if (!body?.itemSet || !body?.champDdKey) {
         return sendJson(res, 400, { error: 'Faltan itemSet o champDdKey' });
       }
+      markManualChampSelectOverride(body?.championId || (body.itemSet.associatedChampions || [])[0] || 0);
       if (body?.buildMode || Array.isArray(body?.itemIds) || body?.itemSet) {
         const coreBlock = (body.itemSet?.blocks || []).find(b => /build\s*core/i.test(String(b?.type || '')));
         const inferredIds = Array.isArray(body.itemIds) && body.itemIds.length
@@ -1380,8 +1421,40 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/live/import-runes') {
       const body = await readJsonBody(req);
       if (!body?.runes) return sendJson(res, 400, { error: 'Faltan datos de runas' });
+      markManualChampSelectOverride(body?.championId || 0);
       const out = await importRunesToLolClient(body.runes);
       return sendJson(res, 200, out);
+    }
+
+    // API: Auto-Import Builds & Runes Config on Champion Pick
+    if (pathname === '/api/live/auto-import/config') {
+      if (req.method === 'GET') {
+        return sendJson(res, 200, getAutoImportPublicState());
+      }
+      if (req.method === 'POST') {
+        const body = await readJsonBody(req);
+        saveAutoImportConfig(body || {});
+        return sendJson(res, 200, getAutoImportPublicState());
+      }
+    }
+
+    // API: GitHub Releases & App Auto-Update
+    if (req.method === 'GET' && pathname === '/api/app/update/status') {
+      return sendJson(res, 200, getUpdaterSnapshot());
+    }
+    if (req.method === 'POST' && pathname === '/api/app/update/check') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const snap = await checkForGitHubRelease({ force: Boolean(body?.force), source: body?.source || 'manual' });
+      return sendJson(res, 200, snap);
+    }
+    if (req.method === 'POST' && pathname === '/api/app/update/config') {
+      const body = await readJsonBody(req);
+      saveUpdaterConfig(body || {});
+      return sendJson(res, 200, getUpdaterSnapshot());
+    }
+    if (req.method === 'POST' && pathname === '/api/app/update/download') {
+      const snap = await downloadLatestReleaseAsset();
+      return sendJson(res, 200, snap);
     }
 
     // API: 1-Click Apply Summoner Spells in Active Champ Select (LCU)

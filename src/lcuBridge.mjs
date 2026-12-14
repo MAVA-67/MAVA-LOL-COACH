@@ -1203,7 +1203,22 @@ export async function importRunesToLolClient(runePayload) {
   }
 
   const pages = await lcuRequest(lock, 'GET', '/lol-perks/v1/pages');
-  const editable = (Array.isArray(pages) ? pages : []).filter(p => p.isEditable);
+  const pageList = Array.isArray(pages) ? pages : [];
+  const targetPerks = (Array.isArray(runePayload?.selectedPerkIds) ? runePayload.selectedPerkIds : []).slice(0, 9).map(Number);
+  const currentActive = pageList.find(p => p.current && p.isEditable);
+  const samePerksAsCurrent = Boolean(
+    currentActive &&
+    Number(currentActive.primaryStyleId) === Number(runePayload.primaryStyleId) &&
+    Number(currentActive.subStyleId) === Number(runePayload.subStyleId) &&
+    targetPerks.length >= 6 &&
+    Array.isArray(currentActive.selectedPerkIds) &&
+    targetPerks.every((id, idx) => Number(currentActive.selectedPerkIds[idx]) === id)
+  );
+  if (samePerksAsCurrent && String(currentActive.name || '') === String(runePayload.name || '')) {
+    return { ok: true, pageName: currentActive.name, alreadySynced: true };
+  }
+
+  const editable = pageList.filter(p => p.isEditable);
   const existingCoach = editable.find(p => String(p.name || '').startsWith('[MAVA COACH]'));
 
   if (existingCoach) {

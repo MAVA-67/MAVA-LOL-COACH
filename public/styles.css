@@ -7226,6 +7226,121 @@ body.compact-companion .build-slots-grid {
   accent-color: #38bdf8;
 }
 
+/* ==================== GITHUB RELEASES UPDATE BANNER & SETTINGS ==================== */
+.titlebar-pill.is-update {
+  border-color: rgba(245, 158, 11, 0.65);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fde68a;
+  animation: pulseUpdateGlow 2.2s infinite ease-in-out;
+}
+
+.titlebar-pill.is-downloading,
+.titlebar-pill.is-ready {
+  border-color: rgba(16, 185, 129, 0.65);
+  background: rgba(16, 185, 129, 0.15);
+  color: #6ee7b7;
+}
+
+@keyframes pulseUpdateGlow {
+  0%, 100% { box-shadow: 0 0 0 rgba(245, 158, 11, 0); }
+  50% { box-shadow: 0 0 12px rgba(245, 158, 11, 0.32); }
+}
+
+.mava-update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.14), rgba(16, 185, 129, 0.08), rgba(12, 16, 24, 0.96));
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+}
+
+.mava-update-banner.is-ready {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.16), rgba(56, 189, 248, 0.08), rgba(12, 16, 24, 0.96));
+}
+
+.mava-update-left {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 240px;
+  flex: 1;
+}
+
+.mava-update-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.mava-update-sub {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.mava-update-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mava-update-progress {
+  width: 100%;
+  max-width: 340px;
+  height: 5px;
+  border-radius: 99px;
+  background: rgba(148, 163, 184, 0.18);
+  overflow: hidden;
+  margin-top: 3px;
+}
+
+.mava-update-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #10b981, #38bdf8);
+  transition: width 0.2s ease;
+}
+
+.settings-toggle-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(7, 10, 16, 0.65);
+  border: 1px solid var(--border);
+}
+
+.settings-select-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 680px) {
+  .settings-select-row { grid-template-columns: 1fr; }
+}
+
+.settings-status-note {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(7, 10, 16, 0.72);
+  border: 1px solid var(--border);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
 
 
 
